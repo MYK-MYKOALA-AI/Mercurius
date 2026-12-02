@@ -2417,6 +2417,8 @@ import ServiceManagement
             }
             app.run(); return
         }
+        // Self-test hooks post real key events and move files, so only debug builds have them.
+        #if DEBUG
         if let index = CommandLine.arguments.firstIndex(of: "--self-test-docs"), index + 3 < CommandLine.arguments.count {
             app.setActivationPolicy(.prohibited)
             let args = CommandLine.arguments
@@ -2438,6 +2440,7 @@ import ServiceManagement
             Task { await CaptureSelfTest.run(writingTo: out, also: extra); exit(0) }
             app.run(); return
         }
+        #endif
         if CommandLine.arguments.contains("--demo-pill") {
             app.setActivationPolicy(.accessory)
             Task { await PillDemo.run(); exit(0) }

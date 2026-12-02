@@ -1,3 +1,4 @@
+#if DEBUG
 import AppKit
 
 // `CursusVox --self-test-capture <file>`: for every running browser and the frontmost app, tries the
@@ -98,3 +99,4 @@ import AppKit
         try? await Task.sleep(for: .milliseconds(200))
     }
 }
+#endif

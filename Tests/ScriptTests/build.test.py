@@ -107,6 +107,15 @@ class BuildBoundary(unittest.TestCase):
                 self.assertIn(expected[invalid], result.stderr)
                 self.assertFalse((root / 'dist').exists())
 
+    def test_release_binary_with_self_test_hooks_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, env = self.fixture(Path(directory))
+            (Path(env['FIXTURE_BIN']) / 'CursusVox').write_text('fixture executable --self-test-docs')
+            result = subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'debug-only self-test hooks', result.stderr)
+            self.assertNotIn(b'--sign', Path(env['FIXTURE_LOG']).read_bytes() if Path(env['FIXTURE_LOG']).exists() else b'')
+
     def test_install_finds_one_own_identity_and_trashes_only_the_old_copy(self):
         dev = 'A' * 40
         one = f'  1) {dev} "Apple Development: Fixture Person (TEAM000001)"\n     1 valid identities found\n'
