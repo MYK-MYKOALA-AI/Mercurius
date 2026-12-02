@@ -16,7 +16,8 @@ TASK_APP="$TASK_OUTPUT/Mercurius.app"
 trap 'rm -rf "$TASK_OUTPUT"' EXIT HUP INT TERM
 xcrun swift build --jobs 2 --configuration release --arch arm64 --product CursusVox
 TASK_BIN=$(xcrun swift build --configuration release --arch arm64 --show-bin-path)
-if grep -q -- --self-test- "$TASK_BIN/CursusVox"; then
+[ -f "$TASK_BIN/CursusVox" ] || { printf '%s\n' 'Release binary is missing.' >&2; exit 1; }
+if LC_ALL=C /usr/bin/grep -aFq -- --self-test- "$TASK_BIN/CursusVox"; then
     printf '%s\n' 'Release binary still contains debug-only self-test hooks.' >&2; exit 1
 fi
 mkdir -p "$TASK_APP/Contents/MacOS" "$TASK_APP/Contents/Resources/Koa"
