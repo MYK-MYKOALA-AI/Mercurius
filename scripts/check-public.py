@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-TOP = {'.gitignore', '.gitattributes', '.gitleaksignore', 'README.md', 'LICENSE', 'LICENSE-ARTWORK.md', 'THIRD-PARTY-NOTICES.md',
+TOP = {'.gitignore', '.gitattributes', '.gitleaks.toml', 'README.md', 'LICENSE', 'LICENSE-ARTWORK.md', 'THIRD-PARTY-NOTICES.md',
        'CONTRIBUTING.md', 'SECURITY.md', 'Package.swift', 'AGENTS.md'}
 ROOTS = {'Sources', 'Tests', 'Resources', 'Design', 'scripts', 'assets', 'apps', 'ThirdParty', '.github'}
 FORBIDDEN = {'.planning', '.artifacts', '.build', 'dist', 'node_modules', 'Fixtures', '__pycache__'}

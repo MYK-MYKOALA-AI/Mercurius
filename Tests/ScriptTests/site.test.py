@@ -125,6 +125,15 @@ class VisitCounter(unittest.TestCase):
         self.assertEqual(len(result['sent']), 1)
         self.assertRegex(result['sent'][0]['init']['body']['distinct_id'], r'^[0-9a-f]{32}$')
 
+    def test_clone_links_point_at_the_project_repository(self):
+        repo = Path(__file__).resolve().parents[2]
+        for name in ['README.md', 'apps/web/index.html']:
+            text = (repo / name).read_text()
+            links = re.findall(r'https://github\.com/[^/\s"<]+/Mercurius', text)
+            with self.subTest(file=name):
+                self.assertTrue(links)
+                self.assertEqual(set(links), {'https://github.com/MYK-MYKOALA-AI/Mercurius'})
+
     def test_counts_only_links_that_leave_the_site(self):
         result = run(host=SITE, clicks=[f'https://{SITE}/#install', 'mailto:a@example.com',
                                         'https://github.com/MYK-MYKOALA-AI/Mercurius?tab=readme'])

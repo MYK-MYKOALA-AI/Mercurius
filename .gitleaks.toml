@@ -1,0 +1,9 @@
+# The website's PostHog project key is public by design: it can only send visit events.
+# Allow PostHog project keys (phc_...) only; every other finding still fails.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "PostHog public project keys"
+regexTarget = "secret"
+regexes = ['''^phc_[A-Za-z0-9]+$''']

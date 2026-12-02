@@ -1,3 +1,0 @@
-# PostHog public project key on the website: write-only by design, it can only send visit events.
-9f3253e634e5766f93a4a7ada398b05b2aa23133:apps/web/assets/visits.js:generic-api-key:10
-apps/web/assets/visits.js:generic-api-key:13
