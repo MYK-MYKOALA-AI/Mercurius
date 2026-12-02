@@ -40,7 +40,7 @@ The public source uses bundle ID `au.com.mykoala.mercurius` and separate Keychai
 You need an Apple Silicon Mac on macOS 26 or later, Xcode from the App Store (opened once), and your own Apple Development certificate. A free Apple ID is enough: Xcode › Settings › Accounts › add your Apple ID › Manage Certificates › + › Apple Development.
 
 ```sh
-git clone https://github.com/SHAMALKRISHNA/Mercurius.git
+git clone https://github.com/MYK-MYKOALA-AI/Mercurius.git
 cd Mercurius
 sh scripts/install.sh
 ```
@@ -59,7 +59,7 @@ On first launch, follow setup: allow the microphone and Accessibility, then add 
 Requirements: an Apple Silicon Mac, macOS 26 or later, a toolchain supporting the Swift 6.2 package manifest, and your own Apple Development or Developer ID Application signing identity for a bundled app. There are no Swift package dependencies.
 
 ```sh
-git clone https://github.com/SHAMALKRISHNA/Mercurius.git
+git clone https://github.com/MYK-MYKOALA-AI/Mercurius.git
 cd Mercurius
 swift test --jobs 2 --no-parallel
 python3 Tests/ScriptTests/public_export.test.py

@@ -127,12 +127,12 @@ class VisitCounter(unittest.TestCase):
 
     def test_counts_only_links_that_leave_the_site(self):
         result = run(host=SITE, clicks=[f'https://{SITE}/#install', 'mailto:a@example.com',
-                                        'https://github.com/SHAMALKRISHNA/Mercurius?tab=readme'])
+                                        'https://github.com/MYK-MYKOALA-AI/Mercurius?tab=readme'])
         events = [request['init']['body'] for request in result['sent']]
         self.assertEqual([event['event'] for event in events], ['$pageview', 'outbound_link_clicked'])
         self.assertEqual(events[1]['properties']['link_host'], 'github.com')
         self.assertNotIn('link_path', events[1]['properties'])
-        self.assertNotIn('SHAMALKRISHNA', json.dumps(events[1]))
+        self.assertNotIn('MYK-MYKOALA-AI', json.dumps(events[1]))
         self.assertEqual(events[0]['distinct_id'], events[1]['distinct_id'])
 
 
