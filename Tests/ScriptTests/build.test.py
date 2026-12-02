@@ -118,6 +118,14 @@ class BuildBoundary(unittest.TestCase):
                 log = Path(env['FIXTURE_LOG'])
                 self.assertNotIn(b'--sign', log.read_bytes() if log.exists() else b'')
 
+    def test_missing_release_binary_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, env = self.fixture(Path(directory))
+            (Path(env['FIXTURE_BIN']) / 'CursusVox').unlink()
+            result = subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(b'Release binary is missing.', result.stderr)
+
     def test_install_finds_one_own_identity_and_trashes_only_the_old_copy(self):
         dev = 'A' * 40
         one = f'  1) {dev} "Apple Development: Fixture Person (TEAM000001)"\n     1 valid identities found\n'
