@@ -69,27 +69,24 @@ private final class RedirectDecision: @unchecked Sendable {
     let vocabulary = Vocabulary(terms: terms)
     let body = CloudSpeech.requestBody(audioBase64: "AAAA", keyterms: [" ", terms[0]] + terms)
     let provider = try #require(body["provider"] as? [String: Any])
-    let options = try #require((provider["options"] as? [String: Any])?["xai"] as? [String: Any])
-    let hints = try #require(options["keyterm"] as? [String])
+    #expect(provider["options"] == nil)
+    let hints = try #require(body["keyterms"] as? [String])
     #expect(hints == Array(terms.prefix(100)))
     #expect(vocabulary.terms.count == 500)
     #expect(CloudSpeech.oneStepInstructions(keyterms: vocabulary.terms).contains("Project500x"))
     #expect(AICleanup.message("Use Project500x", context: CleanupContext(), vocabulary: vocabulary).contains("Project500x"))
 }
 
-@Test func cloudRequestSendsKeyTermsAndRemovesFillersThroughXAIOptions() throws {
+@Test func cloudRequestUsesDocumentedTranscriptionKeyterms() throws {
     let body = CloudSpeech.requestBody(audioBase64: "AAAA", keyterms: ["CursusVox", "Supabase"])
     #expect(body["model"] as? String == "x-ai/grok-stt-2.0")
     #expect(body["language"] == nil)
     let provider = try #require(body["provider"] as? [String: Any])
     #expect(provider["data_collection"] as? String == "deny")
-    let xai = try #require((provider["options"] as? [String: Any])?["xai"] as? [String: Any])
-    #expect(xai["filler_words"] as? Bool == false)
-    #expect(xai["format"] as? Bool == true)
-    #expect(xai["keyterm"] as? [String] == ["CursusVox", "Supabase"])
+    #expect(provider["options"] == nil)
+    #expect(body["keyterms"] as? [String] == ["CursusVox", "Supabase"])
     let none = CloudSpeech.requestBody(audioBase64: "AAAA", keyterms: [])
-    let noTerms = ((none["provider"] as? [String: Any])?["options"] as? [String: Any])?["xai"] as? [String: Any]
-    #expect(noTerms?["keyterm"] == nil)
+    #expect(none["keyterms"] == nil)
     #expect(JSONSerialization.isValidJSONObject(body))
     // A picked non-Grok engine: its id goes through, privacy stays deny, and the
     // xAI-only key terms are absent by design (the UI says so).
@@ -100,6 +97,7 @@ private final class RedirectDecision: @unchecked Sendable {
     let otherProvider = try #require(other["provider"] as? [String: Any])
     #expect(otherProvider["data_collection"] as? String == "deny")
     #expect(otherProvider["options"] == nil)
+    #expect(other["keyterms"] == nil)
     #expect(otherProvider["order"] as? [String] == ["Groq"])
     let mistral = CloudSpeech.requestBody(audioBase64: "AAAA", keyterms: [], model: "mistralai/voxtral-mini-3b-2507")
     #expect((mistral["provider"] as? [String: Any])?["order"] == nil)

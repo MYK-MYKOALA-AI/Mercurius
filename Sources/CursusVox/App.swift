@@ -875,15 +875,19 @@ import ServiceManagement
         home.openedSettings = { [weak self] in self?.prices.refresh() }
         prices.updated = { [weak self] in
             guard let self else { return }
-            home.updateCatalogue(cleanup: AICleanup.pickerModels(from: prices.models),
-                                 speech: CloudSpeech.pickerSpeechModels(from: prices.models))
             speech.liveSpeechModels = Self.liveSpeechModels(prices.models)
-            // A saved model that only exists in the live catalogue now resolves.
-            aiCleanup.order = AICleanup.order(choosing: defaults.string(forKey: "cleanupModel"), from: home.cleanupModels)
-            if let index = home.cleanupModel.itemArray.firstIndex(where: {
-                $0.representedObject as? String == aiCleanup.order[0].id }) { home.cleanupModel.selectItem(at: index) }
-            if let index = home.speechModel.itemArray.firstIndex(where: {
-                $0.representedObject as? String == speech.transcriptionModel }) { home.speechModel.selectItem(at: index) }
+            // Commit the complete catalogue + selection transaction only after
+            // the native model menu finishes delivering its user's choice.
+            home.updateCatalogue(cleanup: AICleanup.pickerModels(from: prices.models),
+                                 speech: CloudSpeech.pickerSpeechModels(from: prices.models),
+                                 committed: { [weak self] in
+                guard let self else { return }
+                aiCleanup.order = AICleanup.order(choosing: defaults.string(forKey: "cleanupModel"), from: home.cleanupModels)
+                if let index = home.cleanupModel.itemArray.firstIndex(where: {
+                    $0.representedObject as? String == aiCleanup.order[0].id }) { home.cleanupModel.selectItem(at: index) }
+                if let index = home.speechModel.itemArray.firstIndex(where: {
+                    $0.representedObject as? String == speech.transcriptionModel }) { home.speechModel.selectItem(at: index) }
+            })
             home.refreshPrices(); home.refreshCosts()
         }
         prices.refresh()
@@ -2039,7 +2043,7 @@ import ServiceManagement
         if let costs = entry.costs { panel.text("Reported usage · " + costs) }
         panel.text("Text expires ten minutes after recognition and when Mercurius quits.")
         panel.button("Copy") { [weak self] in self?.copyHistoryEntry(entry) }
-        panel.button("Re-clean") { [weak self] in panel.window.close(); self?.rerunEntryCleanup(entry) }
+        panel.button("Re-clean") { [weak self] in self?.rerunEntryCleanup(entry) }
         panel.closed = { [weak self, weak panel] in
             panel?.clear(); self?.transcriptDetailID = nil; self?.transcriptDetailStatus = nil
         }
@@ -2055,7 +2059,12 @@ import ServiceManagement
         guard history.contains(where: { $0.id == entry.id }), Date().timeIntervalSince(entry.at) >= 0,
               Date().timeIntervalSince(entry.at) < Policy.recoveryLifetime else { return }
         guard let key = speech.openRouterKey else {
+            if transcriptDetailID == entry.id { transcriptDetailStatus?.stringValue = "AI cleanup needs an available OpenRouter key. Original retained." }
             pill.show(.failed("Connect OpenRouter in Settings to run AI cleanup"), now: ProcessInfo.processInfo.systemUptime)
+            return
+        }
+        guard reCleanTokens[entry.id] == nil else {
+            if transcriptDetailID == entry.id { transcriptDetailStatus?.stringValue = "AI cleanup is already running…" }
             return
         }
         let source = entry.raw ?? entry.text
@@ -2069,6 +2078,7 @@ import ServiceManagement
         let rules = TranscriptCleanup.rules(source, vocabulary: vocab)
         var context = cleanupContext(); context.usageOperation = .reClean; context.recordingID = UUID()
         let token = UUID(); reCleanTokens[entry.id] = token
+        if transcriptDetailID == entry.id { transcriptDetailStatus?.stringValue = "Re-cleaning with the selected AI model…" }
         Task { [weak self] in
             guard let self else { return }
             let outcome = await aiCleanup.clean(rules, rules: rules, context: context, vocabulary: vocab,
@@ -2077,7 +2087,15 @@ import ServiceManagement
             _ = recordCost(speech: nil, cleanup: outcome.cost, count: false)
             guard reCleanTokens[entry.id] == token else { return }
             reCleanTokens.removeValue(forKey: entry.id)
-            let modelShort = outcome.model.map(ModelCosts.shortName) ?? "rules (\(outcome.note ?? "unchanged"))"
+            guard let model = outcome.model else {
+                if transcriptDetailID == entry.id {
+                    transcriptDetailStatus?.stringValue = "AI cleanup did not complete. Original retained."
+                }
+                refreshHome()
+                pill.show(.failed("AI cleanup did not complete · original retained"), now: ProcessInfo.processInfo.systemUptime)
+                return
+            }
+            let modelShort = ModelCosts.shortName(model)
             let updated = HistoryEntry(
                 text: outcome.text,
                 at: entry.at,
@@ -2087,7 +2105,7 @@ import ServiceManagement
             )
             guard let index = history.firstIndex(where: { $0.id == entry.id }), Date().timeIntervalSince(entry.at) < Policy.recoveryLifetime else { refreshHome(); return }
             history[index].applyReclean(updated)
-            if transcriptDetailID == entry.id { transcriptDetailWindow?.window.close() }
+            if transcriptDetailID == entry.id { showHistoryEntry(history[index]) }
             refreshHome()
             pill.show(.done("Re-cleaned · choose Copy in Activity"), now: ProcessInfo.processInfo.systemUptime)
         }
