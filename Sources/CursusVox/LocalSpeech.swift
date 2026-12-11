@@ -109,6 +109,11 @@ struct LocalSpeechReadiness {
     private var credentialUnresponsive = false
     private let passiveCredentialDeadline: Duration
     private let interactiveCredentialDeadline: Duration
+    // Native Keychain reads cannot be cancelled. Retain their owners, but stop old reads and
+    // watchdogs from overwriting a newer successful Save while the OS operation finishes.
+    private var routerEpoch: UInt64 = 0, scribeEpoch: UInt64 = 0
+    private var routerOwnerEpoch: UInt64?, scribeOwnerEpoch: UInt64?
+    private var nextRouter: String?, nextScribe: String?, nextBackup: String?
     private var stopped = false
     private let credentialRead: @Sendable () -> String?
     private let credentialAuthorize: @Sendable () -> String?
@@ -129,7 +134,10 @@ struct LocalSpeechReadiness {
         self.interactiveCredentialDeadline = interactiveCredentialDeadline
     }
     var cloudCredentialReady: Bool { elevenLabsDirect ? elevenLabsKey != nil : selectedCloudKey != nil }
-    var credentialReadPending: Bool { elevenLabsDirect ? scribeCredentialTask != nil : credentialTask != nil }
+    var credentialReadPending: Bool {
+        elevenLabsDirect ? (scribeCredentialTask != nil && scribeOwnerEpoch == scribeEpoch)
+                         : (credentialTask != nil && routerOwnerEpoch == routerEpoch)
+    }
     var credentialUnresponsiveNow: Bool { elevenLabsDirect ? scribeCredentialUnresponsive : credentialUnresponsive }
     private var admitted: UInt64?
     private var running = false
@@ -193,10 +201,11 @@ struct LocalSpeechReadiness {
     private var scribeCredentialUnresponsive = false
     private func readScribeCredential(interactive: Bool = false) {
         guard !stopped, elevenLabsDirect, elevenLabsKey == nil, scribeCredentialTask == nil else { return }
+        let epoch = scribeEpoch; scribeOwnerEpoch = epoch
         scribeCredentialUnresponsive = false
         scribeCredentialWatchdog = Task { [weak self] in
             do { try await Task.sleep(for: interactive ? .seconds(30) : .seconds(5)) } catch { return }
-            guard let self, !stopped, scribeCredentialTask != nil else { return }
+            guard let self, !stopped, scribeCredentialTask != nil, epoch == scribeEpoch else { return }
             scribeCredentialUnresponsive = true
             discover()
         }
@@ -207,8 +216,13 @@ struct LocalSpeechReadiness {
             }.value
             guard let self else { return }
             scribeCredentialWatchdog?.cancel(); scribeCredentialWatchdog = nil
-            scribeCredentialTask = nil
-            guard !Task.isCancelled, !stopped, elevenLabsDirect, !scribeCredentialUnresponsive else { return }
+            scribeCredentialTask = nil; scribeOwnerEpoch = nil
+            guard !Task.isCancelled, !stopped, elevenLabsDirect else { return }
+            guard epoch == scribeEpoch else {
+                if backend == .cloud && elevenLabsKey == nil && nextScribe == nil { readScribeCredential() }
+                return
+            }
+            guard !scribeCredentialUnresponsive else { return }
             elevenLabsKey = CloudCredentials.validated(key)
             discover()
         }
@@ -295,12 +309,13 @@ struct LocalSpeechReadiness {
     }
     private func startCredentialRead(_ read: @escaping @Sendable () -> String?, interactive: Bool) {
         guard !stopped, credentialTask == nil else { return }
+        let epoch = routerEpoch; routerOwnerEpoch = epoch
         credentialInteractive = interactive
         credentialUnresponsive = false
         let deadline = interactive ? interactiveCredentialDeadline : passiveCredentialDeadline
         credentialWatchdog = Task { [weak self] in
             do { try await Task.sleep(for: deadline) } catch { return }
-            guard let self, !stopped, credentialTask != nil else { return }
+            guard let self, !stopped, credentialTask != nil, epoch == routerEpoch else { return }
             credentialUnresponsive = true
             authorizationPending = false
             if needsCloudKey { discover() }
@@ -311,7 +326,13 @@ struct LocalSpeechReadiness {
             let result = await Task.detached(priority: .userInitiated) { read() }.value
             guard let self else { return }
             credentialWatchdog?.cancel(); credentialWatchdog = nil
-            credentialTask = nil; credentialInteractive = false
+            credentialTask = nil; credentialInteractive = false; routerOwnerEpoch = nil
+            guard epoch == routerEpoch else {
+                if !Task.isCancelled, !stopped, !elevenLabsDirect, needsCloudKey, selectedCloudKey == nil, nextRouter == nil {
+                    startCredentialRead(credentialRead, interactive: false)
+                }
+                return
+            }
             let requested = authorizationPending
             authorizationPending = false
             guard !Task.isCancelled, !stopped, needsCloudKey else { return }
@@ -323,6 +344,45 @@ struct LocalSpeechReadiness {
             discover()
         }
     }
+    /// Only a successful explicit in-app Save calls this. Preserve the engine, including pure local.
+    /// If a recording is already admitted, keep its credentials stable until it has closed.
+    @discardableResult func didPersistCredential(_ provider: CloudCredentials.Provider, value: String) -> Bool {
+        guard !stopped, let fresh = CloudCredentials.validated(value) else { return false }
+        switch provider {
+        case .openRouter:
+            routerEpoch &+= 1
+            credentialWatchdog?.cancel(); credentialWatchdog = nil
+            authorizationPending = false; credentialUnresponsive = false
+            // Direct Scribe can use an already configured OpenRouter cleanup key; never enable cleanup here.
+            guard (backend == .cloud && (!elevenLabsDirect || selectedCloudKey != nil)) ||
+                  (backend == .apple && cloudCleanupOnDevice) else { return false }
+            if admitted != nil { nextRouter = fresh } else { selectedCloudKey = fresh }
+        case .elevenLabs:
+            scribeEpoch &+= 1
+            scribeCredentialWatchdog?.cancel(); scribeCredentialWatchdog = nil
+            scribeCredentialUnresponsive = false
+            backupScribeRead?.cancel(); backupScribeRead = nil
+            guard backend == .cloud else { return false }
+            if !elevenLabsDirect {
+                // Rotate an existing backup; Save must not turn an absent backup into a cloud route.
+                guard backupScribeKey != nil else { return false }
+            }
+            if admitted != nil {
+                if elevenLabsDirect { nextScribe = fresh } else { nextBackup = fresh }
+            } else if elevenLabsDirect { elevenLabsKey = fresh } else { backupScribeKey = fresh }
+        }
+        if admitted == nil { discover() }
+        return provider == .openRouter ? !elevenLabsDirect : elevenLabsDirect
+    }
+
+    #if DEBUG
+    // Deterministic synthetic regression barrier; build-time excluded from release.
+    func awaitCredentialReads() async {
+        let router = credentialTask, scribe = scribeCredentialTask
+        await router?.value; await scribe?.value
+    }
+    #endif
+
     private var cloudKey: String? {
         selectedCloudKey
     }
@@ -378,7 +438,7 @@ struct LocalSpeechReadiness {
             if selected == .cloud {
                 if elevenLabsDirect {
                     discovery = scribeCredentialUnresponsive ? "ElevenLabs Keychain is not responding; using on-device speech"
-                        : scribeCredentialTask != nil ? "Checking ElevenLabs key…"
+                        : credentialReadPending ? "Checking ElevenLabs key…"
                         : elevenLabsKey == nil ? "ElevenLabs not set up; using on-device speech" : "ElevenLabs key available; see Health for connection status"
                 } else {
                 discovery = credentialUnresponsive
@@ -732,6 +792,13 @@ struct LocalSpeechReadiness {
     func close(_ generation: UInt64) {
         guard admitted == generation else { return }
         admitted = nil
+        if !stopped {
+            if let nextRouter { selectedCloudKey = nextRouter }
+            if let nextScribe { elevenLabsKey = nextScribe }
+            if let nextBackup { backupScribeKey = nextBackup }
+            if nextRouter != nil || nextScribe != nil || nextBackup != nil { discover() }
+        }
+        nextRouter = nil; nextScribe = nil; nextBackup = nil
         running = false
         preview.end()
         // Retain owners until their SDK operation actually returns. A canceled
@@ -754,7 +821,7 @@ struct LocalSpeechReadiness {
         if let admitted { close(admitted) }
         discoveryTask?.cancel(); discoveryTask = nil
         event = nil; updated = nil
-        selectedCloudKey = nil; elevenLabsKey = nil
+        selectedCloudKey = nil; elevenLabsKey = nil; nextRouter = nil; nextScribe = nil; nextBackup = nil
         scribeCredentialWatchdog?.cancel(); scribeCredentialWatchdog = nil
         scribeCredentialTask?.cancel()
         backupScribeRead?.cancel(); backupScribeRead = nil; backupScribeKey = nil

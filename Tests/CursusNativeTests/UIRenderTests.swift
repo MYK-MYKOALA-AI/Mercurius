@@ -65,6 +65,8 @@ import CursusCore
          .init(title: "On-device speech", detail: "Allowed, used when Grok is unavailable", status: .done, button: nil, action: nil)]
     }
     onboarding.refresh(force: true)
+    try save(onboarding.window, "onboarding-first-choice")
+    onboarding.showExistingChecklist()
     try save(onboarding.window, "onboarding")
     // The panel's content, hosted in an offscreen window so it can be drawn.
     let home = HomePanel()

@@ -11,19 +11,40 @@ import CursusCore
     private(set) var saveButton: ActionButton!
     private(set) var closeButton: ActionButton!
     private var setup = CredentialSetup()
+    let pinnedProvider: CloudCredentials.Provider?
+    var dismissed: (() -> Void)?
     var isSaving: Bool { setup.isSaving }
     private let waitNotice: Duration
     private let store: @Sendable (String, CloudCredentials.Provider) -> OSStatus
 
+    // Private point-to-point delivery; never publish secret values as notifications or UI state.
+    private let didSave: @MainActor (CloudCredentials.Provider, String) -> Bool
+
     init(store: @escaping @Sendable (String, CloudCredentials.Provider) -> OSStatus = { CloudCredentials.save($0, provider: $1) },
-         waitNotice: Duration = .seconds(5)) {
-        self.store = store; self.waitNotice = waitNotice
+         waitNotice: Duration = .seconds(5),
+         pinnedProvider: CloudCredentials.Provider? = nil,
+         didSave: @escaping @MainActor (CloudCredentials.Provider, String) -> Bool = { _, _ in false }) {
+        self.pinnedProvider = pinnedProvider
+        self.store = store; self.waitNotice = waitNotice; self.didSave = didSave
         super.init()
         setup.receive(.opened)
         panel.window.setContentSize(NSSize(width: 580, height: 420))
-        panel.text("Use an existing OpenRouter or ElevenLabs API key. Keys stay in this Mac's Keychain.")
-        panel.text("Saving does not check connection, provider credits, microphone access or successful transcription. Reopen Mercurius after saving to apply the key.")
+        if let pinnedProvider {
+            panel.window.title = "Connect " + pinnedProvider.rawValue
+            panel.text("Enter your existing " + pinnedProvider.rawValue + " API key. Saving will select this provider for future dictation.")
+        } else {
+            panel.text("Use an existing OpenRouter or ElevenLabs API key. Keys stay in this Mac's Keychain.")
+        }
+        if let pinnedProvider {
+            panel.text(pinnedProvider == .openRouter
+                ? "Dictation audio goes to your selected OpenRouter model; a saved ElevenLabs fallback may receive audio. AI cleanup may send text to OpenRouter. Charges may apply."
+                : "Dictation audio goes to ElevenLabs. If AI cleanup is on and an OpenRouter key is saved, text may go there. Charges may apply.")
+        }
+        panel.text("Keys are saved in this Mac’s Keychain. Saving does not check provider access, credits or transcription.")
         provider.addItems(withTitles: CloudCredentials.Provider.allCases.map(\.rawValue))
+        if let pinnedProvider, let index = CloudCredentials.Provider.allCases.firstIndex(of: pinnedProvider) {
+            provider.selectItem(at: index); provider.isEnabled = false
+        }
         provider.setAccessibilityLabel("Credential provider")
         provider.target = self; provider.action = #selector(providerChanged)
         panel.stack.addArrangedSubview(provider)
@@ -32,19 +53,22 @@ import CursusCore
         key.translatesAutoresizingMaskIntoConstraints = false
         panel.stack.addArrangedSubview(key)
         key.widthAnchor.constraint(equalTo: panel.stack.widthAnchor).isActive = true
-        saveButton = ActionButton(title: "Save to Keychain") { [weak self] in self?.save() }
+        saveButton = ActionButton(title: pinnedProvider == nil ? "Save to Keychain" : "Save and use " + (pinnedProvider?.rawValue ?? "")) { [weak self] in self?.save() }
         saveButton.setAccessibilityLabel("Save provider key to Keychain")
         panel.stack.addArrangedSubview(saveButton)
         status = panel.text("No key has been entered or inspected.")
         closeButton = ActionButton(title: "Cancel") { [weak self] in self?.panel.window.close() }
         closeButton.keyEquivalent = "\u{1b}"
         panel.stack.addArrangedSubview(closeButton)
-        panel.closed = { [weak self] in self?.clearInput(); self?.setup.receive(.closed) }
+        panel.closed = { [weak self] in self?.clearInput(); self?.setup.receive(.closed); self?.dismissed?() }
         provider.nextKeyView = key; key.nextKeyView = saveButton
     }
     func show() {
         clearInput()
-        if !isSaving { status.stringValue = "Enter an existing key, then choose Save to Keychain." }
+        if !isSaving {
+            status.stringValue = pinnedProvider.map { "Enter an existing key, then choose Save and use " + $0.rawValue + "." }
+                ?? "Enter an existing key, then choose Save to Keychain."
+        }
         panel.show(); panel.window.makeFirstResponder(key)
     }
     func clearInput() {
@@ -68,7 +92,7 @@ import CursusCore
             setup.receive(.save(valid: false))
             clearInput(); status.stringValue = "Enter a key without spaces or control characters (4096 bytes maximum)."; return
         }
-        let selected = CloudCredentials.Provider.allCases[provider.indexOfSelectedItem]
+        let selected = pinnedProvider ?? CloudCredentials.Provider.allCases[provider.indexOfSelectedItem]
         clearInput()
         guard setup.receive(.save(valid: true)) else { return }
         saveButton.isEnabled = false; provider.isEnabled = false; key.isEnabled = false
@@ -84,11 +108,17 @@ import CursusCore
             let result = await Task.detached(priority: .userInitiated) { store(value, selected) }.value
             notice.cancel()
             guard let self else { return }
-            setup.receive(.completed); saveButton.isEnabled = true; provider.isEnabled = true; key.isEnabled = true
+            setup.receive(.completed); saveButton.isEnabled = true; provider.isEnabled = pinnedProvider == nil; key.isEnabled = true
             closeButton.title = "Close"
-            status.stringValue = result == errSecSuccess
-                ? "Saved. Reopen Mercurius to apply this key. Connection and transcription have not been checked."
-                : "Keychain did not confirm saving. Unlock your login Keychain and try again."
+            if result == errSecSuccess {
+                let active = didSave(selected, value)
+                let detail = active ? "Available for the next dictation." : "Your selected engine hasn’t changed."
+                status.stringValue = "Saved. " + detail + " Connection and transcription have not been checked."
+            } else if result == errSecUserCanceled {
+                status.stringValue = "Save cancelled. Your existing key is unchanged."
+            } else {
+                status.stringValue = "Keychain did not confirm saving. Unlock this Mac and try Save again."
+            }
         }
     }
 }

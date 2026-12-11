@@ -1,3 +1,4 @@
+import Security
 import AppKit
 import Testing
 import CursusCore
@@ -71,6 +72,7 @@ import CursusCore
             [.init(title: "Microphone", detail: "Needed to hear you", status: .todo, button: "Allow",
                    action: { Task { await prompts.receive(.request(.microphone)) } })]
         }
+        view.showExistingChecklist()
         view.refresh(force: true)
         func descendants(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(descendants) }
         let root = try #require(view.window.contentView)
@@ -95,20 +97,68 @@ import CursusCore
     @Test func onboardingChoiceButtonsOnlyActOnClick() throws {
         _ = NSApplication.shared
         let view = Onboarding()
-        var opens = 0, local = 0
-        view.manageCredentials = { opens += 1 }
-        view.chooseLocal = { local += 1 }
+        var opens: [FirstRunFlow.Attempt] = [], local = 0, rowQueries = 0
+        view.openConnection = { opens.append($0); return true }
+        view.chooseLocal = { local += 1; return true }
+        view.rows = { rowQueries += 1; return [] }
         view.refresh(force: true)
         func descendants(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(descendants) }
         let buttons = descendants(try #require(view.window.contentView)).compactMap { $0 as? NSButton }
-        let keys = try #require(buttons.first { $0.title == "Add API key…" })
+        let router = try #require(buttons.first { $0.title == "Use OpenRouter" })
+        let scribe = try #require(buttons.first { $0.title == "Use ElevenLabs" })
         let free = try #require(buttons.first { $0.title == "Use this Mac for free" })
-        #expect(opens == 0 && local == 0)
-        keys.performClick(nil)
-        free.performClick(nil)
-        #expect(opens == 1 && local == 1)
+        #expect(opens.isEmpty && local == 0 && rowQueries == 0)
+        router.performClick(nil)
+        let abandoned = try #require(opens.first)
+        #expect(abandoned.provider == .openRouter && rowQueries == 0)
+        view.connectionClosed(abandoned)
+        scribe.performClick(nil)
+        let chosen = try #require(opens.last)
+        #expect(chosen.provider == .elevenLabs && !view.acceptSaved(abandoned))
         view.refresh(force: true)
-        #expect(opens == 1 && local == 1)
+        #expect(opens.count == 2 && local == 0 && rowQueries == 0)
+        view.connectionClosed(chosen)
+        free.performClick(nil)
+        #expect(local == 1 && rowQueries == 1 && view.flow.step == .permissions)
+    }
+
+    @Test func wizardNavigationRejectsStaleAndDuplicateSuccess() throws {
+        var flow = FirstRunFlow()
+        let chosen = flow.choose(.openRouter)
+        let first = try #require(chosen)
+        let secondProvider = flow.choose(.elevenLabs)
+        #expect(secondProvider == nil)
+        flow.abandon(first)
+        let restarted = flow.choose(.openRouter)
+        let next = try #require(restarted)
+        #expect(first.id != next.id)
+        let staleSaved = flow.saved(first)
+        #expect(!staleSaved)
+        let currentSaved = flow.saved(next)
+        #expect(currentSaved)
+        let duplicateSaved = flow.saved(next)
+        #expect(!duplicateSaved && flow.step == .permissions)
+        flow.reset(checklistOnly: false)
+        let previousSaved = flow.saved(next)
+        #expect(!previousSaved && flow.step == .choices)
+        flow.local()
+        #expect(flow.step == .permissions)
+    }
+
+    @Test func pinnedEditorSavesOnlySelectedProviderWithoutRealKeychain() async throws {
+        _ = NSApplication.shared
+        var completions: [CloudCredentials.Provider] = []
+        let form = CredentialSetupWindow(store: { _, provider in provider == .elevenLabs ? errSecSuccess : errSecParam },
+                                         pinnedProvider: .elevenLabs, didSave: { provider, _ in
+            completions.append(provider); return true
+        })
+        defer { form.panel.window.close() }
+        #expect(!form.provider.isEnabled && form.key.stringValue.isEmpty)
+        #expect(completions.isEmpty && form.saveButton.title == "Save and use ElevenLabs")
+        form.key.stringValue = "synthetic-wizard-fixture"
+        form.saveButton.performClick(nil)
+        for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(completions == [.elevenLabs] && !form.provider.isEnabled && form.key.stringValue.isEmpty)
     }
 
     @Test func returningFromAnAdapterDoesNotFinishAnExternalPermissionInteraction() async {
