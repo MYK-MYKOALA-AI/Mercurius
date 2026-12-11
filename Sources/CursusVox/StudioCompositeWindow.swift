@@ -9,6 +9,7 @@ import ScreenCaptureKit
 @MainActor
 final class StudioCompositeWindow: NSObject, NSWindowDelegate {
     private let controls = StudioCompositeControls()
+    private let stopPanel = StudioStopPanel()
     private let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 650),
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
     private var state = StudioCompositeControls.Snapshot()
@@ -313,7 +314,10 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
                 return .init(sources:[geometry.source],cameras:Set([chosenCamera].compactMap{$0}),
                              microphones:Set([chosenMic].compactMap{$0}))
             },
-            visibleStop: { [weak self] in self?.window.isVisible == true && self?.window.isOnActiveSpace == true && self?.window.isMiniaturized == false },
+            visibleStop: { [weak self] in
+                guard let self else{return false}
+                return self.stopPanel.reachable || self.controls.hasReachablePrimaryControl
+            },
             destinationAvailable: { [weak self] in self?.currentDestination()?.folder.identity == identity })
         coordinator = run
         run.onStatus = { [weak self, weak run] status in
@@ -341,7 +345,9 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
         state.failureDetail = nil
         switch status {
         case .idle, .cancelled: state.phase = .setup
-        case .starting: state.phase = .starting; savedTake=nil;state.savedTakeReady=false
+        case .starting:
+            state.phase = .starting;savedTake=nil;state.savedTakeReady=false
+            stopPanel.show(on:window.screen) { [weak self] in self?.stop() }
         case .recording: state.phase = .recording
         case .stopping: state.phase = .stopping
         case .stopUnconfirmed: state.phase = .stopUnconfirmed
@@ -354,6 +360,13 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
                 savedTake=(take,pin);state.savedTakeReady=true
             }
         case .needsAttention(let detail): state.phase = .failed; state.failureDetail = detail
+        }
+        switch state.phase {
+        case .recording: stopPanel.updateLabel("Stop recording")
+        case .stopUnconfirmed: stopPanel.updateLabel("Retry Stop")
+        case .stopping: stopPanel.updateLabel("Stopping…")
+        case .starting: break
+        default: stopPanel.hide()
         }
         if state.phase == .recording {
             applyMicFader()

@@ -52,21 +52,26 @@ import Testing
         #expect(try button("Play sample", in: view).isHiddenOrHasHiddenAncestor == false)
     }
 
-    @Test func syntheticAppearanceSampleStartsExplicitlyAndStopsWhenHidden() async throws {
+    @Test(arguments: [false,true]) func syntheticAppearanceSampleStartsExplicitlyAndStopsWhenHidden(ancestor: Bool) {
         let preview = PillAppearancePreview(frame: NSRect(x: 0, y: 0, width: 380, height: 100))
         preview.play()
         #expect(!preview.isPlaying) // no visible window
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 100),
                               styleMask: [.borderless], backing: .buffered, defer: false)
-        window.alphaValue = 0; window.contentView = preview
+        let host = NSView(frame: preview.frame)
+        host.addSubview(preview)
+        window.alphaValue = 0; window.contentView = host
         window.orderFrontRegardless()
         defer { preview.stop(); window.orderOut(nil); window.contentView = nil }
         #expect(!preview.isPlaying)
         preview.play()
         #expect(preview.isPlaying)
-        preview.isHidden = true
-        try await Task.sleep(for: .milliseconds(150))
+        if ancestor { host.isHidden = true } else { preview.isHidden = true }
         #expect(!preview.isPlaying)
+        host.isHidden = false; preview.isHidden = false
+        #expect(!preview.isPlaying) // showing it again cannot start audio or a sample
+        preview.play()
+        #expect(preview.isPlaying)
     }
 
     @Test func captureHelpTracksTheSelectedBinding() throws {

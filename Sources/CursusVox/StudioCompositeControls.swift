@@ -85,6 +85,13 @@ final class StudioCompositeControls: NSViewController {
     private let framing = NSTextField(wrappingLabelWithString:"")
     private let formatPicker = NSPopUpButton()
     private let viewPicker = StudioRecordingViewPicker()
+    private let stopTarget = StudioStopTarget()
+    var hasReachablePrimaryControl: Bool {
+        // A window behind other apps should not count on focus-to-click delivery.
+        guard isViewLoaded,primary.window?.isKeyWindow == true else {stopTarget.invalidate();return false}
+        return stopTarget.isReachable(primary)
+    }
+
     static let formats: [StudioCanvasPreset] = [.portrait9x16,.wide16x9,.original]
     static func formatLabel(_ f: StudioCanvasPreset) -> String {
         switch f { case .portrait9x16: "9:16  Short-form"; case .wide16x9: "16:9  Widescreen"; case .original: "Original source ratio" }
@@ -274,10 +281,10 @@ final class StudioCompositeControls: NSViewController {
             return "Verified video saved locally. Show saved take to find Recording.mp4."
         }
         if s.editing {
-            let camera = s.camera == .ready ? "Camera selected. Changing views hides it from the video but does not turn it off." : "Camera off."
+            let camera = s.camera == .ready ? "Camera selected. A view can hide the camera or screen from the video without turning that source off." : "Camera off."
             let mic = s.microphone.availability == .ready ?
                 (s.microphone.muted ? " Mic selected, muted in video." : " Mic selected.") : " Mic off."
-            let display = s.source == .screen ? " Full-display recording can include notifications." : ""
+            let display = s.source == .screen ? " Full-display recording can include notifications and the Stop button." : ""
             return camera + mic + display + " System audio is off."
         }
         return "Only selected inputs are recorded. System audio is off."
