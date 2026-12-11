@@ -3,6 +3,46 @@ import Testing
 @testable import CursusVox
 
 @Suite @MainActor struct StudioScreenEngineTests {
+    @Test func truncatedSilentMovieCannotClearWallClockCoverage() {
+        #expect(!StudioMediaCoverage.covers(elapsed: 4.75, start: 0, duration: 0.785))
+        #expect(StudioMediaCoverage.covers(elapsed: 4.85, start: 0, duration: 4.70))
+        #expect(!StudioMediaCoverage.covers(elapsed: 5, start: 3, duration: 2))
+        #expect(!StudioMediaCoverage.covers(elapsed: .nan, start: 0, duration: 5))
+        #expect(!StudioMediaCoverage.covers(elapsed: 5, start: 0, duration: .infinity))
+    }
+
+    // Synthetic 32×24 testsrc2, 3 H.264 frames at 4 fps; only the movie/edit
+    // timeline was extended to 5s. No recorded screen content is embedded.
+    @Test func unbackedPresentationTailIsRefusedEvenForIdleButGenuineFiveSecondStillIsAllowed() async throws {
+        let bytes = try #require(Data(base64Encoded: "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"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let u = folder.appendingPathComponent("generator-only.mp4"); try bytes.write(to: u)
+        var f = StudioFrameEvidence()
+        for t in stride(from: 0.0, through: 4.75, by: 0.25) { f.note(pts: t, changed: true) }
+        #expect(try await StudioScreenEngine.assess(u, elapsed: 4.75, frames: f).phase == .missingSamples)
+        var held = StudioFrameEvidence(); held.note(pts: 0, changed: true)
+        held.note(pts: 0.5, changed: true); held.note(pts: 4.75, changed: false)
+        #expect(try await StudioScreenEngine.assess(u, elapsed: 4.75, frames: held).phase == .missingSamples)
+        // lavfi solid magenta, H.264 32x24 at 1/5 fps; its single real sample has 5s encoded dwell.
+        let still = folder.appendingPathComponent("genuine-hold.mp4")
+        try #require(Data(base64Encoded: "AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAAIZnJlZQAAACFtZGF0AAAAFWWIhDoRigACCXHAAEJSOAAIY0nXXgAAAw9tb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAATiAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACOXRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAATiAAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAIAAAABgAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAE4gAAAAAAAEAAAAAAbFtZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAAEAAAAFAAFXEAAAAAAAtaGRscgAAAAAAAAAAdmlkZQAAAAAAAAAAAAAAAFZpZGVvSGFuZGxlcgAAAAFcbWluZgAAABR2bWhkAAAAAQAAAAAAAAAAAAAAJGRpbmYAAAAcZHJlZgAAAAAAAAABAAAADHVybCAAAAABAAABHHN0YmwAAAC4c3RzZAAAAAAAAAABAAAAqGF2YzEAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAIAAYAEgAAABIAAAAAAAAAAEVTGF2YzYzLjI0LjEwMCBsaWJ4MjY0AAAAAAAAAAAAAAAY//8AAAAuYXZjQwFCwAr/4QAXZ0LACtol+XARAAADAAUAAAMAAg8SJqABAARozg/IAAAAEHBhc3AAAAABAAAAAQAAABRidHJ0AAAAAAAAACgAAAAAAAAAGHN0dHMAAAAAAAAAAQAAAAEAAUAAAAAAHHN0c2MAAAAAAAAAAQAAAAEAAAABAAAAAQAAABRzdHN6AAAAAAAAABkAAAABAAAAFHN0Y28AAAAAAAAAAQAAADAAAABidWR0YQAAAFptZXRhAAAAAAAAACFoZGxyAAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAAC1pbHN0AAAAJal0b28AAAAdZGF0YQAAAAEAAAAATGF2ZjYzLjE2LjEwMA==")).write(to: still)
+        var stillFrames = StudioFrameEvidence(); stillFrames.note(pts: 0, changed: true)
+        stillFrames.note(pts: 5, changed: false)
+        #expect(try await StudioScreenEngine.assess(still, elapsed: 4.95, frames: stillFrames).phase == .verified)
+        #expect(try await StudioScreenEngine.assess(still, elapsed: 4.95, frames: f).phase == .missingSamples)
+    }
+
+    @Test func idleFramesCorroborateAHoldWithoutReportingChanges() {
+        var f = StudioFrameEvidence(); f.note(pts: 1, changed: false)
+        #expect(f.firstPTS == nil)
+        f.note(pts: 2, changed: true); f.note(pts: 6, changed: false)
+        #expect(f.changes == 1 && f.idle == 1 && f.lastSignal == 4 && f.lastChange == 0)
+        f.note(pts: 6.5, changed: true)
+        #expect(f.changes == 2 && f.lastChange == 4.5)
+    }
+
     @Test func cancelledStartIsNeverPromotedToSaveEvenIfAllDelegatesSucceed() {
         var gate = StudioStopDecision()
         gate.request(starting: true)
@@ -150,10 +190,16 @@ import Testing
             let movie = try #require(storage.movieURL)
             try #require(Data(base64Encoded: fixture.0)).write(to: movie)
             let (ref, _) = try storage.verificationInput()
-            #expect(try await StudioScreenEngine.verifyVideo(ref) == fixture.1)
+            var frames = StudioFrameEvidence(); frames.note(pts: 100, changed: true)
+            let assessed = try await StudioScreenEngine.assess(ref, elapsed: 0.05, frames: frames)
+            #expect((assessed.phase == .verified) == fixture.1)
+            if fixture.1 {
+                #expect(try await StudioScreenEngine.assess(ref, elapsed: 5, frames: frames).phase != .verified)
+            }
         }
         let invalid = folder.appendingPathComponent("corrupt.mp4")
         try Data("not a movie".utf8).write(to: invalid)
-        #expect(try await StudioScreenEngine.verifyVideo(invalid) == false)
+        var frames = StudioFrameEvidence(); frames.note(pts: 12, changed: true)
+        #expect(try await StudioScreenEngine.assess(invalid, elapsed: 0.05, frames: frames).phase != .verified)
     }
 }

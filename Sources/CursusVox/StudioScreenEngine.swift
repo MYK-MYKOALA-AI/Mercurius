@@ -155,6 +155,68 @@ struct StudioStopDriver {
     }
 }
 
+/// The only observer is on the same picker-filtered screen stream. Read status and time
+/// on a serial queue, never obtain an image buffer or retain a sample. Audio stays off.
+struct StudioFrameEvidence: Sendable {
+    var changes = 0, idle = 0
+    var firstPTS: Double?, lastChange = 0.0, lastSignal = 0.0
+    var checkpoints: [Double] = [] // bounded beginning, interior and late screen changes
+    mutating func note(pts: Double, changed: Bool) {
+        guard pts.isFinite else { return }
+        if firstPTS == nil { guard changed else { return }; firstPTS = pts }
+        guard let firstPTS, pts >= firstPTS else { return }
+        let relative = pts - firstPTS
+        lastSignal = max(lastSignal, relative)
+        if changed {
+            changes += 1; lastChange = max(lastChange, relative)
+            if checkpoints.isEmpty || relative > (checkpoints.last ?? 0) {
+                checkpoints.append(relative)
+                if checkpoints.count == 6 {
+                    let i = (1..<5).min { lhs, rhs in
+                        checkpoints[lhs + 1] - checkpoints[lhs - 1] < checkpoints[rhs + 1] - checkpoints[rhs - 1]
+                    } ?? 1
+                    checkpoints.remove(at: i)
+                }
+            }
+        } else { idle += 1 }
+    }
+}
+private final class StudioScreenClock: NSObject, SCStreamOutput, @unchecked Sendable {
+    private let lock = NSLock()
+    private var evidence = StudioFrameEvidence()
+    let queue = DispatchQueue(label: "Mercurius.Studio.frame-clock", qos: .userInitiated)
+    var snapshot: StudioFrameEvidence { lock.withLock { evidence } }
+    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard type == .screen, let array = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false)
+                as? [[SCStreamFrameInfo: Any]], let number = array.first?[.status] as? NSNumber,
+              let status = SCFrameStatus(rawValue: number.intValue), status == .complete || status == .idle else { return }
+        let pts = sample.presentationTimeStamp.seconds
+        lock.withLock { evidence.note(pts: pts, changed: status == .complete) }
+    }
+}
+
+struct StudioRecordingDiagnostic: Sendable {
+    enum Phase: String { case preparing, recording, stopping, finalizing, writerMetrics, fileIdentity, checkingMedia,
+        streamEvidence, mediaStructure, shortTrack, missingSamples, firstFrame, verified, publishing, saved, publishFailed,
+        writerFailed, interrupted }
+    var phase: Phase = .preparing
+    var elapsed: Double?, writerSeconds: Double?, writerBytes: Int?, trackSeconds: Double?, lastEncodedEnd: Double?
+    var frames = StudioFrameEvidence()
+}
+
+struct StudioFileAssessment: Sendable {
+    let phase: StudioRecordingDiagnostic.Phase
+    var seconds: Double?, sampleEnd: Double?
+}
+/// Refuse a playable but truncated movie. The asset's nominal duration alone is insufficient.
+enum StudioMediaCoverage {
+    static func covers(elapsed: Double, start: Double, duration: Double) -> Bool {
+        guard elapsed.isFinite, elapsed > 0, start.isFinite, duration.isFinite, duration > 0 else { return false }
+        let tolerance = min(0.75, max(0.1, elapsed * 0.1))
+        return abs(start) <= tolerance && start + duration >= max(0, elapsed - tolerance)
+    }
+}
+
 // Evaluate on the main actor immediately before starting, not just when the setup window opens.
 struct StudioAdmission {
     var dictating = false, clipping = false, writing = false
@@ -180,6 +242,7 @@ final class StudioScreenEngine {
     private(set) var status: Status = .idle {
         didSet { onStatus?(status) }
     }
+    private(set) var diagnostic = StudioRecordingDiagnostic() // in memory only; no path, pixels or title
     var onStatus: (@MainActor (Status) -> Void)?
     // Generic description only; no app names, window titles or display snapshots.
     var onSourceSelected: (@MainActor (String) -> Void)?
@@ -201,12 +264,20 @@ final class StudioScreenEngine {
     private final class Run {
         let id: UUID, outputURL: URL, storage: StudioStaging
         let delegate: StudioRunRelay, stream: SCStream, output: SCRecordingOutput
+        let clock = StudioScreenClock()
         var driver = StudioStopDriver()
         var startedStream: Bool { driver.streamStarted }
         var startedWriter: Bool { driver.writerStarted }
         var decision = StudioStopDecision()
         var requestedStop: Bool { decision.intent != .none }
         var recordedBytes = 0, recordedSeconds = 0.0
+        var recordingBegan: ContinuousClock.Instant?, stopRequested: ContinuousClock.Instant?
+        var verifiedInterval: Double? {
+            guard let recordingBegan, let stopRequested else { return nil }
+            let c = recordingBegan.duration(to: stopRequested).components
+            let elapsed = Double(c.seconds) + Double(c.attoseconds) / 1e18
+            return elapsed.isFinite && elapsed > 0 ? elapsed : nil
+        }
         var verifying = false
         init(id: UUID, destination: URL, storage: StudioStaging,
              delegate: StudioRunRelay, stream: SCStream, output: SCRecordingOutput) {
@@ -265,6 +336,7 @@ final class StudioScreenEngine {
 
     func start(destination: URL) {
         guard status == .ready, run == nil, let selection else { return }
+        diagnostic = StudioRecordingDiagnostic()
         var createdStaging: StudioStaging?
         do {
             guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4" else {
@@ -294,7 +366,7 @@ final class StudioScreenEngine {
             config.width = max(2, Int(width * scale / 2) * 2)
             config.height = max(2, Int(height * scale / 2) * 2)
             config.minimumFrameInterval = CMTime(value: 1, timescale: 30)
-            config.queueDepth = 3
+            config.queueDepth = 5
             config.capturesAudio = false; config.captureMicrophone = false
             let fileConfig = SCRecordingOutputConfiguration()
             guard fileConfig.availableVideoCodecTypes.contains(.h264),
@@ -310,6 +382,7 @@ final class StudioScreenEngine {
             let output = SCRecordingOutput(configuration: fileConfig, delegate: delegate)
             let r = Run(id: id, destination: destination, storage: storage,
                         delegate: delegate, stream: stream, output: output)
+            try stream.addStreamOutput(r.clock, type: .screen, sampleHandlerQueue: r.clock.queue)
             try stream.addRecordingOutput(output)
             run = r; status = .starting
             monitorLimits(r)
@@ -357,6 +430,7 @@ final class StudioScreenEngine {
     }
     private func markRecordingIfReady(_ r: Run) {
         guard r.startedStream, r.startedWriter, !r.requestedStop, r.decision.issue == nil else { return }
+        if r.recordingBegan == nil { r.recordingBegan = .now }; diagnostic.phase = .recording
         startupTimer?.cancel(); startupTimer = nil; status = .recording
     }
     private func streamDidStart(_ ok: Bool, id: UUID) {
@@ -392,6 +466,7 @@ final class StudioScreenEngine {
         guard let r = run else { return }
         if status == .starting { cancelStart(); return }
         guard !r.decision.stopped else { return }
+        if r.stopRequested == nil { r.stopRequested = .now }; diagnostic.phase = .stopping
         r.decision.request(starting: false) // cannot promote a cancelled start to Save
         status = .stopping; requestStop(r)
     }
@@ -421,7 +496,7 @@ final class StudioScreenEngine {
             r.decision.stopped = true
             // This is a NEW deadline for the writer and asset verifier after capture has ended.
             watchdog?.cancel(); watchdog = nil
-            status = .finalizing; armStopTimeout(r)
+            diagnostic.phase = .finalizing; status = .finalizing; armStopTimeout(r)
         }
         tryFinish(r)
     }
@@ -437,6 +512,7 @@ final class StudioScreenEngine {
             if r.requestedStop { requestStop(r) }
             else { markRecordingIfReady(r) }
         case .writerFinished(let bytes, let seconds):
+            diagnostic.writerBytes = bytes; diagnostic.writerSeconds = seconds.isFinite ? seconds : nil
             r.decision.finished = true; r.recordedBytes = bytes; r.recordedSeconds = seconds
             if !r.requestedStop {
                 r.decision.issue = "Recording ended outside Screen Studio."
@@ -444,11 +520,13 @@ final class StudioScreenEngine {
             }
             tryFinish(r)
         case .writerFailed:
+            diagnostic.phase = .writerFailed
             r.decision.issue = "The recording could not be finalized."; r.decision.writerFailed = true
             r.decision.request(starting: !r.startedStream)
             if !r.decision.stopped { status = .stopping; requestStop(r) }
             tryFinish(r)
         case .streamInterrupted:
+            diagnostic.phase = .interrupted
             r.decision.issue = "The selected source stopped or its capture permission changed."
             r.decision.request(starting: !r.startedStream); confirmStopped(r)
         }
@@ -478,44 +556,108 @@ final class StudioScreenEngine {
             return
         }
         guard r.decision.canPublish, !r.verifying else { return }
-        guard r.recordedBytes > 0, r.recordedSeconds.isFinite, r.recordedSeconds > 0,
-              let (movie, version) = try? r.storage.verificationInput() else {
-            abandon(r, "No complete video was produced."); return
+        diagnostic.elapsed = r.verifiedInterval; diagnostic.frames = r.clock.snapshot
+        diagnostic.phase = .writerMetrics
+        guard let elapsed = diagnostic.elapsed, r.recordedBytes > 0, r.recordedSeconds.isFinite, r.recordedSeconds > 0 else {
+            abandon(r, "The writer did not confirm complete media."); return
         }
+        diagnostic.phase = .fileIdentity
+        guard let (movie, version) = try? r.storage.verificationInput() else {
+            abandon(r, "The recording file identity could not be verified."); return
+        }
+        diagnostic.phase = .checkingMedia
+        let frames = diagnostic.frames
         r.verifying = true
         let id = r.id
         verificationTask = Task { @MainActor [weak self] in
-            let valid = (try? await Self.verifyVideo(movie)) == true
+            let result = (try? await Self.assess(movie, elapsed: elapsed, frames: frames)) ?? StudioFileAssessment(phase: .mediaStructure)
             guard !Task.isCancelled, let self, let active = self.run, active.id == id,
                   active.verifying, active.decision.canPublish, self.status == .finalizing else { return }
-            guard valid else { self.abandon(active, "The video could not be decoded and verified."); return }
+            self.diagnostic.phase = result.phase; self.diagnostic.trackSeconds = result.seconds
+            self.diagnostic.lastEncodedEnd = result.sampleEnd
+            guard result.phase == .verified else {
+                self.abandon(active, "The complete recorded interval could not be verified. Nothing was published."); return
+            }
+            self.diagnostic.phase = .publishing
             do {
                 try active.storage.publish(version)
                 active.storage.cleanKnownOutput()
-                self.reset(); self.status = .saved(active.outputURL)
-            } catch { self.abandon(active, "The verified video could not be safely published. No existing file was replaced.") }
+                self.reset(); self.diagnostic.phase = .saved; self.status = .saved(active.outputURL)
+            } catch { self.diagnostic.phase = .publishFailed; self.abandon(active, "The verified video could not be safely published. No existing file was replaced.") }
         }
     }
 
-    static func verifyVideo(_ movie: URL) async throws -> Bool {
-        guard movie.isFileURL else { return false }
+    // Metadata-only tail read, bounded by a short time range, sample count and task cancellation.
+    // Empty edit-list markers don't prove a frame exists at their timestamps.
+    nonisolated static func assess(_ movie: URL, elapsed: Double, frames: StudioFrameEvidence) async throws -> StudioFileAssessment {
+        guard movie.isFileURL, elapsed.isFinite, elapsed > 0 else { return .init(phase: .mediaStructure) }
+        guard frames.changes > 0 else { return .init(phase: .streamEvidence) }
         let handle = try FileHandle(forReadingFrom: movie)
         defer { try? handle.close() }
         guard let header = try handle.read(upToCount: 12), header.count == 12,
-              header[4..<8].elementsEqual("ftyp".utf8) else { return false }
-        let asset = AVURLAsset(url: movie, options: [
-            AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue
-        ])
+              header[4..<8].elementsEqual("ftyp".utf8) else { return .init(phase: .mediaStructure) }
+        let asset = AVURLAsset(url: movie, options: [AVURLAssetReferenceRestrictionsKey: AVAssetReferenceRestrictions.forbidAll.rawValue])
         let playable = try await asset.load(.isPlayable)
         let seconds = try await asset.load(.duration).seconds
-        let video = try await asset.loadTracks(withMediaType: .video)
-        let audio = try await asset.loadTracks(withMediaType: .audio)
-        guard playable, seconds.isFinite, seconds > 0, !video.isEmpty, audio.isEmpty else { return false }
+        let video = try await asset.loadTracks(withMediaType: .video), audio = try await asset.loadTracks(withMediaType: .audio)
+        guard playable, seconds.isFinite, seconds > 0, video.count == 1, let track = video.first, audio.isEmpty else {
+            return .init(phase: .mediaStructure)
+        }
+        let range = try await track.load(.timeRange)
+        guard StudioMediaCoverage.covers(elapsed: elapsed, start: range.start.seconds, duration: range.duration.seconds) else {
+            return .init(phase: .shortTrack, seconds: seconds)
+        }
+        let tolerance = min(0.75, max(0.1, elapsed * 0.1))
+        // Every clip, including a static screen, must have a nonempty encoded sample
+        // whose own presentation interval reaches Stop. An idle signal or edit-list endpoint
+        // cannot stretch the file. A genuinely long held sample counts; a metadata marker cannot.
+        var requests = [elapsed]
+        if frames.checkpoints.count > 1 {
+            requests.append(frames.checkpoints[frames.checkpoints.count / 2])
+            requests.append(frames.lastChange)
+        }
+        var lastEnd: Double?
+        for (index, target) in requests.enumerated() {
+            try Task.checkCancellation()
+            let reader = try AVAssetReader(asset: asset)
+            let lower = max(0, target - 1)
+            reader.timeRange = CMTimeRange(start: .init(seconds: lower, preferredTimescale: 600),
+                                 duration: .init(seconds: 2, preferredTimescale: 600))
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            output.alwaysCopiesSampleData = false
+            guard reader.canAdd(output) else { return .init(phase: .mediaStructure, seconds: seconds) }
+            reader.add(output)
+            guard reader.startReading() else { return .init(phase: .mediaStructure, seconds: seconds) }
+            defer { if reader.status == .reading { reader.cancelReading() } }
+            var matched = false, count = 0
+            while let sample = output.copyNextSampleBuffer() {
+                try Task.checkCancellation(); count += 1
+                guard count <= 600 else { return .init(phase: .missingSamples, seconds: seconds, sampleEnd: lastEnd) }
+                let start = sample.outputPresentationTimeStamp.seconds, dur = sample.outputDuration.seconds
+                guard sample.numSamples > 0, sample.totalSampleSize > 0,
+                      start.isFinite, dur.isFinite, dur >= 0 else { continue }
+                if index == 0 {
+                    lastEnd = max(lastEnd ?? 0, start + dur)
+                    // Backed by actual encoded data, either a repeated frame or a legitimate dwell.
+                    if start <= target + tolerance && start + dur >= target - tolerance { matched = true }
+                } else if abs(start - target) <= tolerance {
+                    // A later source change must have a corresponding later real sample, not a held frame.
+                    matched = true
+                }
+            }
+            guard reader.status == .completed, matched else {
+                return .init(phase: .missingSamples, seconds: seconds, sampleEnd: lastEnd)
+            }
+        }
         try Task.checkCancellation()
         let generator = AVAssetImageGenerator(asset: asset)
         generator.maximumSize = CGSize(width: 48, height: 48)
-        let frame = try await generator.image(at: .zero)
-        return frame.image.width > 0 && frame.image.height > 0
+        let first = try await generator.image(at: .zero)
+        guard first.image.width > 0, first.image.height > 0 else { return .init(phase:.firstFrame, seconds:seconds, sampleEnd:lastEnd) }
+        let probeTime = max(0, min(seconds,elapsed) - min(tolerance, min(seconds,elapsed) / 2))
+        let last = try await generator.image(at: .init(seconds:probeTime, preferredTimescale:600))
+        return .init(phase: last.image.width > 0 && last.image.height > 0 ? .verified : .firstFrame,
+                     seconds: seconds, sampleEnd: lastEnd)
     }
 
     private func abandon(_ r: Run, _ reason: String, cancelled: Bool = false) {
