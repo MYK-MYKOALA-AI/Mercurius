@@ -547,7 +547,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         case "Insertion sent": base = "Insertion sent · check editor"
         default: return (status, true)
         }
-        let notes = parts.dropFirst().filter { $0.hasPrefix("not cleaned") || $0.contains("Grok is off") }
+        let notes = parts.dropFirst().filter { $0.hasPrefix("not cleaned") || $0.hasPrefix("local cleanup:") || $0.contains("Grok is off") }
         return (([base] + notes).joined(separator: " · "), !confirmed || !notes.isEmpty)
     }
 

@@ -38,13 +38,15 @@ enum PillDisplay {
         case "technical text": return "code left as spoken"
         case "AI cleanup off": return "cleanup off"
         case "nothing to clean", "snippet expanded": return nil
-        case "skipped after speech fallback": return "not cleaned: speech fell back"
-        case "cleanup key unavailable": return "not cleaned: no OpenRouter key"
+        case "skipped after speech fallback": return "local cleanup: speech fallback"
+        case "cleanup key unavailable": return "local cleanup: connect OpenRouter"
         case _ where note.contains("one-step"): return nil
-        case _ where note.contains("rejected"): return "not cleaned: model changed your words"
-        case _ where note.contains("timed out") || note.contains("budget") || note == "no time left": return "not cleaned: timed out"
-        case _ where note.contains("HTTP 402"): return "not cleaned: out of credit"
-        default: return "not cleaned: model failed"
+        case _ where note.contains("rejected"): return "local cleanup: AI edit rejected"
+        case _ where note.contains("timed out"): return "local cleanup: AI timed out"
+        case _ where note.contains("budget") || note == "no time left": return "local cleanup: time limit"
+        case "rules": return "local cleanup"
+        case _ where note.contains("HTTP 402"): return "local cleanup: AI credit unavailable"
+        default: return "local cleanup: AI unavailable"
         }
     }
     // noTextField: the focused element was seen and takes no text.

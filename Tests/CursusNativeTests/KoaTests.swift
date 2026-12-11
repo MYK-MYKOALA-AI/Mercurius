@@ -108,6 +108,27 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     pill.hide()
 }
 
+@MainActor @Test func localCleanupWarningSurvivesDeliveredResult() {
+    let fallback = CleanupOutcome(text: "Words", model: nil, millis: 0, note: "a/b rejected: added words")
+    for delivery in [Outcome.pasteConfirmed, .pasteSentUnconfirmed] {
+        guard case let .delivered(status, _) = PillDisplay.result([.recognized, delivery], onDevice: false,
+            transcript: "Words", cleanup: fallback) else {
+            Issue.record("Expected delivered result")
+            continue
+        }
+        let label = RecordingPill.insertedLabel(status)
+        #expect(label.text.contains("local cleanup: AI edit rejected"))
+        #expect(label.needsReading)
+        let pill = RecordingPill()
+        pill.reduceMotion = { true }
+        pill.show(.delivered(status: status, transcript: "Words"), now: 100)
+        #expect(pill.shownResult.contains("local cleanup: AI edit rejected"))
+        pill.tick(now: 101.5)
+        #expect(pill.content != nil)
+        pill.hide()
+    }
+}
+
 // The bundled clips decode to the expected frames, with a transparent background.
 @Test func koaClipsDecodeWithTransparency() async throws {
     let frames = KoaFrames()
