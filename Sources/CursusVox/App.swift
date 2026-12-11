@@ -49,13 +49,14 @@ import ServiceManagement
     private let keys = GlobalKeys()
     private let permissionPrompts = PermissionPrompts()
     private var clipTask: Task<Void, Never>?
+    private var regionSelector: TextRegionSelector?
     private var clipPermit: EffectPermit?
     // A clip that hangs must not swallow every later shortcut: after `clipDeadline` the next
     // press abandons the stalled run and starts a fresh one (2026-11-01).
     private static let clipDeadline: TimeInterval = 20
     private var clipStartedAt = Date.distantPast
     private var clipRun: UUID?
-    // Retry on the clip card re-runs whichever shortcut made the draft (Fn+W or Fn+T).
+    // Retry on the structured clip card repeats Fn+W only.
     private var lastClipAction: (() -> Void)?
     // The main clipboard (clips, fn+T window clips, dictations) and the clip review card, made on first use.
     private let clipboard = ClipboardStore(defaults: .standard)
@@ -83,6 +84,7 @@ import ServiceManagement
                 return false
             }
             Self.clipLog.info("clip restart: abandoned a stalled run")
+            regionSelector?.invalidate(); regionSelector = nil
             task.cancel()
             // The abandoned run must not clear the state its replacement is about to set.
             clipRun = nil
@@ -125,8 +127,7 @@ import ServiceManagement
         return draft
     }
     // A finished extraction: the draft joins the clipboard as unsaved (even if the card was closed
-    // meanwhile) and is offered to the card if it still shows this clip. Fn+T may also put the
-    // Markdown on the pasteboard when "Also copy captured text" is on.
+    // meanwhile) and is offered to the card if it still shows this structured clip.
     private func finishClip(_ draft: ClipDraft?, failure: String?, token: Int, source: String? = nil,
                             notice: String? = nil, autoCopy: Bool = false) {
         guard let draft else {
@@ -153,42 +154,106 @@ import ServiceManagement
         init?(keyCode: Int64) {
             switch keyCode { case 13: self = .clip; case 17: self = .text; default: return nil }
         }
-        var readingLabel: String { self == .clip ? "Building a clip" : "Reading text" }
+        func dispatch(clip: () -> Void, region: () -> Void) {
+            switch self { case .clip: clip(); case .text: region() }
+        }
     }
 
-    private func finishTextCapture(_ text: String, origin: ScreenText.Origin, token: Int,
-                                   title: String, name: String, partial: Bool, visibleOCR: Bool = false) async {
-        guard await captureStillCurrent(origin, token: token) else { return }
-        let kept = ClipDraft.prefix(text, bytes: ClipboardStore.textLimit)
-        guard !kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            finishClip(nil, failure: ScreenText.Problem.empty.message, token: token); return
+    // Invalidate before dispatching UI cleanup; even a screenshot already in flight may
+    // never reach Clipboard. The run ID keeps late replies out of a subsequent command.
+    private func interruptRegion() {
+        guard let selector = regionSelector else { return }
+        CaptureExecution.interrupt(clipTask, permit: clipPermit)
+        selector.invalidate()
+        regionSelector = nil; clipPermit = nil; clipTask = nil; clipRun = nil; clipOwnsPill = false
+    }
+    private func startRegionCapture(pid: pid_t) {
+        let run = UUID(), selector = TextRegionSelector()
+        clipRun = run; regionSelector = selector
+        clipTask = Task { @MainActor [weak self] in
+            guard let self, clipRun == run, !Task.isCancelled else { return }
+            let deadline = Task { @MainActor [weak self] in
+                do { try await Task.sleep(for: .seconds(Self.clipDeadline)) } catch { return }
+                guard let self, clipRun == run else { return }
+                interruptRegion(); clipStatus(.failed("Region capture timed out. Press the shortcut and drag again."))
+            }
+            defer {
+                deadline.cancel(); selector.invalidate()
+                if clipRun == run {
+                    clipPermit?.revoke(); clipPermit = nil; clipTask = nil
+                    clipRun = nil; regionSelector = nil; clipOwnsPill = false
+                }
+            }
+            guard CGPreflightScreenCaptureAccess() else {
+                clipStatus(.failed("Allow Screen Recording for Mercurius in System Settings to read a selected area.")); return
+            }
+            let admitted = await ScreenText.start(pid: pid)
+            guard clipRun == run, !Task.isCancelled else { return }
+            let origin: ScreenText.Origin
+            switch admitted {
+            case .success(let o): origin = o
+            case .failure(let reason): clipStatus(.failed(reason.message)); return
+            }
+            clipPermit = origin.observation.permit
+            let pinned = await ScreenOCR.pinForRegion(origin)
+            guard clipRun == run, !Task.isCancelled else { return }
+            guard let anchor = pinned else {
+                clipStatus(.failed("Could not identify the original window. Click it and try again.")); return
+            }
+            let watcher = Task { @MainActor [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                    guard let self, clipRun == run, selector.isActive else { return }
+                    let current = await ScreenOCR.regionIsCurrent(anchor)
+                    guard !Task.isCancelled, clipRun == run, selector.isActive else { return }
+                    if !current { interruptRegion(); return }
+                }
+            }
+            defer { watcher.cancel() }
+            guard let pick = await selector.pick(anchor: anchor),
+                  clipRun == run, !Task.isCancelled else { return }
+            watcher.cancel()
+            let result = await ScreenOCR.regionText(anchor, pick: pick)
+            guard clipRun == run, !Task.isCancelled else { return }
+            switch result {
+            case .failure(.cancelled): return
+            case .failure(.noText): clipStatus(.failed("No text found in the selected area."))
+            case .failure: clipStatus(.failed("Could not read the selected area. Nothing was copied or kept."))
+            case .success(let text):
+                let kept = ClipDraft.prefix(text, bytes: ClipboardStore.textLimit)
+                guard !kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    clipStatus(.failed("No text found in the selected area.")); return
+                }
+                guard await ScreenOCR.regionIsCurrent(anchor, pick: pick), clipRun == run,
+                      !Task.isCancelled, origin.observation.permit.valid,
+                      !IsSecureEventInputEnabled(), defaults.bool(forKey: "screenTextEnabled") else { return }
+                // One MainActor turn after admission. Never store a URL, screenshot or window title.
+                _ = clipboard.add(capture: kept, title: "Selected area", source: "On-device OCR", url: nil)
+                let copy = defaults.bool(forKey: "copyAfterCapture")
+                let problem = copy ? verifiedCopy(text) : nil
+                clipStatus(Self.captureStatus(words: text.split(whereSeparator: \.isWhitespace).count,
+                    from: "selected area (OCR)", copied: copy && problem == nil, copyProblem: problem,
+                    kept: kept, whole: text, thin: false, leftBehind: nil))
+            }
         }
-        _ = clipboard.add(capture: kept, title: title, source: name, url: nil)
-        let willCopy = defaults.bool(forKey: "copyAfterCapture")
-        let problem = willCopy ? verifiedCopy(text) : nil
-        clipCard.dismiss()
-        clipStatus(Self.captureStatus(words: text.split(whereSeparator: \.isWhitespace).count,
-                                      from: visibleOCR ? name + " (visible text · OCR)" : name + " (readable text)",
-                                      copied: willCopy && problem == nil, copyProblem: problem,
-                                      kept: kept, whole: text, thin: false, leftBehind: nil, partial: partial))
     }
 
     private func captureScreen(route: CaptureRoute = .clip) {
         guard prepareClipRun() else { return }
         writingTools?.stopRecording()
-        if policy.isActive { policy.cancel(reason: "Clip window started"); pump() }
-        guard let front = FrontApp.current() else {
-            Self.clipLog.info("window clip refused: no front app could be read")
-            return
-        }
-        lastClipAction = { [weak self] in self?.captureScreen(route: route) }
-        let name = front.localizedName ?? "this app"
-        let bundleID = front.bundleIdentifier
-        Self.clipLog.info("window clip start, front app \(bundleID ?? "none", privacy: .public)")
+        if policy.isActive { policy.cancel(reason: "Screen capture started"); pump() }
+        guard let front = FrontApp.current() else { return }
         clipOwnsPill = true
         pill.hide()
+        route.dispatch(clip: { startStructuredClip(front) }, region: { startRegionCapture(pid: front.processIdentifier) })
+    }
+
+    private func startStructuredClip(_ front: NSRunningApplication) {
+        lastClipAction = { [weak self] in self?.captureScreen() }
+        let name = front.localizedName ?? "this app"
+        let bundleID = front.bundleIdentifier
         let card = clipCard
-        let token = card.begin("\(route.readingLabel) in \(name)…", site: name)
+        let token = card.begin("Building a clip in \(name)…", site: name)
         presentCard()
         let run = UUID(); clipRun = run
         clipTask = Task { [weak self] in
@@ -203,15 +268,13 @@ import ServiceManagement
                 Self.clipLog.info("clip refused: \(String(describing: problem), privacy: .public)")
                 finishClip(nil, failure: problem.message, token: token); return
             }
+            guard clipRun == run, !Task.isCancelled else { return }
             clipPermit = origin.observation.permit
             guard await captureStillCurrent(origin, token: token) else { return }
-            if route == .text, CGPreflightScreenCaptureAccess(),
-               await readAsImage(origin, token: token, name: name, bundleID: bundleID,
-                                 accessibleWords: nil, route: .text, allowAXFallback: true) { return }
             let browser = bundleID.flatMap { FrontPage.isBrowser($0) ? $0 : nil }
             // Docs, Sheets and Slides: the file itself, through Docs' export in this browser.
             let address = browser == nil ? nil : origin.address
-            if route == .clip, let browser, let address, GoogleDocs.export(for: address) != nil,
+            if let browser, let address, GoogleDocs.export(for: address) != nil,
                let docs = await docsExport(address: address, bundle: browser) {
                 Self.clipLog.info("window clip via docs export, \(docs.file.text.utf8.count) bytes")
                 let note = ScreenText.note(title: GoogleDocs.title(fromFile: docs.file.name), url: docs.address,
@@ -224,7 +287,7 @@ import ServiceManagement
             guard await captureStillCurrent(origin, token: token) else { return }
             let seen: ScreenText.Capture?
             if case let .success(value) = capture { seen = value } else { seen = nil }
-            if route == .clip, let browser, GoogleDocs.export(for: address) == nil, let url = seen?.url,
+            if let browser, GoogleDocs.export(for: address) == nil, let url = seen?.url,
                GoogleDocs.export(for: url) != nil, let docs = await docsExport(address: url, bundle: browser) {
                 Self.clipLog.info("window clip via docs export, \(docs.file.text.utf8.count) bytes")
                 let note = ScreenText.note(title: GoogleDocs.title(fromFile: docs.file.name), url: docs.address,
@@ -235,7 +298,7 @@ import ServiceManagement
             }
             guard let seen, seen.textProblem == nil else {
                 // Keep YouTube transcript parity with Fn+W even when accessible page text is empty.
-                if route == .clip, let address, YouTubeTranscript.videoID(address) != nil {
+                if let address, YouTubeTranscript.videoID(address) != nil {
                     let note = ScreenText.note(title: ScreenText.pageTitle(origin.title, app: name, url: address), url: address, body: "", site: name)
                     await finishCapture(note, origin: origin, token: token, source: name,
                                         notice: "Accessible page text was unavailable; the note contains the video's transcript only.", autoCopy: false)
@@ -244,13 +307,8 @@ import ServiceManagement
                 let problem: ScreenText.Problem
                 if case let .failure(value) = capture { problem = value } else { problem = seen?.textProblem ?? .empty }
                 if problem == .empty || problem == .readFailed,
-                   await readAsImage(origin, token: token, name: name, bundleID: bundleID, accessibleWords: nil, route: route) { return }
+                   await readAsImage(origin, token: token, name: name, bundleID: bundleID, accessibleWords: nil) { return }
                 finishClip(nil, failure: problem.message, token: token); return
-            }
-            if route == .text {
-                await finishTextCapture(seen.plainText, origin: origin, token: token,
-                                        title: seen.title, name: name, partial: seen.partial)
-                return
             }
             // A window with only a few accessible words (an image viewer's toolbar) may hold far more as pixels.
             if browser == nil, seen.words < 20, CGPreflightScreenCaptureAccess(),
@@ -263,7 +321,7 @@ import ServiceManagement
     }
     // True when it finished the clip (with a note or a failure); false leaves the caller's own result.
     // accessibleWords nil: there was no text at all, so a missing permission is worth explaining.
-    private func readAsImage(_ origin: ScreenText.Origin, token: Int, name: String, bundleID: String?, accessibleWords: Int?, route: CaptureRoute = .clip, allowAXFallback: Bool = false) async -> Bool {
+    private func readAsImage(_ origin: ScreenText.Origin, token: Int, name: String, bundleID: String?, accessibleWords: Int?) async -> Bool {
         guard await captureStillCurrent(origin, token: token) else { return true }
         switch await ScreenOCR.text(window: origin.window, pid: origin.pid, title: origin.title, admitted: {
             await CaptureExecution.allows(origin.observation.permit, current: { await ScreenText.isCurrent(origin) })
@@ -274,17 +332,10 @@ import ServiceManagement
                 _ = await captureStillCurrent(origin, token: token)
                 return true
             }
-            if allowAXFallback { return false }
             guard accessibleWords == nil, problem == .permission else { return false }
             finishClip(nil, failure: problem.message, token: token); return true
         case let .success(text):
             let words = text.split(whereSeparator: \.isWhitespace).count
-            if route == .text {
-                guard words > 0 else { return false }
-                await finishTextCapture(text, origin: origin, token: token,
-                                        title: origin.title, name: name, partial: false, visibleOCR: true)
-                return true
-            }
             if let accessibleWords, !ScreenOCR.prefers(ocrWords: words, over: accessibleWords) { return false }
             Self.clipLog.info("window clip from its image: \(words) words")
             let note = ScreenText.note(title: ScreenText.pageTitle(origin.title, app: name, url: origin.address), url: ScreenText.clipSource(url: origin.address, bundleID: bundleID), body: text, site: name)
@@ -674,7 +725,7 @@ import ServiceManagement
             }
             policy.send(event); checkDeliveryAuthority(); pump()
         }
-        // Fn+W clips the page in front; Fn+T clips any front window as Markdown (physical keys 13 and 17).
+        // Fn+W builds a structured clip; Fn+T reads only the crosshair-selected rectangle.
         // Dispatched asynchronously off the CGEventTap callback so AppKit/Clipboard work never blocks the tap.
         keys.chord = { [weak self] code in
             guard let self, !quitting else { return false }
@@ -692,6 +743,7 @@ import ServiceManagement
             guard let self, !quitting else { return false }
             let context = focusCache.read(at: ProcessInfo.processInfo.systemUptime,
                                           secureInput: IsSecureEventInputEnabled())
+            if case .escape = event, regionSelector != nil { interruptRegion(); return true }
             if case .escape = event { invalidateDelivery() }
             let consumed = policy.key(event, context: context)
             checkDeliveryAuthority()
@@ -701,6 +753,7 @@ import ServiceManagement
         keys.unavailable = { [weak self] in
             guard let self else { return }
             invalidateDelivery()
+            interruptRegion()
             shortcutFailure = "Keyboard listener stopped; restarting"
             policy.setListener(Listener()); schedulePump()
         }
@@ -1087,6 +1140,7 @@ import ServiceManagement
             policy.send(.observed(Context(destination: nil, secureEventInput: true)))
         }
         if IsSecureEventInputEnabled() {
+            interruptRegion()
             writingTools?.interrupt(reason: "Protected input cancelled writing tools")
             pill?.hide()
         }
@@ -1097,6 +1151,7 @@ import ServiceManagement
         pump()
         speech.poll()
         if policy.listener.selected && !keys.active {
+            interruptRegion()
             shortcutFailure = "Keyboard listener stopped; restarting"
             policy.setListener(Listener())
         }
@@ -1834,6 +1889,7 @@ import ServiceManagement
                 self.invalidateDelivery()
                 self.pill?.hide()
                 self.writingTools?.interrupt(reason: reason)
+                self.interruptRegion()
                 CaptureExecution.interrupt(self.clipTask, permit: self.clipPermit)
                 self.stopHealthMicrophone()
                 self.policy.send(.interrupted(reason)); self.pump()
@@ -2268,7 +2324,10 @@ import ServiceManagement
         defaults.set(home.closesOnOutsideClick.state == .on, forKey: "panelClosesOnOutsideClick")
         home.applyCloseBehavior()
     }
-    @objc private func changeScreenText() { defaults.set(home.screenText.state == .on, forKey: "screenTextEnabled") }
+    @objc private func changeScreenText() {
+        defaults.set(home.screenText.state == .on, forKey: "screenTextEnabled")
+        if home.screenText.state != .on { interruptRegion() }
+    }
     @objc private func changeCopyAfterCapture() { defaults.set(home.copyAfterCapture.state == .on, forKey: "copyAfterCapture") }
     @objc private func changePillStyle() {
         defaults.set(PillStyle.Theme.allCases[max(0, home.pillTheme.indexOfSelectedItem)].rawValue, forKey: "pillTheme")
@@ -2426,6 +2485,7 @@ import ServiceManagement
     }
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationWillTerminate(_ notification: Notification) {
+        interruptRegion()
         invalidateDelivery(); observationTask?.cancel(); deliveryTask?.cancel()
         policy.cancel(reason: "Quit")
         for action in policy.drainActions() { if case let .closeAdapters(id) = action { speech.close(id) } }
