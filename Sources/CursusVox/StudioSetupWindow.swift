@@ -112,6 +112,8 @@ final class StudioSetupWindow: NSObject, NSWindowDelegate {
     }
 
     /// Both Fn+R and a visible menu command should call this; never toggle recording.
+    func hideSetup() { window.orderOut(nil) }
+
     func show() {
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)

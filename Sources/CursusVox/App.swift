@@ -18,6 +18,13 @@ import ServiceManagement
     private let correctionWatch = CorrectionWatch()
     private let usageStore = UsageStore()
     private var credentialWindow: CredentialSetupWindow?
+    private var compositeStudioWindow: StudioCompositeWindow?
+    private var studioBusy: Bool { studioEngine?.isBusy == true || compositeStudioWindow?.isBusy == true }
+    private var studioCaptureActive: Bool { studioEngine?.captureMayBeActive == true || compositeStudioWindow?.mayBeCapturing == true }
+    private func showActiveStudio() {
+        if compositeStudioWindow?.isBusy == true { compositeStudioWindow?.show() }
+        else { studioWindow?.show() }
+    }
     private var studioEngine: StudioScreenEngine?
     private var studioWindow: StudioSetupWindow?
     private var healthWindow: FeatureWindow?
@@ -176,7 +183,7 @@ import ServiceManagement
     }
 
     private func captureScreen(route: CaptureRoute = .clip) {
-        guard studioEngine?.isBusy != true else { studioWindow?.show(); return }
+        guard !studioBusy else { showActiveStudio(); return }
         guard prepareClipRun() else { return }
         writingTools?.stopRecording()
         if policy.isActive { policy.cancel(reason: "Clip window started"); pump() }
@@ -684,8 +691,8 @@ import ServiceManagement
             if code == 15 { return true }
             // Screen Studio v1 owns the screen recorder; don't start a second
             // capture/writing workflow while it is starting, recording or stopping.
-            if studioEngine?.isBusy == true, (code == 13 || code == 17 || code == 14) {
-                DispatchQueue.main.async { [weak self] in self?.studioWindow?.show() }
+            if studioBusy, (code == 13 || code == 17 || code == 14) {
+                DispatchQueue.main.async { [weak self] in self?.showActiveStudio() }
                 return true
             }
             if let route = CaptureRoute(keyCode: code), defaults.bool(forKey: "screenTextEnabled") {
@@ -712,7 +719,7 @@ import ServiceManagement
             let context = focusCache.read(at: ProcessInfo.processInfo.systemUptime,
                                           secureInput: IsSecureEventInputEnabled())
             if case .escape = event { invalidateDelivery() }
-            let consumed = policy.key(event, context: context, allowStart: studioEngine?.isBusy != true)
+            let consumed = policy.key(event, context: context, allowStart: !studioBusy)
             checkDeliveryAuthority()
             schedulePump()
             return consumed
@@ -778,6 +785,7 @@ import ServiceManagement
         }
         window.addItem(.separator())
         window.addItem(withTitle: "Screen Studio…", action: #selector(openScreenStudio), keyEquivalent: "").target = self
+        window.addItem(withTitle: "Screen Studio Composer (Preview)…", action: #selector(openCompositeStudio), keyEquivalent: "").target = self
         window.addItem(withTitle: "Stop screen recording", action: #selector(stopScreenStudio), keyEquivalent: "").target = self
         window.addItem(withTitle: "Writing tools",action: #selector(openWritingTools),keyEquivalent: "")
         window.addItem(withTitle: "Usage & budget",action: #selector(openUsageWindow),keyEquivalent: "")
@@ -798,7 +806,7 @@ import ServiceManagement
     // Any click on the icon opens the panel on Home (or closes it); everything
     // else, including Quit, is one click inside it.
     @objc private func statusClicked() {
-        if studioEngine?.isBusy == true { studioWindow?.show(); return }
+        if studioBusy { showActiveStudio(); return }
         if home.isShown { home.hide() } else { openPanel(.home) }
     }
     private var studioAdmission: StudioAdmission {
@@ -807,8 +815,26 @@ import ServiceManagement
                         checkingMicrophone: healthMicTask != nil || healthAudio != nil,
                         protectedInput: IsSecureEventInputEnabled())
     }
+    @objc private func openCompositeStudio() {
+        guard !policy.isActive else { return }
+        if studioBusy { showActiveStudio(); return }
+        studioEngine?.cancelSetup()
+        studioWindow?.hideSetup()
+        if compositeStudioWindow == nil {
+            let composer = StudioCompositeWindow { [weak self] in
+                guard let self else { return false }
+                return !self.quitting && !self.studioBusy && self.studioAdmission.refusal == nil
+            }
+            composer.onStatus = { [weak self] in self?.updateStudioStatus() }
+            compositeStudioWindow = composer
+        }
+        home.hide()
+        compositeStudioWindow?.show()
+    }
     @objc private func openScreenStudio() {
         guard !policy.isActive else { return }
+        if compositeStudioWindow?.isBusy == true { showActiveStudio(); return }
+        compositeStudioWindow?.closeSetup()
         if studioWindow == nil {
             let engine = StudioScreenEngine()
             let window = StudioSetupWindow()
@@ -836,12 +862,13 @@ import ServiceManagement
         studioWindow?.show()
     }
     @objc private func stopScreenStudio() {
-        studioEngine?.stop()
-        if studioEngine?.isBusy == true { studioWindow?.show() }
+        if compositeStudioWindow?.isBusy == true { compositeStudioWindow?.stop() }
+        else { studioEngine?.stop() }
+        if studioBusy { showActiveStudio() }
     }
     private func updateStudioStatus() {
-        let busy = studioEngine?.isBusy == true
-        let liveOrUnconfirmed = studioEngine?.captureMayBeActive == true
+        let busy = studioBusy
+        let liveOrUnconfirmed = studioCaptureActive
         let image = NSImage(systemSymbolName: busy ? (liveOrUnconfirmed ? "record.circle" : "hourglass") : "waveform", accessibilityDescription: "Mercurius")
         image?.isTemplate = true
         item.button?.image = image
@@ -1196,7 +1223,7 @@ import ServiceManagement
                 switch action {
                 case let .startupRequested(id):
                     // A queued action must not reopen the microphone after Studio wins admission.
-                    if studioEngine?.isBusy == true {
+                    if studioBusy {
                         if policy.activeGeneration == id { policy.cancel(reason: "Screen Studio is busy") }
                         continue
                     }
@@ -1417,8 +1444,8 @@ import ServiceManagement
             finishLog(generation, failure: policy.state == .recoverableError ? policy.message : nil)
         }
         let recording = policy.state == .recordingHeld || policy.state == .recordingToggle
-        if studioEngine?.isBusy == true && IsSecureEventInputEnabled() { studioEngine?.stop() }
-        Self.updateStatusTint(item.button, recording: recording || studioEngine?.captureMayBeActive == true)
+        if studioBusy && IsSecureEventInputEnabled() { compositeStudioWindow?.interrupt(); studioEngine?.stop() }
+        Self.updateStatusTint(item.button, recording: recording || studioCaptureActive)
         if let r = policy.recovery, r.generation != historyGeneration {
             historyGeneration = r.generation
             let facts = speech.lastFacts?.generation == r.generation ? speech.lastFacts : nil
@@ -1689,7 +1716,7 @@ import ServiceManagement
         panel.show()
     }
     @objc private func openWritingTools() {
-        guard studioEngine?.isBusy != true else { studioWindow?.show(); return }
+        guard !studioBusy else { showActiveStudio(); return }
         guard !writingToolsOpening, !quitting else { return }
         writingToolsOpening = true
         if policy.isActive { policy.cancel(reason: "Writing tools opened"); pump() }
@@ -1705,7 +1732,7 @@ import ServiceManagement
                     return chosen
                 }, usage: usageStore, canRecord: { [weak self] in
                     guard let self else { return false }
-                    return !quitting && studioEngine?.isBusy != true && !policy.isActive && clipTask == nil && healthAudio == nil && healthMicTask == nil
+                    return !quitting && !studioBusy && !policy.isActive && clipTask == nil && healthAudio == nil && healthMicTask == nil
                 }, snippets: snippets)
         }
         Task { [weak self] in
@@ -1786,7 +1813,7 @@ import ServiceManagement
     }
     private func testHealthMicrophone() {
         guard !policy.isActive, healthMicTask == nil, let panel = healthWindow else { return }
-        guard studioEngine?.isBusy != true else {
+        guard !studioBusy else {
             panel.text("Finish Screen Studio before testing the microphone."); return
         }
         guard writingTools?.commandCaptureActive != true else {
@@ -1814,7 +1841,7 @@ import ServiceManagement
                 if self?.healthMicID == token { self?.healthAudio = nil; self?.healthMicTask = nil; self?.healthMicCheck = nil }
             }
             for _ in 0..<100 {
-                guard !Task.isCancelled, self?.policy.isActive == false, self?.studioEngine?.isBusy != true else { return }
+                guard !Task.isCancelled, self?.policy.isActive == false, self?.studioBusy != true else { return }
                 meter.doubleValue = min(1,Double(audio.level)*4)
                 try? await Task.sleep(for: .milliseconds(50))
             }
@@ -1915,6 +1942,7 @@ import ServiceManagement
                 self.pill?.hide()
                 self.writingTools?.interrupt(reason: reason)
                 if name != AVCaptureDevice.wasDisconnectedNotification {
+                    self.compositeStudioWindow?.interrupt()
                     if self.studioEngine?.isBusy == true { self.studioEngine?.stop() }
                     else { self.studioEngine?.cancelSetup() }
                 }
@@ -2511,11 +2539,12 @@ import ServiceManagement
     @objc private func quit() { NSApp.terminate(nil) }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // Do not drop a recording writer while it's still finalizing.
-        if studioEngine?.isBusy == true {
-            studioWindow?.show()
+        if studioBusy {
+            showActiveStudio()
             return .terminateCancel
         }
         studioEngine?.cancelSetup()
+        compositeStudioWindow?.closeSetup()
         return .terminateNow
     }
     func applicationWillTerminate(_ notification: Notification) {

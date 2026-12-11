@@ -16,6 +16,7 @@
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
 <key>NSDownloadsFolderUsageDescription</key><string>When you capture a Google Doc with fn+W or fn+T, your browser saves the document to Downloads; Mercurius reads that one file and deletes it.</string>
-<key>NSMicrophoneUsageDescription</key><string>Mercurius records only after you start dictation. On-device speech keeps audio on this Mac. Cloud speech sends audio to OpenRouter, or directly to ElevenLabs when you choose Scribe.</string>
+<key>NSCameraUsageDescription</key><string>Screen Studio uses the camera you choose after you press Record, for your local recording. Camera is off by default.</string>
+<key>NSMicrophoneUsageDescription</key><string>Mercurius uses your microphone when you start dictation or explicitly include it in Screen Studio. Screen Studio keeps audio on this Mac. Dictation only sends audio to a cloud speech provider when you choose that provider.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Mercurius uses Apple speech on this Mac for local dictation after you start recording. It downloads only the languages you choose and never switches to cloud speech on its own.</string>
 </dict></plist>

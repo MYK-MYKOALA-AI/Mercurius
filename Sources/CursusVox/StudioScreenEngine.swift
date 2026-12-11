@@ -13,11 +13,17 @@ final class StudioStaging {
     private(set) var movieFD: Int32 = -1
     var directoryURL: URL? { directory.path }
     var movieURL: URL? { directory.path?.appendingPathComponent("capture.mp4") }
-    init(destination: URL, id: UUID) throws {
+    init(destination: URL, id: UUID, expectedParent: SafeFolder? = nil) throws {
         guard destination.isFileURL, destination.pathExtension.lowercased() == "mp4",
               SafeFolder.plain(destination.lastPathComponent), !destination.path.utf8.contains(0) else { throw Failure.unsafe }
         parentURL = destination.deletingLastPathComponent()
-        parent = try SafeFolder.open(parentURL, followLink: false, create: false)
+        let opened = try SafeFolder.open(parentURL, followLink: false, create: false)
+        if let expectedParent {
+            guard let identity = expectedParent.identity, opened.identity == identity else { throw Failure.changed }
+            parent = expectedParent
+        } else {
+            parent = opened
+        }
         destinationName = destination.lastPathComponent
         guard parent.missing(destinationName) else { throw Failure.exists }
         name = ".mercurius-recording-" + id.uuidString
@@ -52,15 +58,16 @@ final class StudioStaging {
             guard fd >= 0 else { throw Failure.unsafe }
             movieFD = fd
         }
-        _ = try metadata()
-        guard fchmod(movieFD, 0o600) == 0 else { throw Failure.unsafe }
+        let held = try metadata()
+        if held.st_mode & 0o7777 != 0o600, fchmod(movieFD, 0o600) != 0 { throw Failure.unsafe }
         return true
     }
     struct Version: Equatable {
-        let device: dev_t, inode: ino_t, size: off_t, seconds: Int, nanos: Int
+        let device: dev_t, inode: ino_t, size: off_t, seconds: Int, nanos: Int, changedSeconds: Int, changedNanos: Int
         fileprivate init(_ s: stat) {
             device = s.st_dev; inode = s.st_ino; size = s.st_size
             seconds = s.st_mtimespec.tv_sec; nanos = s.st_mtimespec.tv_nsec
+            changedSeconds = s.st_ctimespec.tv_sec; changedNanos = s.st_ctimespec.tv_nsec
         }
     }
     func verificationInput() throws -> (URL, Version) {
@@ -78,6 +85,17 @@ final class StudioStaging {
         guard fstat(check, &actual) == 0, Version(actual) == Version(info),
               Version(try metadata()) == Version(info) else { throw Failure.changed }
         return (reference, Version(info))
+    }
+    /// Called only after the playback/track verifier accepted this version. Reattest both the
+    /// writer-owned name and a duplicate of its held descriptor; never reopen an arbitrary URL.
+    func pinVerifiedRecording(sessionID: UUID, version: Version) throws -> StudioTakeFolder.VerifiedMedia {
+        guard name == ".mercurius-recording-" + sessionID.uuidString,
+              Version(try metadata()) == version else { throw Failure.changed }
+        return try .pin(sessionID: sessionID, role: .recording, descriptor: movieFD) { duplicate in
+            var info = stat()
+            return fstat(duplicate, &info) == 0 && Version(info) == version &&
+                (try? self.metadata()).map(Version.init) == version
+        }
     }
     func publish(_ verified: Version) throws {
         guard Version(try metadata()) == verified else { throw Failure.changed }
@@ -679,14 +697,14 @@ final class StudioScreenEngine {
 // The SDK's Objective-C observers are not promised a main-actor callback queue.
 // This box only transports an already-constructed system filter to MainActor;
 // it is never mutated or read off that actor. No UI work from delegate queues.
-private final class StudioFilterHandoff: @unchecked Sendable {
+final class StudioFilterHandoff: @unchecked Sendable {
     let value: SCContentFilter
     init(_ value: SCContentFilter) { self.value = value }
 }
-private enum StudioPickerEvent: Sendable {
+enum StudioPickerEvent: Sendable {
     case cancelled, failed, selected(StudioFilterHandoff)
 }
-private final class StudioPickerRelay: NSObject, SCContentSharingPickerObserver {
+final class StudioPickerRelay: NSObject, SCContentSharingPickerObserver {
     private let send: @MainActor @Sendable (StudioPickerEvent) -> Void
     init(_ send: @escaping @MainActor @Sendable (StudioPickerEvent) -> Void) { self.send = send }
     private func report(_ event: StudioPickerEvent) {
