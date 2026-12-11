@@ -1,4 +1,5 @@
 import AppKit
+import CursusCore
 import Testing
 @testable import CursusVox
 
