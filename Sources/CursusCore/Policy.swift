@@ -131,7 +131,15 @@ import Foundation
     private func latchHeldGesture(_ mode: Mode) {
         if mode == .held && !rearmed { gestureBlocked = true }
     }
-    @discardableResult public func key(_ event: KeyEvent, context newContext: Context) -> Bool {
+    // Setup may release a pending Fn gesture, but never hijack a live dictation,
+    // toggle, finalization, or delivery. The UI opens only on true.
+    public func admitSetupChord(context: Context) -> Bool {
+        guard state == .startingHeld || !isActive else { return false }
+        _ = key(.otherKeyDown, context: context)
+        return !isActive
+    }
+
+    @discardableResult public func key(_ event: KeyEvent, context newContext: Context, allowStart: Bool = true) -> Bool {
         observe(newContext)
         switch event {
         case let .flags(f, c, o):
@@ -140,6 +148,7 @@ import Foundation
             if rearmed { gestureBlocked = false }
             guard listener.selected else { return false }
             if !wasHeld && physicalHeld && !gestureBlocked {
+                guard allowStart else { gestureBlocked = true; return false }
                 if session?.mode == .toggle { return false }
                 _ = start(mode: .held, context: newContext)
             } else if wasHeld && !physicalHeld && session?.mode == .held {
@@ -148,7 +157,7 @@ import Foundation
             return false
         case let .spaceDown(repeated):
             if repeated { return consumedSpace }
-            guard !repeated, listener.selected, physicalHeld, !gestureBlocked else { return false }
+            guard !repeated, allowStart, listener.selected, physicalHeld, !gestureBlocked else { return false }
             switch state {
             case .startingHeld:
                 session?.mode = .toggle
