@@ -26,3 +26,26 @@ import Testing
         #expect(pill.shownPreview.isEmpty)
     }
 }
+
+
+@Suite @MainActor struct IllusionaryThemesTests {
+    @Test func themesRetainSavedIDsAndHaveDistinctNames() {
+        #expect(PillStyle.Theme.allCases.map(\.rawValue) == ["amber", "ocean", "mint"])
+        #expect(PillStyle.Theme.allCases.map(\.title) == ["Flux", "Alloy", "Matrix"])
+    }
+
+    @Test func tentativeWordsGlowWithoutUnderlinesAndStillRemainsStatic() {
+        for theme in PillStyle.Theme.allCases {
+            let style = PillStyle(theme: theme.rawValue, motion: "gentle")
+            let attributes = style.tentativeAttributes(font: .systemFont(ofSize: 15.5))
+            #expect(attributes[.underlineStyle] == nil)
+            #expect(attributes[.foregroundColor] as? NSColor == theme.tentative)
+            #expect(attributes[.shadow] is NSShadow)
+            let still = PillStyle(theme: theme.rawValue, motion: "still")
+            let settledFont = NSFont.systemFont(ofSize: 15.5, weight: .medium)
+            let staticAttributes = still.tentativeAttributes(font: settledFont)
+            #expect(staticAttributes[.shadow] == nil)
+            #expect(staticAttributes[.font] as? NSFont != settledFont)
+        }
+    }
+}

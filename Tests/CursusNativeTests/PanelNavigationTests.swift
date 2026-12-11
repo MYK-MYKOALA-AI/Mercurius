@@ -38,7 +38,7 @@ import Testing
         choose(2, try segment("Settings category", in: view))
         let theme = try segment("Pill colour", in: view)
         let motion = try segment("Koa motion", in: view)
-        #expect((0..<3).map { theme.label(forSegment: $0) } == ["Amber", "Ocean", "Mint"])
+        #expect((0..<3).map { theme.label(forSegment: $0) } == ["Flux", "Alloy", "Matrix"])
         #expect((0..<3).map { motion.label(forSegment: $0) } == ["Gentle", "Expressive", "Still"])
         motion.selectedSegment = 2; theme.selectedSegment = 1
         #expect(motion.selectedSegment == 2)
