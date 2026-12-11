@@ -97,6 +97,12 @@ struct HistoryEntry: Equatable {
     let opensAtLogin = NSSwitch()
     let closesOnOutsideClick = NSSwitch()   // Settings › Panel: close when you click anywhere else
     private var outsideClicks: Any?
+    private var trackingMenus: Set<ObjectIdentifier> = []
+    private var deferredCatalogue: (cleanup: [AICleanup.Model], speech: [String], committed: (() -> Void)?)?
+    private var deferredPrices = false
+    private var menuRefreshScheduled = false
+    var modelMenuTracking: Bool { !trackingMenus.isEmpty }
+
     let screenText = NSSwitch()
     let copyAfterCapture = NSSwitch()
     // Live list prices by model id, today's spend, and when the prices were fetched (from App).
@@ -211,8 +217,14 @@ struct HistoryEntry: Equatable {
         content.preferredContentSize = Self.size
         popover.contentViewController = content
         popover.contentSize = Self.size
-        popover.behavior = .transient
+        // Native menu tracking must not dismiss Settings. An explicit
+        // outside-click monitor is the sole automatic dismissal authority.
+        popover.behavior = .applicationDefined
         popover.delegate = self
+        NotificationCenter.default.addObserver(self, selector: #selector(menuDidBeginTracking(_:)),
+            name: NSMenu.didBeginTrackingNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(menuDidEndTracking(_:)),
+            name: NSMenu.didEndTrackingNotification, object: nil)
     }
 
     func show(from anchor: NSView, page: Page = .home) {
@@ -240,13 +252,12 @@ struct HistoryEntry: Equatable {
         }
         try data.write(to: url, options: .withoutOverwriting)
     }
-    // A menu-bar app isn't always made active when its panel opens, so a transient popover can
-    // miss the click that should close it. While the panel is open, any click in another app, on
+    // Own dismissal rather than letting AppKit treat native popup-menu tracking as an outside click. While the panel is open, any click in another app, on
     // the desktop or in the menu bar closes it (unless Settings › Panel keeps it open).
     // Clicks inside CursusVox, including its menu-bar icon, are not seen by a global monitor.
     // Also when the switch changes while the panel is open: the monitor follows at once.
     func applyCloseBehavior() {
-        popover.behavior = closesOnOutsideClick.state == .on ? .transient : .applicationDefined
+        popover.behavior = .applicationDefined
         syncOutsideClicks(shown: popover.isShown)
     }
     var watchingOutsideClicks: Bool { outsideClicks != nil }
@@ -256,8 +267,46 @@ struct HistoryEntry: Equatable {
         guard shown, closesOnOutsideClick.state == .on else { return }
         outsideClicks = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
             MainActor.assumeIsolated {
-                guard let self, self.closesOnOutsideClick.state == .on else { return }
+                guard let self, self.closesOnOutsideClick.state == .on, !self.modelMenuTracking else { return }
                 self.hide()
+            }
+        }
+    }
+    @objc private func menuDidBeginTracking(_ notification: Notification) {
+        guard let menu = notification.object as? NSMenu else { return }
+        beginMenuTracking(menu)
+    }
+    @objc private func menuDidEndTracking(_ notification: Notification) {
+        guard let menu = notification.object as? NSMenu else { return }
+        endMenuTracking(menu)
+    }
+    func beginMenuTracking(_ menu: NSMenu) {
+        let owned = [engine, shortcut, cleanupModel, speechModel, scribeModel, cleanupStyle].compactMap(\.menu)
+        var candidate: NSMenu? = menu
+        while let current = candidate {
+            if owned.contains(where: { $0 === current }) {
+                trackingMenus.insert(ObjectIdentifier(menu)); return
+            }
+            candidate = current.supermenu
+        }
+    }
+    func endMenuTracking(_ menu: NSMenu) {
+        guard trackingMenus.remove(ObjectIdentifier(menu)) != nil, !modelMenuTracking else { return }
+        scheduleDeferredMenuRefresh()
+    }
+    private func scheduleDeferredMenuRefresh() {
+        guard !menuRefreshScheduled else { return }
+        menuRefreshScheduled = true
+        // Let NSPopUpButton deliver its selection/action before rebuilding.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.menuRefreshScheduled = false
+            guard !self.modelMenuTracking else { return }
+            if let pending = self.deferredCatalogue {
+                self.deferredCatalogue = nil; self.deferredPrices = false
+                self.updateCatalogue(cleanup: pending.cleanup, speech: pending.speech, committed: pending.committed)
+            } else if self.deferredPrices {
+                self.deferredPrices = false; self.refreshPrices()
             }
         }
     }
@@ -300,7 +349,7 @@ struct HistoryEntry: Equatable {
     }
     func popoverDidClose(_ notification: Notification) {
         if wordsDirty { saveWords() }
-        stopWatchingOutsideClicks(); closed?()
+        stopWatchingOutsideClicks(); trackingMenus.removeAll(); scheduleDeferredMenuRefresh(); closed?()
     }
 
     func update(history entries: [HistoryEntry], failed: [AudioOutbox.Item] = []) {
@@ -924,14 +973,19 @@ struct HistoryEntry: Equatable {
     }
     // App calls this when the live catalogue lands: new models become selectable
     // without an app update, and the prices refresh to match.
-    func updateCatalogue(cleanup: [AICleanup.Model], speech: [String]) {
+    func updateCatalogue(cleanup: [AICleanup.Model], speech: [String], committed: (() -> Void)? = nil) {
+        if modelMenuTracking || menuRefreshScheduled {
+            deferredCatalogue = (cleanup, speech, committed)
+            deferredPrices = true
+            return
+        }
         // An unchanged catalogue must not rebuild (and close) an open menu.
-        guard cleanup.map(\.id) != cleanupModels.map(\.id) || speech != speechModelIDs else { refreshPrices(); return }
+        guard cleanup.map(\.id) != cleanupModels.map(\.id) || speech != speechModelIDs else { committed?(); refreshPrices(); return }
         cleanupModels = cleanup
         if let custom = AICleanup.customModel(customModelField.stringValue), !cleanupModels.contains(where: { $0.id == custom.id }) { cleanupModels.append(custom) }
         speechModelIDs = speech
         rebuildCleanupPicker()
-        rebuildSpeechPicker()
+        committed?()
         refreshPrices()
     }
 
@@ -957,6 +1011,7 @@ struct HistoryEntry: Equatable {
 
     // Catalogue rates appear only in picker menus; history and daily usage show actual charges.
     func refreshPrices() {
+        if modelMenuTracking || menuRefreshScheduled { deferredPrices = true; return }
         // OpenRouter speech is billed at the chosen speech model's rate, not the default's.
         let chosenSpeech = speechModel.selectedItem?.representedObject as? String
         for (index, item) in engine.itemArray.enumerated() where index < Self.engineNames.count {
