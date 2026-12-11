@@ -38,6 +38,25 @@ actor StudioCompositeWriter {
     enum Failure: Error, Equatable { case storage, format, admission, sequence, pressure, encoder, incomplete, interrupted, deadline }
     enum Offer: Equatable { case appended, backpressure }
     enum Phase: Equatable { case writing, finishing, staged, recovery }
+    /// Live capture cannot queue unbounded media or wait indefinitely for an encoder. Generated
+    /// file fixtures have no capture clock to keep up with; a slower software encoder is valid.
+    enum DeliveryMode: Sendable {
+        case live
+        #if DEBUG
+        case offlineFixture
+        #endif
+        var realTime:Bool {
+            switch self {
+            case .live: true
+            #if DEBUG
+            case .offlineFixture: false
+            #endif
+            }
+        }
+        var offerBudget:Duration { realTime ? .milliseconds(350) : .seconds(6) }
+        var stallBudget:Duration { realTime ? .milliseconds(500) : .seconds(8) }
+    }
+    nonisolated let deliveryMode:DeliveryMode
     private(set) var phase: Phase = .writing
     private let inputs:StudioCompositeInputs, target:StudioCompositeTarget
     private let writer:AVAssetWriter, video:AVAssetWriterInput, adaptor:AVAssetWriterInputPixelBufferAdaptor
@@ -53,11 +72,11 @@ actor StudioCompositeWriter {
     /// Original preserves the picker-provided source aspect (rounded only to even H.264 pixels).
     /// Wide/portrait use the explicit preset size; display changes require a new admission.
     init(inputs:StudioCompositeInputs, staging:StudioCompositeTarget, sourceWidth:Int, sourceHeight:Int) throws {
-        try self.init(inputs:inputs, staging:staging, sourceWidth:sourceWidth, sourceHeight:sourceHeight, fixtureDivisor:1)
+        try self.init(inputs:inputs, staging:staging, sourceWidth:sourceWidth, sourceHeight:sourceHeight, fixtureDivisor:1, mode:.live)
     }
     #if DEBUG
-    init(syntheticInputs inputs:StudioCompositeInputs, staging:StudioCompositeTarget) throws {
-        try self.init(inputs:inputs, staging:staging, sourceWidth:320,sourceHeight:180,fixtureDivisor:6)
+    init(syntheticInputs inputs:StudioCompositeInputs, staging:StudioCompositeTarget, sourceWidth:Int=320,sourceHeight:Int=180) throws {
+        try self.init(inputs:inputs, staging:staging, sourceWidth:sourceWidth,sourceHeight:sourceHeight,fixtureDivisor:6,mode:.offlineFixture)
     }
     #endif
     static func encodedSize(format:StudioCanvasPreset, sourceWidth:Int, sourceHeight:Int) -> (width:Int,height:Int)? {
@@ -67,7 +86,8 @@ actor StudioCompositeWriter {
         let factor=min(1,1920/Double(max(sourceWidth,sourceHeight)),sqrt(Double(1920*1080)/Double(sourceWidth*sourceHeight)))
         return (max(2,Int(Double(sourceWidth)*factor/2)*2),max(2,Int(Double(sourceHeight)*factor/2)*2))
     }
-    private init(inputs:StudioCompositeInputs, staging:StudioCompositeTarget, sourceWidth:Int, sourceHeight:Int, fixtureDivisor:Int) throws {
+    private init(inputs:StudioCompositeInputs, staging:StudioCompositeTarget, sourceWidth:Int, sourceHeight:Int, fixtureDivisor:Int, mode:DeliveryMode) throws {
+        deliveryMode=mode
         guard let size=Self.encodedSize(format:inputs.format,sourceWidth:sourceWidth,sourceHeight:sourceHeight) else {throw Failure.format}
         // Only DEBUG synthetic presets scale. Original remains source-native at small fixture dimensions.
         let divisor=inputs.format == .original ? 1 : fixtureDivisor
@@ -80,7 +100,7 @@ actor StudioCompositeWriter {
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey:width, AVVideoHeightKey:height,
             AVVideoCompressionPropertiesKey: [AVVideoExpectedSourceFrameRateKey:30, AVVideoAllowFrameReorderingKey:false]
         ])
-        v.expectsMediaDataInRealTime=true
+        v.expectsMediaDataInRealTime=mode.realTime
         let a = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput:v, sourcePixelBufferAttributes:[
             kCVPixelBufferPixelFormatTypeKey as String:kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String:width, kCVPixelBufferHeightKey as String:height,
@@ -96,7 +116,7 @@ actor StudioCompositeWriter {
                 magicCookieSize:0,magicCookie:nil,extensions:nil,formatDescriptionOut:&desc)==noErr, let desc else {throw Failure.format}
             let input=AVAssetWriterInput(mediaType:.audio,outputSettings:[AVFormatIDKey:kAudioFormatMPEG4AAC,
                  AVSampleRateKey:48000, AVNumberOfChannelsKey:2, AVEncoderBitRateKey:128000],sourceFormatHint:desc)
-            input.expectsMediaDataInRealTime=true
+            input.expectsMediaDataInRealTime=mode.realTime
             guard w.canAdd(input) else {throw Failure.encoder};w.add(input);ai=input
         }
         guard w.startWriting() else {throw Failure.encoder}
@@ -123,7 +143,7 @@ actor StudioCompositeWriter {
     private func pressure(audio lane:Bool) throws -> Offer {
         let now=ContinuousClock.now
         let since = lane ? audioStall : videoStall
-        if let since, now-since >= .milliseconds(500) {throw fail(.pressure)}
+        if let since, now-since >= deliveryMode.stallBudget {throw fail(.pressure)}
         if lane {audioStall=since ?? now} else {videoStall=since ?? now};return .backpressure
     }
     private static func validTime(_ t:CMTime) -> Bool {t.isNumeric && t.epoch==0 && t.seconds >= 0 && t.seconds <= 4*3600}

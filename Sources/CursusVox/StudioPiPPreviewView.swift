@@ -10,6 +10,7 @@ import CursusCore
     private var sourceSize: CGSize?
     private var canvas = CGSize.zero
     private var placementEditable = false
+    private var reflectIntentImmediately = true
     private var cameraEnabled = false
     private var cameraFrame: CGImage?, screenFrame: CGImage?
     private var grab: CGPoint?, dragOrigin: StudioPiPPlacement?
@@ -25,13 +26,19 @@ import CursusCore
     }
     required init?(coder: NSCoder) { nil }
     /// Start a new selection with a fresh token; don't reuse a token across source changes.
-    func configure(sessionID id: UUID, canvas: CGSize, cameraEnabled: Bool, placement: StudioPiPPlacement, editable: Bool, sourceSize: CGSize? = nil) {
+    func configure(sessionID id: UUID, canvas: CGSize, cameraEnabled: Bool, placement: StudioPiPPlacement, editable: Bool, sourceSize: CGSize? = nil,
+                   reflectIntentImmediately: Bool = true) {
         if sessionID != id { clear(); sessionID=id }
+        let previous=Self.describe(self.placement,cameraEnabled:self.cameraEnabled)
         self.sourceSize=sourceSize;self.canvas=canvas;self.placement=placement;self.cameraEnabled=cameraEnabled
+        self.reflectIntentImmediately=reflectIntentImmediately
         placementEditable=editable
         if !editable || !cameraEnabled { grab=nil;dragOrigin=nil }
         if !cameraEnabled { cameraFrame=nil }
         updateDescription();needsDisplay=true
+        if !reflectIntentImmediately,previous != Self.describe(placement,cameraEnabled:cameraEnabled) {
+            NSAccessibility.post(element:self,notification:.valueChanged)
+        }
     }
     func setScreenFrame(_ frame: CGImage?, sessionID id: UUID) {
         guard id==sessionID else { return };screenFrame=frame;needsDisplay=true
@@ -44,13 +51,18 @@ import CursusCore
         cameraEnabled=false;placementEditable=false;canvas = .zero;sourceSize=nil
         updateDescription();needsDisplay=true
     }
+    private static func describe(_ placement:StudioPiPPlacement,cameraEnabled:Bool)->String {
+        cameraEnabled ? "\(Int((placement.x*100).rounded())) percent from left, \(Int((placement.y*100).rounded())) percent from top" : "Camera off"
+    }
     private func updateDescription() {
-        setAccessibilityValue(cameraEnabled ? "\(Int((placement.x*100).rounded())) percent from left, \(Int((placement.y*100).rounded())) percent from top" : "Camera off")
+        setAccessibilityValue(Self.describe(placement,cameraEnabled:cameraEnabled))
     }
     @discardableResult private func move(_ to: StudioPiPPlacement) -> Bool {
         guard placementEditable, cameraEnabled, let onChange, onChange(to) else { return false }
-        placement=to;updateDescription();needsDisplay=true
-        NSAccessibility.post(element:self,notification:.valueChanged)
+        if reflectIntentImmediately {
+            placement=to;updateDescription();needsDisplay=true
+            NSAccessibility.post(element:self,notification:.valueChanged)
+        }
         return true
     }
     /// Use these standard buttons in the setup window. No precision dragging is required.

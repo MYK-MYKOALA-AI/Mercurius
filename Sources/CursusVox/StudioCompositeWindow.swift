@@ -24,6 +24,9 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
     private let cameraSource = StudioCameraSource()
     private var cameraID: String?, microphoneID: String?, devicePick: UUID?
     private var micDriver: StudioMicrophoneDriver?
+    private var savedTake: (url:URL, pin:SafeFolder)?
+    private var pendingPlacement: StudioPiPPlacement?
+    private var placementTask: Task<Void,Never>?
     private let admission: () -> Bool
     var onStatus: (() -> Void)?
     private(set) var isBusy = false
@@ -187,8 +190,29 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
         if case .stop = action { stop(); return true }
         if case .selectView(let view) = action {return coordinator?.requestView(sessionID:id,view) == true}
         if case .moveCamera(let position) = action,state.canMove {
-            state.pip=position;controls.render(state)
-            if let coordinator {Task { _ = await coordinator.updatePlacement(sessionID:id,position) }}
+            if state.editing {
+                state.pip=position;controls.render(state)
+            } else {
+                guard let coordinator,state.phase == .recording else{return false}
+                pendingPlacement=position
+                if placementTask == nil {
+                    placementTask=Task { [weak self,weak coordinator] in
+                        guard let self,let coordinator else{return}
+                        defer {
+                            if self.state.id==id {self.placementTask=nil;self.pendingPlacement=nil}
+                        }
+                        while !Task.isCancelled,self.state.id==id,self.state.phase == .recording,
+                              self.coordinator === coordinator,let next=self.pendingPlacement {
+                            self.pendingPlacement=nil
+                            if await coordinator.updatePlacement(sessionID:id,next),
+                               !Task.isCancelled,self.state.id==id,self.state.phase == .recording,
+                               self.coordinator === coordinator {
+                                self.state.pip=next;self.controls.render(self.state)
+                            }
+                        }
+                    }
+                }
+            }
             return true
         }
         if case .setGain(.microphone,let gain) = action,state.microphone.availability == .ready,
@@ -208,6 +232,7 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
         case .chooseSource: chooseSource()
         case .setFormat(let format): state.format = format; updateGeometry()
         case .prepareMovies, .createDesktopShortcut:
+            savedTake=nil;state.savedTakeReady=false
             switch StudioRecordingDestination.prepareForUserAction() {
             case .ready(let location):
                 folder = location
@@ -230,6 +255,7 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
                 guard let self, self.state.id == id, !self.isBusy, response == .OK,
                       let url = panel.url, let chosen = StudioRecordingDestination.ChosenFolder(url) else { return }
                 self.folder = nil
+                self.savedTake=nil;self.state.savedTakeReady=false
                 self.customFolder = chosen
                 self.state.destination = .otherReady
                 self.state.shortcut = .absent
@@ -237,7 +263,16 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
             }
         case .openRecordings:
             guard let destination = currentDestination() else { return false }
-            NSWorkspace.shared.open(destination.url)
+            if let savedTake,
+               savedTake.url.deletingLastPathComponent().standardizedFileURL.path == destination.url.standardizedFileURL.path,
+               let id=savedTake.pin.identity,
+               let same=try? destination.folder.folder(savedTake.url.lastPathComponent,create:false),
+               same.identity==id {
+                NSWorkspace.shared.activateFileViewerSelecting([savedTake.url])
+            } else {
+                savedTake=nil;state.savedTakeReady=false;controls.render(state)
+                NSWorkspace.shared.open(destination.url)
+            }
         case .record: return start()
         default: return false // Unwired inputs must never be treated as granted.
         }
@@ -273,13 +308,13 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
             screen: StudioSelectedScreenDriver(binding: binding,microphone:mic),
             camera:cam,mixedAudio:mic,
             availability: { [weak self] in
-                // Scene liveness comes from the driver; destination is revalidated on this path too.
-                guard !IsSecureEventInputEnabled(), self?.binding?.geometry == geometry,
-                      self?.currentDestination()?.folder.identity == identity else { return .init() }
+                // Source liveness is checked here, storage is reattested by the run watcher.
+                guard !IsSecureEventInputEnabled(), self?.binding?.geometry == geometry else { return .init() }
                 return .init(sources:[geometry.source],cameras:Set([chosenCamera].compactMap{$0}),
                              microphones:Set([chosenMic].compactMap{$0}))
             },
-            visibleStop: { [weak self] in self?.window.isVisible == true && self?.window.isOnActiveSpace == true && self?.window.isMiniaturized == false })
+            visibleStop: { [weak self] in self?.window.isVisible == true && self?.window.isOnActiveSpace == true && self?.window.isMiniaturized == false },
+            destinationAvailable: { [weak self] in self?.currentDestination()?.folder.identity == identity })
         coordinator = run
         run.onStatus = { [weak self, weak run] status in
             guard let self, let run, self.coordinator === run else { return }
@@ -306,12 +341,18 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
         state.failureDetail = nil
         switch status {
         case .idle, .cancelled: state.phase = .setup
-        case .starting: state.phase = .starting
+        case .starting: state.phase = .starting; savedTake=nil;state.savedTakeReady=false
         case .recording: state.phase = .recording
         case .stopping: state.phase = .stopping
         case .stopUnconfirmed: state.phase = .stopUnconfirmed
         case .finalizing, .verifying: state.phase = .finalizing
-        case .saved: state.phase = .saved
+        case .saved(let take):
+            state.phase = .saved
+            if let dest=currentDestination(),take.deletingLastPathComponent().standardizedFileURL.path==dest.url.standardizedFileURL.path,
+               take.lastPathComponent=="Take-"+state.id.uuidString,
+               let pin=try? dest.folder.folder(take.lastPathComponent,create:false),pin.identity != nil {
+                savedTake=(take,pin);state.savedTakeReady=true
+            }
         case .needsAttention(let detail): state.phase = .failed; state.failureDetail = detail
         }
         if state.phase == .recording {
@@ -333,6 +374,9 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
             elapsedTimer = nil
         }
         isBusy = !state.editing
+        if state.phase != .recording {
+            placementTask?.cancel();placementTask=nil;pendingPlacement=nil
+        }
         if !isBusy { coordinator = nil;micDriver=nil;clearSelection() }
         controls.render(state)
         onStatus?()

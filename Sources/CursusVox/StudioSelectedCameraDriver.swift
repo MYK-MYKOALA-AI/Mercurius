@@ -65,6 +65,10 @@ import CursusCore
               f.presentationTime.isNumeric,f.presentationTime.epoch==0,
               f.presentationTime.seconds.isFinite,
               r.newest.map({f.presentationTime>$0.presentationTime}) ?? true else {return}
+        // The writer may retry the same output tick. If both samples are still ahead of
+        // that tick, preserve the first lookahead: a later sample cannot serve it sooner.
+        // During recording hold only the last usable frame and this one lookahead frame.
+        if let host,let prior=r.newest,prior.presentationTime>host { return }
         // A screen tick can lag the camera by one frame for the whole run. Keep the
         // previous sample when it has just become usable instead of perpetually skipping it.
         if let host,let prior=r.newest,prior.presentationTime<=host,

@@ -83,6 +83,36 @@ private actor BridgeDevice: StudioCameraDriver {
         }
         try await b.stop(sessionID:id)
     }
+    @Test func returningAfterLongHiddenRunUsesHonestPreTickFrameThroughRetry() async throws {
+        let d=BridgeDevice(),s=StudioCameraSource(driver:d),b=StudioSelectedCameraDriver(source:s)
+        _=await s.listChoicesAfterUserRequestsPicker();let i=try input("selected"),id=i.sessionID
+        try await b.arm(inputs:i){_ in};try b.activate(sessionID:id,hostOrigin:t(10_000))
+        // Screen-only until t=720ms; coordinator polls this opted-in camera but discards
+        // the result instead of passing any of its pixels to the writer.
+        for tick:Int64 in stride(from:0,through:690,by:30) {
+            await d.offer(10_000+tick+33);_=b.latest(sessionID:id,at:t(tick))
+            // Backpressure retry: monotonic camera timestamp, same output tick.
+            await d.offer(10_000+tick+50);_=b.latest(sessionID:id,at:t(tick))
+        }
+        // First face-visible frame must select t=693ms, not a future frame or the stale original.
+        await d.offer(10_753)
+        let shown=try #require(b.latest(sessionID:id,at:t(720)))
+        #expect(shown.acquiredAt==t(693))
+        #expect(await d.authorizations==1);#expect(await d.picks==["selected"])
+        try await b.stop(sessionID:id)
+    }
+    @Test func unpolledGapWithOnlyFutureSampleCannotInventAPreTickFrame() async throws {
+        let d=BridgeDevice(),s=StudioCameraSource(driver:d),b=StudioSelectedCameraDriver(source:s)
+        _=await s.listChoicesAfterUserRequestsPicker();let i=try input("selected"),id=i.sessionID
+        try await b.arm(inputs:i){_ in};try b.activate(sessionID:id,hostOrigin:t(10_000))
+        await d.offer(10_690);await d.offer(10_740)  // latest-only mailbox replaces the earlier one
+        #expect(b.latest(sessionID:id,at:t(700))==nil)
+        #expect(b.latest(sessionID:id,at:t(740))?.acquiredAt==t(740))
+        // 350ms is inclusive; no retiming and no extension of stale camera frames.
+        #expect(b.latest(sessionID:id,at:t(1090))?.acquiredAt==t(740))
+        #expect(b.latest(sessionID:id,at:t(1091))==nil)
+        try await b.stop(sessionID:id)
+    }
     @Test func tooOldOrEntirelyFutureAtActivationRefused() async throws {
         for ms:Int64 in [9_940,10_301] {
             let native=BridgeDevice(),source=StudioCameraSource(driver:native),bridge=StudioSelectedCameraDriver(source:source)

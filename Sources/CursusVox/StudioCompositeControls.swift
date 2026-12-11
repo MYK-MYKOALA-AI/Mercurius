@@ -53,6 +53,7 @@ final class StudioCompositeControls: NSViewController {
         var elapsedSeconds = 0
         // Set only from the coordinator’s user-facing status. Never use raw errors or paths.
         var failureDetail: String?
+        var savedTakeReady = false
         var enabledInputs: Set<Input> = Set(Input.allCases)
         var allowsCustomFolder = true
         /// Top-left coordinate normalized over the available travel, NOT full canvas.
@@ -214,7 +215,7 @@ final class StudioCompositeControls: NSViewController {
         if !cameraOnly,s.sourceReady,s.geometryReady,s.phase == .setup || s.phase == .recording || s.phase == .starting {
             let showsInset=s.camera == .ready && s.viewState?.active != .screenOnly
             stage.configure(sessionID:s.id,canvas:s.outputPixels,cameraEnabled:showsInset,placement:s.pip,
-                            editable:s.canMove && showsInset,sourceSize:s.sourcePixels)
+                            editable:s.canMove && showsInset,sourceSize:s.sourcePixels,reflectIntentImmediately:s.phase != .recording)
         } else { stage.clear() }
         for i in Input.allCases {
             let a = s.availability(i)
@@ -243,6 +244,7 @@ final class StudioCompositeControls: NSViewController {
         storage.stringValue = note
         movies.isEnabled = s.editing; other.isEnabled = s.editing && s.allowsCustomFolder
         link.isEnabled = s.editing && s.destination == .moviesReady && s.shortcut == .absent
+        reveal.title = s.savedTakeReady ? "Show saved take" : "Show recordings"
         reveal.isEnabled = s.editing && s.destination != .unset
         detail.stringValue = Self.statusDetail(s)
         viewPicker.render(session:s.id,current:s.viewState,cameraAdmitted:s.camera == .ready,recording:s.phase == .recording)
@@ -261,12 +263,22 @@ final class StudioCompositeControls: NSViewController {
         }
         if s.phase == .stopUnconfirmed { return "Recording may still be active. Retry Stop or use the macOS recording control." }
         if s.enabledInputs.isEmpty { return "This preview records the selected screen or window only. No audio or camera." }
-        if let view=s.viewState, s.phase == .recording {
-            let shown=view.active
+        if s.phase == .recording {
+            let shown=s.viewState?.active
             let camera = s.camera == .ready ? (shown == .screenOnly ? "Camera active, hidden from video." : "Camera active.") : "Camera off."
             let screen = shown == .cameraOnly ? " Screen active, hidden from video." : " Screen active."
             let mic = s.microphone.availability == .ready ? (s.microphone.muted ? " Mic active, muted in video." : " Mic active.") : " Mic off."
             return camera + screen + mic
+        }
+        if s.phase == .saved && s.savedTakeReady {
+            return "Verified video saved locally. Show saved take to find Recording.mp4."
+        }
+        if s.editing {
+            let camera = s.camera == .ready ? "Camera selected. Changing views hides it from the video but does not turn it off." : "Camera off."
+            let mic = s.microphone.availability == .ready ?
+                (s.microphone.muted ? " Mic selected, muted in video." : " Mic selected.") : " Mic off."
+            let display = s.source == .screen ? " Full-display recording can include notifications." : ""
+            return camera + mic + display + " System audio is off."
         }
         return "Only selected inputs are recorded. System audio is off."
     }

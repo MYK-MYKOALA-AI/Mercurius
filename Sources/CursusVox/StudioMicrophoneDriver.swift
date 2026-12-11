@@ -8,15 +8,16 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
     private let lock = NSLock()
     private weak var attached: SCStream?
     private let inputs: StudioCompositeInputs, selectedID: String
+    private let captureGate: StudioMicCaptureGate
     private var origin: CMTime?, closed = false, queued = 0
     let queue = DispatchQueue(label: "Mercurius.Studio.selected-mic", qos: .userInitiated)
     let available: @Sendable (String) -> Bool
     let deliver: @MainActor @Sendable ([StudioAudioMix.Block]) -> Void
     let failed: @MainActor @Sendable () -> Void
-    init(stream: SCStream, inputs: StudioCompositeInputs, id: String, available: @escaping @Sendable (String) -> Bool,
+    init(stream: SCStream, inputs: StudioCompositeInputs, id: String, gate: StudioMicCaptureGate, available: @escaping @Sendable (String) -> Bool,
          deliver: @escaping @MainActor @Sendable ([StudioAudioMix.Block]) -> Void,
          failed: @escaping @MainActor @Sendable () -> Void) {
-        attached = stream; self.inputs = inputs; selectedID = id; self.available = available
+        attached = stream; captureGate = gate; self.inputs = inputs; selectedID = id; self.available = available
         self.deliver = deliver; self.failed = failed
     }
     func enable(_ t: CMTime) { lock.withLock { if !closed { origin = t } } }
@@ -46,6 +47,7 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
             }
             let relative = try adapter.packets(from: stream, output: type, sampleBuffer: sample)
             let mapped = relative.compactMap { Self.map($0, offset: offset.value) }
+                .map { captureGate.redactForQueue($0, at: now) }
             guard !mapped.isEmpty else { return }
             let state = lock.withLock { () -> Int in
                 guard !closed else { return 0 }
@@ -81,8 +83,9 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
     private weak var sink: StudioCompositeSessionCoordinator?
     private var relay: StudioMicrophoneRelay?, attached: SCStream?, configured: SCStreamConfiguration?
     private var ceased = false, activated = false
-    private var join: StudioAudioRendezvous?, pending = [StudioAudioMix.Output](), activePump = false
-    private var microphoneFader = StudioAudioMix.Fader.unity
+    private var join: StudioAudioRendezvous?, pending = [(firstFrame:Int64, stereo:[Float])](), activePump = false
+    private var captureGate: StudioMicCaptureGate?
+    private static let silence = StudioAudioMix.Fader(gain:0,muted:true)!
 
     init(request: @escaping Request = {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -120,6 +123,7 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
             try await Task.sleep(for: .milliseconds(10))
         }
         guard reply.result == true, epoch == e, !closed, !Task.isCancelled, available(id) else { throw Failure.refused }
+        captureGate = StudioMicCaptureGate(sessionID:i.sessionID,deviceID:id)
         join = StudioAudioRendezvous(mix: mixer)
     }
     func configure(_ config: SCStreamConfiguration, inputs i: StudioCompositeInputs) throws {
@@ -134,7 +138,8 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
         guard inputs == i, !closed, !activated, configured === configuration, attached == nil, join != nil, !i.systemAudio,
               let id = i.microphoneID, available(id), configuration.captureMicrophone, !configuration.capturesAudio,
               configuration.microphoneCaptureDeviceID == id else { throw Failure.refused }
-        let output = StudioMicrophoneRelay(stream: stream, inputs: i, id: id, available: available,
+        guard let gate = captureGate else { throw Failure.refused }
+        let output = StudioMicrophoneRelay(stream: stream, inputs: i, id: id, gate: gate, available: available,
             deliver: { [weak self] in self?.ingest($0) }, failed: { [weak self] in self?.fail() })
         try stream.addStreamOutput(output, type: .microphone, sampleHandlerQueue: output.queue)
         attached = stream; relay = output
@@ -142,11 +147,14 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
     func activate(sessionID: UUID, hostOrigin: CMTime) throws {
         guard !closed, !activated, inputs?.sessionID == sessionID, let id = inputs?.microphoneID,
               available(id), let relay, attached != nil, hostOrigin.isNumeric, hostOrigin.epoch == 0 else { throw Failure.stale }
+        captureGate?.activate(origin:hostOrigin)
         activated = true; relay.enable(hostOrigin)
     }
     func setFader(_ value: StudioAudioMix.Fader, sessionID: UUID) {
         guard inputs?.sessionID == sessionID, !closed else { return }
-        microphoneFader = value
+        guard captureGate?.set(value,sessionID:sessionID,at:CMClockGetTime(CMClockGetHostTimeClock())) == true else { return }
+        // The writer may be suspended. A new interval must never revive previously queued PCM.
+        for index in pending.indices { pending[index].stereo = Array(repeating:0,count:pending[index].stereo.count) }
     }
     private func ingest(_ blocks: [StudioAudioMix.Block]) {
         guard !closed, activated, let id = inputs?.microphoneID else { return }
@@ -154,10 +162,11 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
         do {
             for b in blocks {
                 guard !closed, var j = join else { return }
-                let packets = try j.push(b, microphoneFader: microphoneFader)
+                let sourceFader = captureGate?.faderFor(b,at:CMClockGetTime(CMClockGetHostTimeClock())) ?? Self.silence
+                let packets = try j.push(b, microphoneFader: sourceFader)
                 join = j
                 guard pending.count + packets.count <= 20 else { throw Failure.refused }
-                pending.append(contentsOf: packets)
+                pending.append(contentsOf: packets.map { ($0.firstFrame,$0.interleavedStereo) })
             }
             if !activePump {
                 activePump = true
@@ -170,7 +179,7 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
         while !closed, !pending.isEmpty, let i = inputs, let sink {
             guard let mic = i.microphoneID, available(mic) else { fail(); return }
             let value = pending.removeFirst()
-            switch await sink.audio(sessionID: i.sessionID, firstFrame: value.firstFrame, stereo: value.interleavedStereo) {
+            switch await sink.audio(sessionID: i.sessionID, firstFrame: value.firstFrame, stereo: value.stereo) {
             case .appended: continue
             case .stopped: invalidate(); return
             case .dropped: fail(); return
@@ -178,7 +187,7 @@ final class StudioMicrophoneRelay: NSObject, SCStreamOutput, @unchecked Sendable
         }
     }
     private func invalidate() {
-        closed = true; epoch = UUID(); relay?.close(); pending.removeAll(); join?.finish()
+        closed = true; epoch = UUID(); captureGate?.end(); relay?.close(); pending.removeAll(); join?.finish()
     }
     private func fail() { guard !closed else { return }; invalidate(); if let i = inputs { sink?.revoke(sessionID: i.sessionID) } }
 

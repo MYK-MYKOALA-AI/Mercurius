@@ -61,6 +61,7 @@ final class StudioTakeCommitGate: @unchecked Sendable {
     private let mixedAudio:(any StudioSessionInputDriver)?
     private let available:()->StudioCompositeAvailability, visibleStop:()->Bool, clock:()->CMTime
     private let verify:Verify, makeWriter:Factory
+    private let destinationAvailable: () -> Bool
     private var run:Run?
     private var monitor:Task<Void,Never>?, stopWatch:Task<Void,Never>?, verifyWatch:Task<Void,Never>?, verification:Task<Void,Never>?
     private final class Run {
@@ -79,10 +80,12 @@ final class StudioTakeCommitGate: @unchecked Sendable {
     init(screen:any StudioSessionScreenDriver,camera:(any StudioSessionCameraDriver)?=nil,
          mixedAudio:(any StudioSessionInputDriver)?=nil,availability:@escaping()->StudioCompositeAvailability,
          visibleStop:@escaping()->Bool, hostClock:@escaping()->CMTime={CMClockGetTime(CMClockGetHostTimeClock())},
+         destinationAvailable:@escaping()->Bool={true},
          verify:@escaping Verify=StudioCompositeFileVerification.check,
          writerFactory:@escaping Factory={ try StudioCompositeWriter(inputs:$0,staging:$1,sourceWidth:$2,sourceHeight:$3) }) {
         self.selectedScreen=screen;self.camera=camera;self.mixedAudio=mixedAudio
-        self.available=availability;self.visibleStop=visibleStop;clock=hostClock;self.verify=verify;makeWriter=writerFactory
+        self.available=availability;self.visibleStop=visibleStop;clock=hostClock
+        self.destinationAvailable=destinationAvailable;self.verify=verify;makeWriter=writerFactory
     }
     var mayBeCapturing:Bool {
         guard let r=run else{return false}
@@ -93,7 +96,8 @@ final class StudioTakeCommitGate: @unchecked Sendable {
                takeDestination:StudioTakeFolder.Destination?=nil, initialView:StudioRecordingView?=nil) async throws {
         guard status == .idle,run==nil else {throw Failure.busy}
         var plan=requested
-        guard let inputs=plan.begin(sessionID:requested.sessionID,available:available(),visibleStop:visibleStop()),
+        guard destinationAvailable(),
+              let inputs=plan.begin(sessionID:requested.sessionID,available:available(),visibleStop:visibleStop()),
               inputs.cameraID == nil || camera != nil, !(inputs.microphoneID != nil || inputs.systemAudio) || mixedAudio != nil
               else {throw Failure.refused}
         // No scene routing unless an explicit starting view was supplied by the recorder.
@@ -158,7 +162,9 @@ final class StudioTakeCommitGate: @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(for:.milliseconds(200))
                 guard !Task.isCancelled,let self,let r,self.run===r,!r.stopping else{return}
-                if !self.live(r) || (self.status == .starting && ContinuousClock.now>=until) {
+                // Check path authorization on the watcher, not on each frame/audio retry.
+                // The writer holds a pinned staging target and publication separately reattests.
+                if !self.live(r) || !self.destinationAvailable() || (self.status == .starting && ContinuousClock.now>=until) {
                     self.beginStop(r,save:false,failed:true);return
                 }
             }
@@ -169,9 +175,12 @@ final class StudioTakeCommitGate: @unchecked Sendable {
         beginStop(r,save:false,failed:true)
     }
     func updatePlacement(sessionID:UUID,_ value:StudioPiPPlacement) async -> Bool {
-        guard let r=run,r.inputs.sessionID==sessionID,!r.stopping,status == .recording,live(r),
-              r.plan.setPlacement(value,sessionID:sessionID) else{return false}
-        return await r.writer.setPlacement(sessionID:sessionID,value)
+        guard let r=run,r.inputs.sessionID==sessionID,!r.stopping,status == .recording,live(r) else{return false}
+        var updated=r.plan
+        guard updated.setPlacement(value,sessionID:sessionID),
+              await r.writer.setPlacement(sessionID:sessionID,value),run===r,!r.stopping else{return false}
+        r.plan=updated
+        return true
     }
     @discardableResult
     func requestView(sessionID:UUID,_ view:StudioRecordingView)->Bool {
@@ -188,21 +197,28 @@ final class StudioTakeCommitGate: @unchecked Sendable {
         guard live(r) else {revoke(sessionID:sessionID);return .stopped}
         guard !r.videoBusy else{return .dropped}
         r.videoBusy=true;defer{r.videoBusy=false;driveFinish(r)}
-        let end=ContinuousClock.now + .milliseconds(350)
+        let end=ContinuousClock.now + r.writer.deliveryMode.offerBudget
         do {
             while !r.stopping && live(r) {
                 let requested=r.viewPolicy?.requested
                 let needsCamera=requested?.includesCamera ?? (r.inputs.cameraID != nil)
-                let cam=needsCamera ? camera?.latest(sessionID:sessionID,at:t) : nil
-                // A chosen camera may lag briefly; never encode screen pixels as a substitute.
-                if requested != nil && needsCamera && cam == nil {
+                // Poll only the already opted-in camera, even when its pixels are hidden. Keep
+                // the nearest pre-tick sample in the driver, never send a hidden frame to writer.
+                let offered=r.inputs.cameraID == nil ? nil : camera?.latest(sessionID:sessionID,at:t)
+                let cam=needsCamera ? offered : nil
+                // If the returning camera is not yet eligible at this tick, keep encoding the
+                // exact previously committed screen-only view. The cut remains visibly pending,
+                // not retimed or shown as if it succeeded. Native source revoke still ends the take.
+                let deferCameraCut=needsCamera && cam == nil && r.viewPolicy?.committed?.view == .screenOnly
+                if requested != nil && needsCamera && cam == nil && !deferCameraCut {
                     if ContinuousClock.now>=end {throw Failure.pressure}
                     try await Task.sleep(for:.milliseconds(8))
                     continue
                 }
-                let candidate=r.viewPolicy?.candidate(sessionID:sessionID,frameIndex:r.outputFrame)
-                if r.viewPolicy != nil && candidate == nil {throw Failure.stale}
-                if try await r.writer.videoTick(sessionID:sessionID,at:t,screen:frame,camera:cam,view:candidate?.view) == .appended {
+                let candidate=deferCameraCut ? nil : r.viewPolicy?.candidate(sessionID:sessionID,frameIndex:r.outputFrame)
+                if r.viewPolicy != nil && candidate == nil && !deferCameraCut {throw Failure.stale}
+                let rendered:StudioRecordingView?=deferCameraCut ? .screenOnly : candidate?.view
+                if try await r.writer.videoTick(sessionID:sessionID,at:t,screen:frame,camera:cam,view:rendered) == .appended {
                     let before=viewState
                     if let candidate,!r.stopping,
                        r.viewPolicy?.didAppend(candidate,sessionID:sessionID) != true {throw Failure.stale}
@@ -226,7 +242,7 @@ final class StudioTakeCommitGate: @unchecked Sendable {
               r.inputs.microphoneID != nil || r.inputs.systemAudio else{return .stopped}
         guard live(r), !r.audioBusy else {revoke(sessionID:sessionID);return .stopped}
         r.audioBusy=true;defer{r.audioBusy=false;driveFinish(r)}
-        let end=ContinuousClock.now + .milliseconds(350)
+        let end=ContinuousClock.now + r.writer.deliveryMode.offerBudget
         do {
             while !r.stopping && live(r) {
                 if try await r.writer.audioBlock(sessionID:sessionID,firstFrame:firstFrame,interleavedStereo:stereo) == .appended{return .appended}

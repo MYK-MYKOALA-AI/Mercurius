@@ -29,9 +29,34 @@ import Testing
             data[i]=b;data[i+1]=g;data[i+2]=r;data[i+3]=255}}
         return result
     }
-    private func retry(_ offer:() async throws -> StudioCompositeWriter.Offer) async throws {
-        for _ in 0..<100 { if try await offer() == .appended {return};try await Task.sleep(for:.milliseconds(3)) }
-        throw StudioCompositeWriter.Failure.pressure
+    private enum FixtureFailure:Error {case encoderNotReady}
+    /// Await real writer readiness, retaining only one pending offer. Do not convert a timeout
+    /// to success; one monotonic deadline bounds the whole attempt independently of scheduler speed.
+    private func retry(budget:Duration=StudioCompositeWriter.DeliveryMode.offlineFixture.offerBudget,
+                       _ offer:() async throws -> StudioCompositeWriter.Offer) async throws {
+        let deadline=ContinuousClock.now+budget
+        repeat {
+            try Task.checkCancellation()
+            if try await offer() == .appended {return}
+            try await Task.sleep(for:.milliseconds(8))
+        } while ContinuousClock.now < deadline
+        throw FixtureFailure.encoderNotReady
+    }
+
+    @Test func offlineReadinessMayArriveAfterLiveDeadlineButNeverReadyFails() async throws {
+        let live=StudioCompositeWriter.DeliveryMode.live, offline=StudioCompositeWriter.DeliveryMode.offlineFixture
+        #expect(live.realTime && live.offerBudget == .milliseconds(350) && live.stallBudget == .milliseconds(500))
+        #expect(!offline.realTime && offline.offerBudget < offline.stallBudget)
+        let readyAt=ContinuousClock.now + .milliseconds(600)
+        var appended=0
+        try await retry {
+            guard ContinuousClock.now>=readyAt else {return .backpressure}
+            appended+=1;return .appended
+        }
+        #expect(appended==1)
+        await #expect(throws:FixtureFailure.encoderNotReady) {
+            try await retry(budget:.milliseconds(35)) {.backpressure}
+        }
     }
 
     @Test func originalAndPresetResolutionAreExplicitWithoutSilentCrop() {

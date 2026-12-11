@@ -44,6 +44,11 @@ import Testing
         for _ in 0..<400 {if yes(){return};try await Task.sleep(for:.milliseconds(10))}
         throw StudioCompositeSessionCoordinator.Failure.busy
     }
+    /// These tests generate half a second of media in a tight loop, not from a 30 Hz hardware
+    /// clock. Exercise actual native codecs/verification/publication, but as a file encoder.
+    private var fixtureWriter:StudioCompositeSessionCoordinator.Factory {
+        {try StudioCompositeWriter(syntheticInputs:$0,staging:$1,sourceWidth:$2,sourceHeight:$3)}
+    }
     private func pixels()throws->CVPixelBuffer {
         var image:CVPixelBuffer?
         let ok=CVPixelBufferCreate(kCFAllocatorDefault,64,64,kCVPixelFormatType_32BGRA,
@@ -60,7 +65,7 @@ import Testing
         var p=seed;if audio{p.chooseMicrophone("mic")}
         let lane=CoordinatorFixtureDriver()
         let coordinator=StudioCompositeSessionCoordinator(screen:screen,mixedAudio:audio ? lane:nil,
-            availability:{.init(sources:[.window(42)],microphones:["mic"])},visibleStop:{true},hostClock:{clock.host})
+            availability:{.init(sources:[.window(42)],microphones:["mic"])},visibleStop:{true},hostClock:{clock.host},writerFactory:fixtureWriter)
         var phases:[StudioCompositeSessionCoordinator.Status]=[];coordinator.onStatus={phases.append($0)}
         let chosen=try #require(StudioRecordingDestination.ChosenFolder(dest.deletingLastPathComponent()))
         try await coordinator.start(plan:p,destination:dest,sourceWidth:64,sourceHeight:64,takeDestination:portable ? .chosen(chosen):nil)
@@ -70,11 +75,11 @@ import Testing
             let t=CMTime(value:Int64(n),timescale:30);clock.seconds=100+t.seconds
             let s=StudioCompositeFrame(sessionID:p.sessionID,source:.screen(.window(42)),buffer:pix,acquiredAt:t)
             let delivery=await coordinator.video(sessionID:p.sessionID,at:t,screen:s,changed:n==0)
-            #expect(delivery == .appended)
+            try #require(delivery == .appended,"Frame \(n)/15; state: \(coordinator.status)")
             if audio {while audioFrame<Int64((n+1)*1600){
                 let len=min(480,Int(Int64((n+1)*1600)-audioFrame))
                 let res=await coordinator.audio(sessionID:p.sessionID,firstFrame:audioFrame,stereo:Array(repeating:0.05,count:len*2))
-                #expect(res == .appended);audioFrame+=Int64(len)
+                try #require(res == .appended,"PCM frame \(audioFrame); state: \(coordinator.status)");audioFrame+=Int64(len)
             }}
         }
         clock.seconds=100.5;screen.holdStop=true
@@ -103,7 +108,7 @@ import Testing
         let cam=CoordinatorFixtureCamera()
         cam.image=try pixels()
         let c=StudioCompositeSessionCoordinator(screen:screen,camera:cam,
-            availability:{.init(sources:[.window(42)],cameras:["cam"])},visibleStop:{true},hostClock:{clock.host})
+            availability:{.init(sources:[.window(42)],cameras:["cam"])},visibleStop:{true},hostClock:{clock.host},writerFactory:fixtureWriter)
         let id=plan.sessionID,pix=try pixels()
         try await c.start(plan:plan,destination:dest,sourceWidth:64,sourceHeight:64,initialView:.cameraOnly)
         #expect(c.viewState?.active == nil && c.viewState?.changing == true)
@@ -118,16 +123,40 @@ import Testing
                 #expect(c.requestView(sessionID:id,.screenOnly))
                 #expect(c.viewState?.active == .screenAndCamera && c.viewState?.changing == true)
             }
+            if n == 9 {
+                cam.image=nil
+                #expect(c.requestView(sessionID:id,.cameraOnly))
+            }
+            if n == 10 { cam.image=pix }
             let frame=StudioCompositeFrame(sessionID:id,source:.screen(.window(42)),buffer:pix,acquiredAt:t)
             #expect(await c.video(sessionID:id,at:t,screen:frame,changed:n==0) == .appended)
-            #expect(c.viewState?.active == (n<4 ? .cameraOnly : n<8 ? .screenAndCamera : .screenOnly))
-            #expect(c.viewState?.changing == false)
+            #expect(c.viewState?.active == (n<4 ? .cameraOnly : n<8 ? .screenAndCamera : n<10 ? .screenOnly : .cameraOnly))
+            #expect(c.viewState?.changing == (n == 9))
         }
         clock.seconds=100.5;c.stopAndSave()
         #expect(!c.requestView(sessionID:id,.cameraOnly) && c.viewState == nil)
         try await waitUntil{if case .saved=c.status{return true};if case .needsAttention=c.status{return true};return false}
         #expect(c.status == .saved(dest))
         #expect(screen.starts==1 && screen.stops==1 && cam.starts==1 && cam.stops==1)
+    }
+    @Test func destinationWatcherRefusesBeforeArmingAndRevokesWhenStorageMoves() async throws {
+        let (dest,plan,screen,clock)=try setup()
+        defer {try? FileManager.default.removeItem(at:dest.deletingLastPathComponent())}
+        var authorized=false
+        let c=StudioCompositeSessionCoordinator(screen:screen,availability:{.init(sources:[.window(42)])},
+            visibleStop:{true},hostClock:{clock.host},destinationAvailable:{authorized})
+        do {
+            try await c.start(plan:plan,destination:dest,sourceWidth:64,sourceHeight:64)
+            Issue.record("A missing destination armed recording.")
+        } catch {}
+        #expect(screen.starts==0)
+        authorized=true
+        try await c.start(plan:plan,destination:dest,sourceWidth:64,sourceHeight:64)
+        #expect(screen.starts==1)
+        authorized=false
+        try await waitUntil{if case .needsAttention=c.status{return true};return false}
+        #expect(screen.stops==1 && !c.mayBeCapturing)
+        #expect(!FileManager.default.fileExists(atPath:dest.path))
     }
     @Test func cameraOnlyWithoutChosenCameraIsRefusedBeforeArming() async throws {
         let (dest,p,screen,clock)=try setup()
