@@ -86,8 +86,7 @@ import AppKit
         let caption = NSMutableAttributedString(string: "Move the review ",
             attributes: [.font: font, .foregroundColor: style.theme.foreground])
         caption.append(NSAttributedString(string: "to Thursday morning.",
-            attributes: [.font: font, .foregroundColor: style.theme.tentative,
-                         .underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue]))
+            attributes: style.tentativeAttributes(font: font)))
         words.attributedStringValue = caption
         setAccessibilityValue("Illustrative listening, no speech recorded")
     }

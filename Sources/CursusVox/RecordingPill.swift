@@ -600,8 +600,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             [.foregroundColor: style.theme.foreground, .font: Self.textFont]))
         if !spoken.volatile.isEmpty {
             text.append(NSAttributedString(string: (spoken.settled.isEmpty ? "" : " ") + spoken.volatile, attributes:
-                [.foregroundColor: style.theme.tentative, .font: Self.textFont,
-                 .underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue]))
+                style.tentativeAttributes(font: Self.textFont)))
         }
         return text
     }
