@@ -149,9 +149,13 @@ import CursusCore
         if let control = view as? NSSegmentedControl, control.segmentCount == 3 { return [control] }
         return view.subviews.flatMap(sectionControls)
     }
-    let sections = try #require(sectionControls(host.contentView!).first)
+    let sections = try #require(sectionControls(host.contentView!).first { $0.accessibilityLabel() == "Settings category" })
     sections.selectedSegment = 2
     sections.sendAction(sections.action, to: sections.target)
+    home.pillTheme.selectItem(at: 2); home.pillMotion.selectItem(at: 1)
+    home.updatePillAppearancePreview(PillStyle(theme: "mint", motion: "expressive"))
+    if let scroll = scrolls(host.contentView!).first(where: { !$0.isHiddenOrHasHiddenAncestor && $0.documentView is FlippedView }),
+       let document = scroll.documentView { document.scroll(.zero) }
     try save(host, "panel-settings-general")
 
     home.setWarning("Grok is off: Mercurius can't read its key, so it's using on-device speech with no cleanup.")
@@ -268,6 +272,14 @@ import CursusCore
     pill.settleForSnapshot(); try save(pill.panel, "pill-done-long")
     pill.show(.listening, now: 0); pill.preview(settled: "Short again", volatile: "")
     pill.settleForSnapshot(); try save(pill.panel, "pill-after-long")
+    pill.reduceMotion = { true }
+    for theme in PillStyle.Theme.allCases {
+        pill.applyAppearance(PillStyle(theme: theme.rawValue, motion: "gentle"))
+        pill.show(.listening, now: 0)
+        pill.preview(settled: "Move the review ", volatile: "to Thursday morning.")
+        pill.settleForSnapshot()
+        try save(pill.panel, "studio-\(theme.rawValue)")
+    }
     pill.hide()
     host.orderOut(nil); onboarding.window.orderOut(nil)
     // Particles are drawn by the window server, so the confetti needs a real screen capture

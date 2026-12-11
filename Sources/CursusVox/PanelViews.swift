@@ -45,10 +45,11 @@ import AppKit
 
 // A rounded, faintly filled surface holding one view.
 @MainActor final class Card: NSView {
-    private var tint: NSColor?
+    private let tint: NSColor?
+    private let studio: Bool
     init(_ content: NSView, inset: NSEdgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12),
-         tint: NSColor? = nil) {
-        self.tint = tint
+         tint: NSColor? = nil, studio: Bool = false) {
+        self.tint = tint; self.studio = studio
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 12; layer?.cornerCurve = .continuous; layer?.borderWidth = 0.5
@@ -69,8 +70,17 @@ import AppKit
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = (tint?.withAlphaComponent(0.14) ?? NSColor.labelColor.withAlphaComponent(0.05)).cgColor
-            layer?.borderColor = (tint?.withAlphaComponent(0.35) ?? NSColor.labelColor.withAlphaComponent(0.16)).cgColor
+            if studio {
+                let surface = NSColor.controlBackgroundColor
+                let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+                let warm = surface.blended(withFraction: 0.035, of: .systemOrange) ?? surface
+                layer?.backgroundColor = (contrast ? surface : warm).cgColor
+                layer?.borderColor = (contrast ? NSColor.labelColor : NSColor.separatorColor).cgColor
+                layer?.borderWidth = contrast ? 1 : 0.5
+            } else {
+                layer?.backgroundColor = (tint?.withAlphaComponent(0.14) ?? NSColor.labelColor.withAlphaComponent(0.05)).cgColor
+                layer?.borderColor = (tint?.withAlphaComponent(0.35) ?? NSColor.labelColor.withAlphaComponent(0.16)).cgColor
+            }
         }
     }
 }

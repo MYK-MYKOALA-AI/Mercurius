@@ -32,6 +32,43 @@ import Testing
         #expect(opened == 1)
     }
 
+    @Test func appearanceChoicesAreIndependentAndTheSampleIsExplicit() throws {
+        let panel = HomePanel(), view = try root(panel)
+        panel.select(.settings)
+        choose(2, try segment("Settings category", in: view))
+        let theme = try segment("Pill colour", in: view)
+        let motion = try segment("Koa motion", in: view)
+        #expect((0..<3).map { theme.label(forSegment: $0) } == ["Amber", "Ocean", "Mint"])
+        #expect((0..<3).map { motion.label(forSegment: $0) } == ["Gentle", "Expressive", "Still"])
+        motion.selectedSegment = 2; theme.selectedSegment = 1
+        #expect(motion.selectedSegment == 2)
+        theme.selectedSegment = 2
+        #expect(motion.selectedSegment == 2)
+        motion.selectedSegment = 0
+        #expect(theme.selectedSegment == 2)
+        let preview = try #require(descendants(view).compactMap { $0 as? PillAppearancePreview }.first)
+        #expect(preview.accessibilityLabel() == "Popup appearance, simulated sample")
+        #expect(!preview.isHiddenOrHasHiddenAncestor)
+        #expect(try button("Play sample", in: view).isHiddenOrHasHiddenAncestor == false)
+    }
+
+    @Test func syntheticAppearanceSampleStartsExplicitlyAndStopsWhenHidden() async throws {
+        let preview = PillAppearancePreview(frame: NSRect(x: 0, y: 0, width: 380, height: 100))
+        preview.play()
+        #expect(!preview.isPlaying) // no visible window
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 100),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        window.alphaValue = 0; window.contentView = preview
+        window.orderFrontRegardless()
+        defer { preview.stop(); window.orderOut(nil); window.contentView = nil }
+        #expect(!preview.isPlaying)
+        preview.play()
+        #expect(preview.isPlaying)
+        preview.isHidden = true
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(!preview.isPlaying)
+    }
+
     @Test func captureHelpTracksTheSelectedBinding() throws {
         let panel = HomePanel(), view = try root(panel)
         panel.showDictationKey(fn: false); panel.select(.settings)

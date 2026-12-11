@@ -7,46 +7,43 @@ private let area = NSRect(x: 0, y: 30, width: 1440, height: 840)   // visibleFra
 private let size = NSSize(width: 380, height: 106)
 
 @Test func withNoCaretThePopupSitsBottomCentre() {
-    #expect(RecordingPill.origin(for: size, anchor: nil, area: area) == NSPoint(x: 530, y: 48))
+    #expect(RecordingPill.safeOrigin(for: size, anchor: nil, area: area) == NSPoint(x: 530, y: 48))
 }
 
-@Test func thePopupHangsBelowTheCaretLineWithItsCapsuleFixed() {
+@Test func aKnownCaretLineHasRoomForTheWholeShellAndShadow() throws {
     let line = NSRect(x: 700, y: 600, width: 2, height: 18)
-    let small = RecordingPill.origin(for: size, anchor: line, area: area)
-    #expect(small == NSPoint(x: 511, y: 600 - 10 - RecordingPill.tallest))
-    // A taller popup (words, the thought cloud) grows upward: the capsule doesn't move and the top stays clear of the line.
-    let tall = NSSize(width: 380, height: RecordingPill.tallest)
-    let grown = RecordingPill.origin(for: tall, anchor: line, area: area)
-    #expect(grown.y == small.y)
-    #expect(grown.y + tall.height <= line.minY)
+    let origin = try #require(RecordingPill.safeOrigin(for: size, anchor: line, area: area))
+    #expect(origin.y + size.height <= line.minY - RecordingPill.anchorGap - 8)
+    #expect(area.contains(NSRect(origin: origin, size: size)))
+    let bottom = NSRect(x: 700, y: 60, width: 2, height: 18)
+    let above = try #require(RecordingPill.safeOrigin(for: size, anchor: bottom, area: area))
+    #expect(above.y >= bottom.maxY + RecordingPill.anchorGap + 8)
 }
 
-// A caret scrolled out of sight falls back to bottom-centre instead of pushing the popup off-screen.
 @Test func aCaretOutOfSightFallsBackToBottomCentre() {
     let offscreen = NSRect(x: 700, y: -400, width: 2, height: 18)
-    #expect(RecordingPill.origin(for: size, anchor: offscreen, area: area) == RecordingPill.origin(for: size, anchor: nil, area: area))
-    // Partly under the menu bar: the popup still lands inside the visible area.
-    let high = RecordingPill.origin(for: size, anchor: NSRect(x: 700, y: 860, width: 2, height: 40), area: area)
-    #expect(high.y >= area.minY && high.y + size.height <= area.maxY)
+    #expect(RecordingPill.safeOrigin(for: size, anchor: offscreen, area: area) == RecordingPill.safeOrigin(for: size, anchor: nil, area: area))
 }
 
-@Test func nearTheBottomThePopupSitsAboveTheLine() {
-    let line = NSRect(x: 700, y: 150, width: 2, height: 18)
-    let origin = RecordingPill.origin(for: size, anchor: line, area: area)
-    #expect(origin.y == CGFloat(150 + 18 + 10))
-    #expect(origin.y >= line.maxY)
+@Test func impossibleKnownPlacementSuppressesRatherThanOverlaps() {
+    let tall = NSRect(x: 700, y: 80, width: 2, height: 740)
+    #expect(RecordingPill.safeOrigin(for: size, anchor: tall, area: area) == nil)
+    #expect(RecordingPill.safeOrigin(for: NSSize(width: 2000, height: 108), anchor: nil, area: area) == nil)
+    #expect(RecordingPill.safeOrigin(for: NSSize(width: 416, height: 108), anchor: nil, area: NSRect(x: 0, y: 0, width: 432, height: 124)) == nil)
+    let exact = NSRect(x: 0, y: 0, width: 444, height: 136)
+    let ribbon = NSSize(width: 416, height: 108)
+    #expect(RecordingPill.safeOrigin(for: ribbon, anchor: nil, area: exact) == NSPoint(x: 14, y: 14))
+    #expect(RecordingPill.safeOrigin(for: ribbon, anchor: NSRect(x: 100, y: -100, width: 1, height: 18), area: exact) == NSPoint(x: 14, y: 14))
+    let zeroWidthCaret = NSRect(x: 700, y: 600, width: 0, height: 18)
+    #expect(RecordingPill.safeOrigin(for: size, anchor: zeroWidthCaret, area: area)?.y == 600 - RecordingPill.anchorGap - 14 - size.height)
 }
 
-@Test func thePopupStaysOnScreenAtTheEdges() {
-    let left = RecordingPill.origin(for: size, anchor: NSRect(x: 4, y: 600, width: 2, height: 18), area: area)
-    #expect(left.x == 8)
-    // The empty room left of the capsule may hang off the screen, so the capsule stays near the caret.
-    let slack = RecordingPill.origin(for: size, anchor: NSRect(x: 4, y: 600, width: 2, height: 18), area: area, leftSlack: 100)
-    #expect(slack.x == -92)
-    let right = RecordingPill.origin(for: size, anchor: NSRect(x: 1436, y: 600, width: 2, height: 18), area: area)
-    #expect(right.x + size.width == CGFloat(1440 - 8))
-    let top = RecordingPill.origin(for: size, anchor: NSRect(x: 700, y: 80, width: 2, height: 800), area: area)
-    #expect(top.y + size.height <= area.maxY)
+@Test func theFullPopupStaysOnScreenAtBothEdges() throws {
+    for x in [4.0, 1436.0] {
+        let point = try #require(RecordingPill.safeOrigin(for: size, anchor: NSRect(x: x, y: 600, width: 2, height: 18), area: area))
+        let rect = NSRect(origin: point, size: size)
+        #expect(rect.minX >= area.minX + 8 && rect.maxX <= area.maxX - 8)
+    }
 }
 
 @Test func axRectanglesFlipToCocoa() {
@@ -80,7 +77,7 @@ private let size = NSSize(width: 380, height: 106)
     pill.reduceMotion = { false }
     pill.show(.listening, now: 0)
     pill.show(.transcribing, now: 1)
-    #expect(pill.thinkingCloudVisible && pill.thinkingCloudMoving && pill.shimmering)
+    #expect(pill.matrixProcessing && !pill.thinkingCloudVisible && !pill.shimmering)
     pill.show(.busy("Clipping page…"), now: 2)   // no confetti on screen
     #expect(!pill.thinkingCloudVisible && !pill.shimmering)
     pill.hide()

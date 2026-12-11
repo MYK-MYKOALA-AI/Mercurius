@@ -93,8 +93,9 @@ struct KoaMotion: Equatable {
                         y: 0.8 * (1 - cos(t * .pi / 3)) * strength * entrance,
                         turn: -0.018 * sway * strength * entrance)
         case .thinking:
-            return Self(x: 1.5 * sin(t * .pi / 4) * strength * entrance,
-                        y: 0.6 * (1 - cos(t * .pi / 2)) * strength * entrance)
+            return Self(x: 2 * sin(t * .pi / 4) * strength * entrance,
+                        y: 0.7 * (1 - cos(t * .pi / 2)) * strength * entrance,
+                        turn: 0.018 * sin(t * .pi / 4) * strength * entrance)
         case .happy, .oops, .shrug:
             return Self() // Let the one-shot reaction's rig do the work.
         }

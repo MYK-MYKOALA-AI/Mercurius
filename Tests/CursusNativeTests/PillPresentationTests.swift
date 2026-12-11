@@ -18,7 +18,7 @@ import Testing
         pill.show(.transcribing, now: 1)
         #expect(pill.mascotVisible)
         #expect(pill.shownPreview.isEmpty && pill.bubbleFrame.height == 0)
-        #expect(pill.thinkingCloudVisible)
+        #expect(pill.matrixProcessing && !pill.thinkingCloudVisible)
         #expect(!pill.thinkingCloudMoving && !pill.shimmering)   // Reduce Motion: still
         pill.hide()
         pill.show(.starting, now: 2)
