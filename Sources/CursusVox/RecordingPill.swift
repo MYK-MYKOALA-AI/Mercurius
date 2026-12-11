@@ -50,68 +50,67 @@ struct PillVisibility: Equatable, CustomStringConvertible {
 // stays smooth. While the text is made the bars melt into a slow rolling wave.
 // Adapted from ElevenLabs UI LiveWaveform (MIT).
 @MainActor final class Waveform: NSView {
-    nonisolated static let barWidth: CGFloat = 3, barGap: CGFloat = 1, fadeWidth: CGFloat = 24
-    private var target: [CGFloat] = []   // newest last
+    private var target: [CGFloat] = []
     private var shown: [CGFloat] = []
-    private var live: [CGFloat] = []     // the bars when thinking began; the wave grows out of them
-    private var time: CGFloat = 0, blend: CGFloat = 0
+    private var time: CGFloat = 0
+    nonisolated static let columns = 19
     var thinking = false {
-        didSet { guard thinking != oldValue else { return }; live = shown; time = 0; blend = 0; needsDisplay = true }
+        didSet { if thinking != oldValue { time = 0; needsDisplay = true } }
     }
     var color = RecordingPill.accent
-    var currentVoiceLevel: CGFloat { shown.reduce(0, +) / CGFloat(max(1, shown.count)) }
-    var barCount: Int { Self.barCount(width: bounds.width) }
-
-    nonisolated static func barCount(width: CGFloat) -> Int { max(1, Int((width + barGap) / (barWidth + barGap))) }
-    // Speech RMS is small; lift it so normal talking fills most of the height.
-    nonisolated static func level(_ rms: Float) -> CGFloat { min(1, max(0.05, sqrt(CGFloat(max(0, rms))) * 1.8)) }
-    nonisolated static func processingBars(count: Int, time: CGFloat) -> [CGFloat] {
-        (0..<count).map { index in
-            let i = CGFloat(index), half = CGFloat(count) / 2
-            let position = (i - half) / max(1, half)
-            let wave = 0.25 * sin(time * 1.5 + i * 0.15) + 0.2 * sin(time * 0.8 - i * 0.1) + 0.15 * cos(time * 2 + i * 0.05)
-            return min(1, max(0.05, (0.2 + wave) * (1 - abs(position) * 0.4)))
-        }
+    var motionReduced = false { didSet { needsDisplay = true } }
+    var matrixHistory: [CGFloat] { shown } // ordinary rendering tests
+    nonisolated static func level(_ rms: Float) -> CGFloat {
+        min(1, max(0.05, sqrt(CGFloat(max(0, rms))) * 1.8))
     }
-    // 0 at either edge, 1 once a bar is fadeWidth in (at most 30 % of the width).
-    nonisolated static func fade(x: CGFloat, width: CGFloat) -> CGFloat {
-        let ramp = min(fadeWidth, width * 0.3)
-        guard ramp > 0 else { return 1 }
-        return min(1, max(0, min(x, width - x) / ramp))
-    }
-
     func push(_ level: Float) {
         target.append(Self.level(level)); shown.append(shown.last ?? 0.05)
-        let extra = target.count - barCount
+        let extra = target.count - Self.columns
         if extra > 0 { target.removeFirst(extra); shown.removeFirst(extra) }
     }
-    // One display frame (30 a second): ease every bar towards its level, or roll the wave.
     func frame() {
-        // The original steps 0.03 and 0.02 per 60 fps frame; doubled for 30 fps.
-        if thinking { time += 0.06; blend = min(1, blend + 0.04) }
+        if thinking { time += 0.06 }
         for index in shown.indices { shown[index] += (target[index] - shown[index]) * 0.32 }
         needsDisplay = true
     }
-    func settle() { shown = target; blend = 1; needsDisplay = true }   // for snapshots
-    func reset() { target = []; shown = []; live = []; time = 0; blend = 0; needsDisplay = true }
-    // What draw() paints, left to right, and where the first bar starts.
-    func bars() -> (values: [CGFloat], start: CGFloat) {
-        let step = Self.barWidth + Self.barGap
-        guard thinking else { return (shown, bounds.width - CGFloat(shown.count) * step + Self.barGap) }
-        let count = barCount, wave = Self.processingBars(count: count, time: time)
-        guard !live.isEmpty, blend < 1 else { return (wave, 0) }
-        return (wave.indices.map { live[min(live.count - 1, $0 * live.count / count)] * (1 - blend) + wave[$0] * blend }, 0)
+    func settle() { shown = target; needsDisplay = true }
+    func reset() { target = []; shown = []; time = 0; needsDisplay = true }
+    // 19 × 7 cells share one slot across all themes. Listening represents the
+    // existing audio-level history; processing is activity, never progress.
+    nonisolated static func matrixCells(history: [CGFloat], thinking: Bool, time: CGFloat,
+                                        reduced: Bool) -> [[CGFloat]] {
+        let columns = 19, rows = 7
+        let order = [3, 2, 4, 1, 5, 0, 6]
+        return (0..<columns).map { column in
+            (0..<rows).map { row in
+                if reduced { return row == 3 && column % 4 == 0 ? 0.44 : 0.11 }
+                if thinking {
+                    let pulse = 9 + 8.6 * sin(time * 1.15 - .pi / 2)
+                    let centre = 3 + 0.7 * sin(CGFloat(column) * 0.55 - time)
+                    return 0.11 + 0.66 * exp(-abs(CGFloat(column) - pulse) * 0.22)
+                        * exp(-abs(CGFloat(row) - centre) * 1.05)
+                }
+                let offset = max(0, columns - history.count), index = column - offset
+                guard index >= 0, !history.isEmpty else { return 0.11 }
+                let actual = history.count > columns ? min(history.count - 1, column * (history.count - 1) / (columns - 1)) : min(history.count - 1, index)
+                let level = max(0, min(1, history[actual]))
+                let count = Int(level * CGFloat(rows))
+                let rank = order.firstIndex(of: row) ?? rows
+                return rank < count ? max(0.35, 1 - CGFloat(rank) * 0.11) : 0.11
+            }
+        }
     }
     override func draw(_ dirtyRect: NSRect) {
-        let (values, start) = bars()
-        for (index, value) in values.enumerated() {
-            let x = start + CGFloat(index) * (Self.barWidth + Self.barGap)
-            let alpha = (0.4 + value * 0.6) * Self.fade(x: x + Self.barWidth / 2, width: bounds.width)
-            guard alpha > 0 else { continue }
-            let height = max(4, value * bounds.height * 0.8)
-            color.withAlphaComponent(alpha).setFill()
-            NSBezierPath(roundedRect: NSRect(x: x, y: (bounds.height - height) / 2, width: Self.barWidth, height: height),
-                         xRadius: Self.barWidth / 2, yRadius: Self.barWidth / 2).fill()
+        let cells = Self.matrixCells(history: shown, thinking: thinking, time: time, reduced: motionReduced)
+        let dx = bounds.width / 19, dy = bounds.height / 7
+        let gap = min(1.3, dx * 0.28, dy * 0.28)
+        for (column, values) in cells.enumerated() {
+            for (row, alpha) in values.enumerated() {
+                let rect = NSRect(x: CGFloat(column) * dx + gap / 2, y: CGFloat(row) * dy + gap / 2,
+                                  width: max(0, dx - gap), height: max(0, dy - gap))
+                color.withAlphaComponent(alpha).setFill()
+                NSBezierPath(roundedRect: rect, xRadius: 0.75, yRadius: 0.75).fill()
+            }
         }
     }
 }
@@ -176,7 +175,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     // A soft accent light that runs along the capsule's edge while the text is made.
     private let shimmer = CAGradientLayer()
     let celebration = Celebration()
-    private let result = NSTextField(labelWithString: "")
+    private let result = NSTextField(wrappingLabelWithString: "")
+    private let stateLabel = NSTextField(labelWithString: "")
+    private var style = PillStyle.current
     private let words = NSTextField(wrappingLabelWithString: "")
     private var animator: Timer?
     private var hideAt: TimeInterval?
@@ -191,6 +192,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     var bubbleFrame: NSRect { bubble.frame }
     var capsuleFrame: NSRect { capsule.frame }
     private var targetFrame: NSRect?
+    private var placementAvailable = true
     // The empty room left of the capsule that balances the bubble on its right.
     private var overhang: CGFloat = 0
     // The text cursor's line on screen (Cocoa coordinates). nil: the popup sits bottom-centre.
@@ -201,6 +203,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     var shimmering: Bool { shimmer.animation(forKey: "run") != nil }   // tests
     var mascotVisible: Bool { !capsule.isHidden && !koa.isHidden }   // tests
     var waveformVisible: Bool { !capsule.isHidden && !wave.isHidden }
+    var matrixProcessing: Bool { waveformVisible && wave.thinking }
+    var mascotFrame: NSRect { koa.frame }
     // The live words while listening; they leave the screen at release.
     private var spoken: (settled: String, volatile: String) = ("", "")
     // A failure too long for the capsule: the capsule says so briefly and this wraps in the bubble above.
@@ -213,25 +217,26 @@ struct PillVisibility: Equatable, CustomStringConvertible {
 
     static private(set) var accent = PillStyle.current.theme.color
     static let accentDeep = NSColor(srgbRed: 0.49, green: 0.88, blue: 0.80, alpha: 1)  // teal, used by the clip card
-    static let capsuleHeight: CGFloat = 58
+    static let capsuleHeight: CGFloat = 108
     // Koa sits on the pill: its head rises above the capsule's top edge.
-    static let koaSize: CGFloat = 104
-    static let koaOverflow: CGFloat = 48
-    static let listeningWidth: CGFloat = 248
-    static let bubbleMaxWidth: CGFloat = 380
-    static let bubblePadding = NSEdgeInsets(top: 9, left: 13, bottom: 9, right: 13)
+    static let koaSize: CGFloat = 72
+    static let koaOverflow: CGFloat = 0
+    static let listeningWidth: CGFloat = 416
+    static let bubbleMaxWidth: CGFloat = 306
+    static let bubblePadding = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0)
     static let gap: CGFloat = 8
     // Where the bubble starts, measured from the capsule's left edge: just past Koa's head.
-    static let koaBeside: CGFloat = 96
+    static let koaBeside: CGFloat = 92
     // Room the thought cloud needs above Koa's head.
     static let cloudRise: CGFloat = 26
     // Below or above the text line, never on it.
-    nonisolated static let anchorGap: CGFloat = 10
+    nonisolated static let anchorGap: CGFloat = 12
     // The tallest the popup gets: the capsule plus the thought cloud (132) or a three-line bubble beside Koa (~131).
     // Below the caret the capsule sits this far down, so the popup grows upward without ever reaching the line.
-    nonisolated static let tallest: CGFloat = 136
+    nonisolated static let tallest: CGFloat = 148
     static let maxLines = 3
-    static let textFont = NSFont.systemFont(ofSize: 13.5, weight: .medium)
+    static let terminalMaxLines = 5
+    static let textFont = NSFont.systemFont(ofSize: 15.5, weight: .medium)
     static var textWidth: CGFloat { bubbleMaxWidth - bubblePadding.left - bubblePadding.right }
     static let previewWidth = bubbleMaxWidth
 
@@ -250,26 +255,28 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         // Capsule: solid near-black, a hairline border and a soft shadow.
         capsule.wantsLayer = true
         capsule.layer?.backgroundColor = NSColor(srgbRed: 0.06, green: 0.06, blue: 0.08, alpha: 0.96).cgColor
-        capsule.layer?.cornerRadius = 15; capsule.layer?.cornerCurve = .continuous
+        capsule.layer?.cornerRadius = 20; capsule.layer?.cornerCurve = .continuous
         capsule.layer?.borderWidth = 0.5; capsule.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
         capsule.layer?.shadowColor = NSColor.black.cgColor; capsule.layer?.shadowOpacity = 0.35
         capsule.layer?.shadowRadius = 10; capsule.layer?.shadowOffset = CGSize(width: 0, height: -3)
-        result.font = .systemFont(ofSize: 13.5, weight: .semibold); result.textColor = .white
-        result.lineBreakMode = .byTruncatingTail
-        for view in [koa, wave, result] { capsule.addSubview(view) }
-        capsule.clipsToBounds = false   // Koa's head rises above the capsule
+        result.font = Self.textFont; result.textColor = .white
+        result.lineBreakMode = .byWordWrapping; result.maximumNumberOfLines = Self.maxLines
+        stateLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        stateLabel.lineBreakMode = .byTruncatingTail
+        for view in [koa, wave, result, stateLabel] { capsule.addSubview(view) }
+        capsule.clipsToBounds = true
 
         // Bubble: near-opaque dark above the capsule, live words wrapping to three lines.
         // Blurred glass let busy windows show through and made the words hard to read.
         bubble.wantsLayer = true
-        bubble.layer?.backgroundColor = NSColor(srgbRed: 0.06, green: 0.06, blue: 0.08, alpha: 0.92).cgColor
+        bubble.layer?.backgroundColor = NSColor.clear.cgColor
         bubble.layer?.cornerRadius = 14; bubble.layer?.cornerCurve = .continuous
         bubble.layer?.masksToBounds = true
-        bubble.layer?.borderWidth = 0.5; bubble.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        bubble.layer?.borderWidth = 0
         words.font = Self.textFont; words.maximumNumberOfLines = Self.maxLines
         words.lineBreakMode = .byWordWrapping; words.preferredMaxLayoutWidth = Self.textWidth
         bubble.addSubview(words)
-        root.addSubview(bubble); root.addSubview(capsule); root.addSubview(cloud)
+        capsule.addSubview(bubble); root.addSubview(capsule); root.addSubview(cloud)
         bubble.isHidden = true; cloud.isHidden = true
         let edge = CAShapeLayer()
         edge.fillColor = nil; edge.strokeColor = NSColor.black.cgColor; edge.lineWidth = 1.5
@@ -281,11 +288,17 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         koa.reduceMotion = { [weak self] in self?.motionReduced ?? true }
         celebration.reduceMotion = { [weak self] in self?.motionReduced ?? true }
         capsule.setAccessibilityElement(true); capsule.setAccessibilityLabel("Mercurius dictation status")
+        applyAppearance()
     }
 
-    func applyAppearance() {
-        let style = PillStyle.current
+    func applyAppearance(_ selected: PillStyle = .current) {
+        style = selected
         Self.accent = style.theme.color
+        capsule.layer?.backgroundColor = style.theme.surface.cgColor
+        capsule.layer?.borderColor = style.theme.color.withAlphaComponent(0.22).cgColor
+        result.textColor = style.theme.foreground
+        stateLabel.textColor = style.theme.foreground.withAlphaComponent(0.78)
+        wave.motionReduced = motionReduced
         stillMotion = style.motion == .still
         wave.color = style.theme.color
         cloud.color = style.theme.color
@@ -294,6 +307,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         celebration.reduceMotion = { [weak self] in self?.motionReduced ?? true }
         if motionReduced { stopEffects() }
         koa.advance(now: ProcessInfo.processInfo.systemUptime)
+        if content != nil { layout() }
     }
 
     // Shows a state. Results disappear on their own; active states stay until
@@ -311,12 +325,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             apply(value)
             koa.set(Self.mood(value), now: now)
             saidFrom = now
-            switch value {
-            case .done, .delivered:
-                if !successCelebrated { successCelebrated = true; celebrate(.success) }
-            case .failed, .blockedDelivery: celebrate(.failure)
-            default: break
-            }
+            // Keep reactions in the authored Koa stage. No separate confetti window or shake.
+            celebration.stop()
         }
         if changed {
             switch value {
@@ -339,6 +349,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         }
         // After sleep, wake or a Space change AppKit can still call the panel visible
         // while WindowServer has dropped it, so every new session orders it in again.
+        guard placementAvailable else { panel.orderOut(nil); stopAnimating(); stopEffects(); return }
         if !panel.isVisible || fresh || !panel.isOnActiveSpace {
             if !panel.isVisible { panel.alphaValue = 0 }
             panel.orderInOnActiveSpace(behavior: Self.spaces)
@@ -385,7 +396,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         switch content {
         case .starting, .listening: return .listening
         case .transcribing, .busy: return .thinking
-        case .done, .delivered: return .happy
+        case let .done(text): return unconfirmedDelivery(text) ? .shrug : .happy
+        case let .delivered(status, _): return confirmedInsertion(status) ? .happy : .shrug
         case .blockedDelivery: return .oops
         case let .failed(text):
             let lowered = text.lowercased()
@@ -434,12 +446,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             fading = false; panel.orderOut(nil); panel.alphaValue = 0; wave.reset()
             return
         }
-        // Measure a result Koa is still typing with its whole text, then put back what he has said so far.
-        let typed = result.stringValue
-        if !result.isHidden { result.stringValue = said }
         layout()
-        result.stringValue = typed
-        panel.orderInOnActiveSpace(behavior: Self.spaces)
+        if placementAvailable { panel.orderInOnActiveSpace(behavior: Self.spaces) } else { panel.orderOut(nil) }
     }
     func visibilityReport() -> PillVisibility {
         PillVisibility(isVisible: panel.isVisible, onActiveSpace: panel.isOnActiveSpace, onScreen: Self.isOnScreen(panel),
@@ -473,146 +481,127 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         onScreenCheck?.cancel()
         onScreenCheck = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
-            guard let self, self.content != nil, !self.fading, !Self.isOnScreen(self.panel) else { return }
+            guard let self, self.content != nil, self.placementAvailable, !self.fading, !Self.isOnScreen(self.panel) else { return }
             self.panel.orderOut(nil)
             self.panel.orderInOnActiveSpace(behavior: Self.spaces)
         }
     }
     // Draws the final frame without waiting for animation (offscreen renders).
     func settleForSnapshot() {
-        wave.settle(); result.stringValue = said; koa.advance(now: saidFrom + 10)
+        wave.settle(); layout(); koa.advance(now: saidFrom + 10)
         if let targetFrame { panel.setFrame(targetFrame, display: true) }
     }
 
     private func apply(_ value: PillContent) {
         detail = ""
+        if value != .listening && value != .starting {
+            spoken = ("", ""); previewNotice = ""; words.stringValue = ""; bubble.setAccessibilityValue(nil)
+        }
         switch value {
         case .starting, .listening:
             if value == .starting { spoken = ("", ""); previewNotice = ""; wave.reset() }
             wave.thinking = false
-            capsule.setAccessibilityValue(value == .starting ? "Starting" : "Listening")
+            stateLabel.stringValue = value == .starting ? "Starting" : "Listening"
+            result.stringValue = value == .starting ? "Getting ready…" : "Say something…"
+            capsule.setAccessibilityValue(stateLabel.stringValue)
         case .transcribing:
-            // The words leave the screen and the accessibility tree at release; Koa thinks instead.
-            spoken = ("", ""); previewNotice = ""; words.stringValue = ""; bubble.setAccessibilityValue(nil)
             wave.thinking = true
+            stateLabel.stringValue = "Processing"
+            result.stringValue = "Processing…"
             capsule.setAccessibilityValue("Processing")
         case let .done(text):
-            spoken = ("", "")
-            result.stringValue = text
+            stateLabel.stringValue = Self.unconfirmedDelivery(text) ? "Check editor" : "Result"; result.stringValue = text
             capsule.setAccessibilityValue(text)
         case let .delivered(status, _):
-            // No transcript here: it is in Activity. A long note wraps in the bubble instead.
-            spoken = ("", "")
             let label = Self.insertedLabel(status).text
-            result.stringValue = label
-            if ceil(result.intrinsicContentSize.width) > Self.bubbleMaxWidth - Self.koaSize - 26 {
-                detail = label; result.stringValue = Self.inserted
-            }
-            capsule.setAccessibilityValue(label)
+            stateLabel.stringValue = Self.confirmedInsertion(status) ? "Inserted" : "Check editor"
+            result.stringValue = label; capsule.setAccessibilityValue(label)
         case let .busy(text):
-            spoken = ("", "")
-            result.stringValue = text
+            stateLabel.stringValue = "Processing"; result.stringValue = text
             capsule.setAccessibilityValue(text)
-        case let .failed(text): applyFailure(text)
-        case .blockedDelivery: applyFailure(PillDisplay.blockedMessage)
+        case let .failed(text):
+            stateLabel.stringValue = "Needs attention"; result.stringValue = text
+            capsule.setAccessibilityValue(text)
+        case .blockedDelivery:
+            stateLabel.stringValue = "Copy available"; result.stringValue = PillDisplay.blockedMessage
+            capsule.setAccessibilityValue(PillDisplay.blockedMessage)
         }
-        layout()
-        // Measured with the whole text; Koa then types it out from the start.
         said = result.stringValue
-        result.stringValue = ""
+        layout()
     }
 
-    static let inserted = "✓ Inserted"
-    // A paste's capsule line: "✓ Inserted", plus only the notes the user should act on.
+    nonisolated static let inserted = "✓ Inserted"
+    nonisolated static func unconfirmedDelivery(_ status: String) -> Bool {
+        status.hasPrefix("Paste sent") || status.hasPrefix("Insertion sent")
+    }
+    nonisolated static func confirmedInsertion(_ status: String) -> Bool {
+        status.components(separatedBy: " · ").first == "Inserted"
+    }
     nonisolated static func insertedLabel(_ status: String) -> (text: String, needsReading: Bool) {
-        let notes = status.components(separatedBy: " · ").dropFirst()
-            .filter { $0.hasPrefix("not cleaned") || $0.contains("Grok is off") }
-        return notes.isEmpty ? ("✓ Inserted", false) : ((["✓ Inserted"] + notes).joined(separator: " · "), true)
-    }
-
-    private func applyFailure(_ text: String) {
-        spoken = ("", "")
-        result.stringValue = text
-        if ceil(result.intrinsicContentSize.width) > Self.bubbleMaxWidth - Self.koaSize - 26 {
-            detail = text; result.stringValue = "Needs your attention"
+        let parts = status.components(separatedBy: " · ")
+        let confirmed = confirmedInsertion(status)
+        let base: String
+        switch parts.first {
+        case "Inserted": base = inserted
+        case "Paste sent": base = "Paste sent · check editor"
+        case "Insertion sent": base = "Insertion sent · check editor"
+        default: return (status, true)
         }
-        capsule.setAccessibilityValue(text)
+        let notes = parts.dropFirst().filter { $0.hasPrefix("not cleaned") || $0.contains("Grok is off") }
+        return (([base] + notes).joined(separator: " · "), !confirmed || !notes.isEmpty)
     }
 
-    // Lays out the capsule (bottom) and the bubble (beside Koa's head, when there are words),
-    // then sizes the panel around them.
+    // One stable shell for all themes and states. The transcript and Koa are
+    // always inside the measured panel, with a dedicated status/audio row.
     private func layout() {
-        let finished: Bool = {
-            switch content { case .done, .delivered, .failed, .blockedDelivery, .busy: return true; default: return false }
-        }()
-        wave.isHidden = finished; result.isHidden = !finished
-        // Capsule.
-        let capsuleWidth: CGFloat
-        // Koa sits at the left in every state; the bars, dots or Koa's words fill the rest.
-        let textStart = Self.koaSize + 6
-        koa.frame = NSRect(x: 2, y: Self.capsuleHeight + Self.koaOverflow - Self.koaSize, width: Self.koaSize, height: Self.koaSize)
-        if finished {
-            // A label needs a little more than its text's width, or the last word truncates.
-            let textWidth = min(Self.bubbleMaxWidth - textStart - 16, ceil(result.intrinsicContentSize.width) + 4)
-            capsuleWidth = max(Self.listeningWidth, textWidth + textStart + 16)
-            result.frame = NSRect(x: textStart, y: (Self.capsuleHeight - 18) / 2 - 1, width: textWidth, height: 19)
-        } else {
-            capsuleWidth = Self.listeningWidth
-            wave.frame = NSRect(x: textStart, y: (Self.capsuleHeight - 22) / 2, width: capsuleWidth - textStart - 16, height: 22)
-        }
-        // Koa's thought cloud and the edge light while the text is made.
-        let thinking = content == .transcribing
-        let cloudEntering = thinking && cloud.isHidden
-        cloud.isHidden = !thinking
-        if cloudEntering { cloud.start(moving: !motionReduced) } else if !thinking { cloud.stop() }
-        updateShimmer(on: thinking && !motionReduced, width: capsuleWidth)
-        // Bubble.
-        let liveText = spokenText()
-        let previewText = liveText.length == 0 && !previewNotice.isEmpty
-            ? NSAttributedString(string: previewNotice, attributes: [.foregroundColor: NSColor.white, .font: Self.textFont]) : liveText
-        let text = !finished ? previewText
-            : detail.isEmpty ? NSAttributedString()
-            : NSAttributedString(string: detail, attributes: [.foregroundColor: NSColor.white.withAlphaComponent(0.95), .font: Self.textFont])
-        let showBubble = text.length > 0
-        let entering = showBubble && !bubbleShown
-        bubbleShown = showBubble
-        bubble.isHidden = !showBubble
-        var bubbleSize = NSSize.zero
-        if showBubble {
-            // Live words show their newest lines; terminal details read from the start.
-            let fitted = detail.isEmpty || !finished ? Self.lastLines(text) : Self.firstLines(text)
+        let listening = content == .starting || content == .listening
+        let processing = content == .transcribing
+        // The active ribbon is fixed. Longer terminal warnings may grow within
+        // a finite bound so capture/recovery warnings never lose their priority.
+        let terminal = !listening && !processing
+        result.maximumNumberOfLines = terminal ? Self.terminalMaxLines : Self.maxLines
+        let fittedResult = terminal ? Self.firstLines(NSAttributedString(string: said,
+            attributes: [.font: Self.textFont, .foregroundColor: style.theme.foreground])) : NSAttributedString()
+        let height = terminal ? min(Self.tallest, max(Self.capsuleHeight, 43 + Self.measure(fittedResult).height)) : Self.capsuleHeight
+        if terminal { result.attributedStringValue = fittedResult }
+        capsule.frame = NSRect(x: 0, y: 0, width: Self.listeningWidth, height: height)
+        koa.frame = NSRect(x: 9, y: (height - Self.koaSize) / 2,
+                           width: Self.koaSize, height: Self.koaSize)
+        stateLabel.frame = NSRect(x: Self.koaBeside, y: height - 27,
+                                  width: Self.textWidth - 92, height: 17)
+        wave.frame = NSRect(x: Self.listeningWidth - 90, y: height - 28, width: 76, height: 21)
+        wave.isHidden = !listening && !processing
+        wave.motionReduced = motionReduced
+        cloud.stop(); cloud.isHidden = true; updateShimmer(on: false, width: Self.listeningWidth)
+        let text = spokenText()
+        let preview = listening && text.length == 0 && !previewNotice.isEmpty
+            ? NSAttributedString(string: previewNotice, attributes: [.foregroundColor: style.theme.foreground, .font: Self.textFont]) : text
+        let fitted = listening && preview.length > 0 ? Self.lastLines(preview) : NSAttributedString()
+        let visible = listening && fitted.length > 0
+        bubble.isHidden = !visible
+        bubbleShown = visible
+        result.isHidden = visible
+        if visible {
             words.attributedStringValue = fitted
-            let size = Self.measure(fitted)
-            bubbleSize = NSSize(width: Self.bubbleMaxWidth,
-                                height: Self.lineHeight * CGFloat(Self.maxLines) + Self.bubblePadding.top + Self.bubblePadding.bottom)
-            words.frame = NSRect(x: Self.bubblePadding.left, y: bubbleSize.height - Self.bubblePadding.top - size.height,
-                                 width: Self.textWidth, height: size.height)
+            let space: CGFloat = Self.capsuleHeight - 43
+            bubble.frame = NSRect(x: Self.koaBeside, y: 9, width: Self.textWidth, height: space)
+            let height = min(space, Self.measure(fitted).height)
+            words.frame = NSRect(x: 0, y: space - height, width: Self.textWidth, height: height)
+            bubble.setAccessibilityValue(fitted.string)
+        } else {
+            bubble.frame = .zero; words.stringValue = ""; bubble.setAccessibilityValue(nil)
         }
-        // The bubble sits to Koa's right, just above the capsule, so it never covers him.
-        // The panel keeps room for it on both sides, so the capsule stays centred and never jumps when words appear.
-        overhang = max(0, Self.koaBeside + Self.bubbleMaxWidth - capsuleWidth)
-        let width = capsuleWidth + 2 * overhang
-        let height = Self.capsuleHeight + max(Self.koaOverflow + (thinking ? Self.cloudRise : 0),
-                                              showBubble ? Self.gap / 2 + bubbleSize.height : 0)
-        capsule.frame = NSRect(x: overhang, y: 0, width: capsuleWidth, height: Self.capsuleHeight)
-        cloud.frame = NSRect(origin: NSPoint(x: capsule.frame.minX + 64, y: Self.capsuleHeight + Self.koaOverflow - 16),
-                             size: ThinkingCloud.size)
-        bubble.frame = NSRect(x: capsule.frame.minX + Self.koaBeside, y: Self.capsuleHeight + Self.gap / 2,
-                              width: bubbleSize.width, height: bubbleSize.height)
-        resize(NSSize(width: width, height: height))
-        if entering && !motionReduced {
-            let entry = CABasicAnimation(keyPath: "opacity")
-            entry.fromValue = 0; entry.toValue = 1; entry.duration = 0.16
-            bubble.layer?.add(entry, forKey: "entry")
-        }
+        result.frame = NSRect(x: Self.koaBeside, y: 9, width: Self.textWidth, height: height - 43)
+        resize(NSSize(width: Self.listeningWidth, height: height))
     }
     private func spokenText() -> NSAttributedString {
         let text = NSMutableAttributedString()
         text.append(NSAttributedString(string: spoken.settled, attributes:
-            [.foregroundColor: NSColor.white.withAlphaComponent(0.95), .font: Self.textFont]))
+            [.foregroundColor: style.theme.foreground, .font: Self.textFont]))
         if !spoken.volatile.isEmpty {
             text.append(NSAttributedString(string: (spoken.settled.isEmpty ? "" : " ") + spoken.volatile, attributes:
-                [.foregroundColor: Self.accent.withAlphaComponent(0.8), .font: Self.textFont]))
+                [.foregroundColor: style.theme.tentative, .font: Self.textFont,
+                 .underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue]))
         }
         return text
     }
@@ -653,9 +642,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         shown.append(tail)
         return measure(shown).height > limit ? tail : shown
     }
-    // The start of the text that fits in three lines, ending at a word with "…".
+    // Terminal action/warning details keep more lines than the live transcript.
     static func firstLines(_ text: NSAttributedString) -> NSAttributedString {
-        let limit = lineHeight * CGFloat(maxLines) + 1
+        let limit = min(tallest - 43, lineHeight * CGFloat(terminalMaxLines)) + 1
         guard measure(text).height > limit else { return text }
         let attributes = text.attributes(at: 0, effectiveRange: nil)
         var words = text.string.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
@@ -683,29 +672,36 @@ struct PillVisibility: Equatable, CustomStringConvertible {
 
     // The panel keeps its bottom edge and grows upward. Only content opacity animates.
     private func resize(_ size: NSSize) {
-        let frame = NSRect(origin: origin(for: size), size: size)
-        targetFrame = frame
-        guard panel.frame != frame else { return }
-        // Commit geometry before fading the bubble in, so the window never clips its new content.
-        panel.setFrame(frame, display: true)
-    }
-    private func origin(for size: NSSize) -> NSPoint {
         let point = anchor.map { NSPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
         let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
-        guard let area = screen?.visibleFrame else { return panel.frame.origin }
-        return Self.origin(for: size, anchor: anchor, area: area, leftSlack: overhang)
-    }
-    // Centred on the caret, below its line with the capsule's bottom fixed, so the popup grows upward and never
-    // jumps or reaches the line; above the line when the tallest popup wouldn't fit below. No caret, or one scrolled
-    // out of sight: bottom-centre of the screen. leftSlack: empty room at the panel's left that may hang off the screen.
-    nonisolated static func origin(for size: NSSize, anchor: NSRect?, area: NSRect, leftSlack: CGFloat = 0) -> NSPoint {
-        guard let anchor, area.intersects(anchor) else {
-            return NSPoint(x: (area.midX - size.width / 2).rounded(), y: area.minY + 18)
+        guard let area = screen?.visibleFrame,
+              let position = Self.safeOrigin(for: size, anchor: anchor, area: area) else {
+            placementAvailable = false; targetFrame = nil; panel.orderOut(nil); return
         }
-        let x = min(max(anchor.midX - size.width / 2, area.minX + 8 - leftSlack), area.maxX - size.width - 8)
-        let below = anchor.minY - anchorGap - tallest
-        let y = below >= area.minY + 8 ? below : anchor.maxY + anchorGap
-        return NSPoint(x: x.rounded(), y: min(max(y, area.minY), area.maxY - size.height).rounded())
+        placementAvailable = true
+        let frame = NSRect(origin: position, size: size)
+        targetFrame = frame
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
+    }
+    // The complete panel, including room for its shadow, must fit on one display.
+    // A known caret's horizontal line stays clear. When neither vertical side fits,
+    // suppress only the visual panel; dictation/recovery continue independently.
+    nonisolated static func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPoint? {
+        let margin: CGFloat = 14, shadow: CGFloat = 14
+        guard size.width > 0, size.height > 0, size.width + 2 * margin <= area.width,
+              size.height + 2 * margin <= area.height else { return nil }
+        let caret = anchor.map { NSRect(x: $0.minX, y: $0.minY, width: max(1, $0.width), height: max(1, $0.height)) }
+        guard let anchor = caret, area.intersects(anchor) else {
+            return NSPoint(x: area.midX - size.width / 2,
+                           y: min(area.minY + max(margin, 18), area.maxY - size.height - margin))
+        }
+        let x = min(max(anchor.midX - size.width / 2, area.minX + margin), area.maxX - size.width - margin)
+        let gap = anchorGap + shadow
+        let below = floor(anchor.minY - gap - size.height)
+        if below >= area.minY + margin { return NSPoint(x: x, y: below) }
+        let above = ceil(anchor.maxY + gap)
+        if above + size.height <= area.maxY - margin { return NSPoint(x: x, y: above) }
+        return nil
     }
     // AX reports screen rectangles from the primary display's top-left corner; Cocoa from its bottom-left.
     nonisolated static func cocoaRect(fromAX rect: CGRect, primaryTop: CGFloat) -> NSRect {
@@ -736,15 +732,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     // One frame: the bars or dots, Koa, and Koa saying the result a few characters at a time.
     func animationFrame(now: TimeInterval) {
         guard content != nil, panel.isVisible else { stopAnimating(); stopEffects(); return }
+        wave.motionReduced = motionReduced
         if motionReduced { stopEffects(); wave.settle() } else { wave.frame() }
         koa.advance(now: now)
-        let voiceGlow = (content == .listening || content == .starting) ? wave.currentVoiceLevel : 0
-        if voiceGlow > 0.12 {
-            capsule.layer?.borderColor = Self.accent.withAlphaComponent(0.18 + 0.35 * voiceGlow).cgColor
-        } else {
-            capsule.layer?.borderColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        }
-        if !result.isHidden, result.stringValue != said { result.stringValue = motionReduced ? said : Self.typed(said, elapsed: now - saidFrom) }
     }
     var shownResult: String { result.stringValue }   // what Koa has said so far (tests)
     var resultWidth: CGFloat { result.frame.width }   // tests

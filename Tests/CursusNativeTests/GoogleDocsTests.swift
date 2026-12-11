@@ -272,9 +272,16 @@ private let served = "https://doc-0o-6g-docstext.googleusercontent.com/export/ab
                 copyProblem: "a password field is active", kept: kept, whole: whole, thin: false,
                 leftBehind: GoogleDocs.leftBehind("Quarterly planning notes (1).md")) else { Issue.record("expected a warning"); return }
         #expect(message.hasPrefix("\"Quarterly planning notes (1).md\" is still in Downloads. Not copied: a password field is active. Clipboard kept only the first 2 MB"))
-        // What the pill shows: the warnings must all be inside its three lines.
+        // What the pill shows: the warnings must all be in the bounded terminal panel.
         let shown = RecordingPill.firstLines(NSAttributedString(string: message, attributes: [.font: RecordingPill.textFont])).string
         #expect(shown.contains("Clipboard kept only the first 2 MB"), "\(shown)")
+        let pill = RecordingPill()
+        pill.reduceMotion = { true }
+        defer { pill.hide() }
+        pill.show(.failed(message), now: 0)
+        #expect(pill.shownResult.contains("Clipboard kept only the first 2 MB"))
+        #expect(pill.capsuleFrame.height <= RecordingPill.tallest)
+        #expect(pill.capsuleFrame.contains(pill.mascotFrame))
     }
     @Test func aLongFileNameStillLeavesRoomForEveryWarning() {
         let name = String(repeating: "Very long document title ", count: 9) + "(1).md"   // 230+ characters

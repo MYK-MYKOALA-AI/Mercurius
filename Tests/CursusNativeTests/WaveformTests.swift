@@ -3,45 +3,38 @@ import Testing
 @testable import CursusVox
 
 @MainActor struct WaveformTests {
-    @Test func levelsAndTheProcessingWaveStayBetweenFloorAndFull() {
+    @Test func levelsStayBetweenFloorAndFull() {
         #expect(Waveform.level(0) == 0.05)
         #expect(Waveform.level(-1) == 0.05)
         #expect(Waveform.level(4) == 1)
-        let wave = Waveform.processingBars(count: 29, time: 3.7)
-        #expect(wave.count == 29)
-        #expect(wave.allSatisfy { $0 >= 0.05 && $0 <= 1 })
+    }
+    @Test func historyUsesNineteenColumnsAtBothWidthsAndKeepsTheNewestSample() {
+        for width in [64.0, 76.0, 116.0] {
+            let wave = Waveform(frame: NSRect(x: 0, y: 0, width: width, height: 22))
+            for _ in 0..<30 { wave.push(0) }
+            wave.push(1); wave.settle()
+            #expect(wave.matrixHistory.count == 19)
+            #expect(wave.matrixHistory.last == 1)
+            #expect(wave.matrixHistory.first == 0.05)
+            wave.reset()
+            #expect(wave.matrixHistory.isEmpty)
+        }
+    }
+    @Test func matrixHasFixedDimensionsAndQuietInputIsDim() {
+        let silence = Waveform.matrixCells(history: Array(repeating: 0.05, count: 19), thinking: false, time: 0, reduced: false)
+        #expect(silence.count == 19 && silence.allSatisfy { $0.count == 7 })
+        #expect(silence.flatMap { $0 }.allSatisfy { abs($0 - 0.11) < 0.0001 })
+        let speech = Waveform.matrixCells(history: [0.9], thinking: false, time: 0, reduced: false)
+        #expect(speech.last?.contains(where: { $0 > 0.5 }) == true)
+        #expect(speech.first?.allSatisfy { $0 == 0.11 } == true)
+    }
+    @Test func matrixProcessingMovesButReducedMotionFreezesIt() {
+        let first = Waveform.matrixCells(history: [], thinking: true, time: 0, reduced: false)
+        let second = Waveform.matrixCells(history: [], thinking: true, time: 1, reduced: false)
+        #expect(first != second)
+        #expect(first.flatMap { $0 }.allSatisfy { $0 >= 0 && $0 <= 1 })
+        let still = Waveform.matrixCells(history: [1], thinking: false, time: 0, reduced: true)
+        #expect(still == Waveform.matrixCells(history: [], thinking: true, time: 8, reduced: true))
     }
 
-    @Test func historyNeverOutgrowsTheBarsThatFitAndEntersOnTheRight() {
-        let wave = Waveform(frame: NSRect(x: 0, y: 0, width: 116, height: 22))
-        #expect(wave.barCount == 29)
-        for _ in 0..<200 { wave.push(0.3) }
-        let (values, start) = wave.bars()
-        #expect(values.count == 29)
-        #expect(start + CGFloat(values.count) * 4 - 1 == 116)
-        wave.reset()
-        wave.push(0.3)
-        #expect(wave.bars().values.count == 1)
-    }
-
-    @Test func edgesFadeOutAndTheMiddleStaysSolid() {
-        #expect(Waveform.fade(x: 0, width: 116) == 0)
-        #expect(Waveform.fade(x: 116, width: 116) == 0)
-        #expect(Waveform.fade(x: 58, width: 116) == 1)
-        #expect(Waveform.fade(x: 12, width: 116) == 0.5)
-    }
-
-    @Test func thinkingFillsTheWidthAndGrowsOutOfTheLastBars() {
-        let wave = Waveform(frame: NSRect(x: 0, y: 0, width: 116, height: 22))
-        for _ in 0..<40 { wave.push(1) }
-        wave.settle()
-        wave.thinking = true
-        let first = wave.bars()
-        #expect(first.values.count == 29)
-        #expect(first.start == 0)
-        #expect(first.values.allSatisfy { $0 == 1 })
-        for _ in 0..<30 { wave.frame() }
-        let rolled = wave.bars().values, expected = Waveform.processingBars(count: 29, time: 0.06 * 30)
-        #expect(zip(rolled, expected).allSatisfy { abs($0 - $1) < 1e-9 })
-    }
 }

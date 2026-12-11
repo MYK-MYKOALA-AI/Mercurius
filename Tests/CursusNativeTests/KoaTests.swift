@@ -49,13 +49,13 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
 }
 
 // Through the pill itself: the result starts empty, types forward, and completes after a stall.
-@MainActor @Test func pillTypesTheResultThenCompletes() {
+@MainActor @Test func pillShowsTheResultImmediatelyWithoutTypingDelay() {
     let pill = RecordingPill()
     pill.reduceMotion = { false }
     pill.show(.done("Pasted into Notes"), now: 100)
-    #expect(pill.shownResult == "")
-    pill.animationFrame(now: 100.125)   // 7.5 characters' worth
-    #expect(pill.shownResult == "Pasted ")
+    #expect(pill.shownResult == "Pasted into Notes")
+    pill.animationFrame(now: 100.125)
+    #expect(pill.shownResult == "Pasted into Notes")
     pill.animationFrame(now: 160)
     #expect(pill.shownResult == "Pasted into Notes")
     pill.hide()
@@ -68,6 +68,9 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     #expect(RecordingPill.mood(.busy("Clipping")) == .thinking)
     #expect(RecordingPill.mood(.done("Pasted")) == .happy)
     #expect(RecordingPill.mood(.delivered(status: "Inserted", transcript: "Fresh words")) == .happy)
+    #expect(RecordingPill.mood(.delivered(status: "Paste sent · check editor", transcript: "Fresh words")) == .shrug)
+    #expect(RecordingPill.mood(.done("Paste sent · check editor")) == .shrug)
+    #expect(RecordingPill.mood(.done("Insertion sent · check editor")) == .shrug)
     #expect(RecordingPill.mood(.failed("Too short; hold Fn while you talk")) == .shrug)
     #expect(RecordingPill.mood(.failed("Couldn't paste — click to copy last, or open Clipboard")) == .oops)
 }
@@ -79,7 +82,7 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     func fields(_ view: NSView) -> [NSTextField] {
         (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(fields)
     }
-    pill.show(.delivered(status: "Paste sent · check editor · cleaned", transcript: "Fresh words"), now: 100)
+    pill.show(.delivered(status: "Inserted · cleaned", transcript: "Fresh words"), now: 100)
     pill.animationFrame(now: 100)
     #expect(pill.content?.isTerminal == true && pill.bubbleFrame.height == 0)
     #expect(pill.shownResult == "✓ Inserted")
@@ -94,9 +97,9 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
 // A note the user must act on stays readable; plain status notes drop.
 @MainActor @Test func aPasteKeepsOnlyNotesThatNeedAction() {
     #expect(RecordingPill.insertedLabel("Inserted").text == "✓ Inserted")
-    #expect(RecordingPill.insertedLabel("Paste sent · check editor · on-device · code left as spoken") == ("✓ Inserted", false))
+    #expect(RecordingPill.insertedLabel("Paste sent · check editor · on-device · code left as spoken") == ("Paste sent · check editor", true))
     #expect(RecordingPill.insertedLabel("Paste sent · check editor · not cleaned: out of credit")
-        == ("✓ Inserted · not cleaned: out of credit", true))
+        == ("Paste sent · check editor · not cleaned: out of credit", true))
     let pill = RecordingPill()
     pill.reduceMotion = { true }
     pill.show(.delivered(status: "Paste sent · check editor · not cleaned: out of credit", transcript: "Words"), now: 100)
@@ -152,25 +155,21 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     #expect(KoaMotion.pose(mood: .listening, elapsed: -1, amount: 1) == KoaMotion())
 }
 
-@MainActor @Test func pillCelebratesSuccessOnceAndResetsForTheNextActivity() {
+@MainActor @Test func pillKeepsReactionsInsideTheShellWithoutDetachedCelebration() {
     let pill = RecordingPill()
     pill.reduceMotion = { false }
     pill.show(.listening, now: 100)
     pill.show(.done("Pasted"), now: 101)
-    #expect(pill.celebration.playCount == 1)
-    pill.show(.done("Pasted"), now: 101.1)
-    pill.show(.done("Pasted · on-device"), now: 101.2)
-    #expect(pill.celebration.playCount == 1)
-    pill.show(.listening, now: 102)
+    #expect(pill.celebration.playCount == 0)
     #expect(!pill.celebration.panel.isVisible)
-    pill.show(.done("Pasted"), now: 103)
-    #expect(pill.celebration.playCount == 2)
+    #expect(pill.capsuleFrame.contains(pill.mascotFrame))
+    pill.show(.delivered(status: "Paste sent · check editor", transcript: "Synthetic"), now: 102)
+    #expect(pill.shownResult == "Paste sent · check editor")
+    #expect(!pill.celebration.panel.isVisible)
+    pill.tick(now: 103)
+    #expect(pill.content != nil)
     pill.hide()
-    // A quick result leaves before its confetti ends; the confetti finishes on its own.
-    #expect(pill.celebration.panel.isVisible && !pill.isAnimating)
-    pill.celebration.stop()
-    pill.animationFrame(now: 104)
-    #expect(pill.shownResult.isEmpty)
+    #expect(!pill.celebration.panel.isVisible && !pill.isAnimating)
 }
 
 @MainActor @Test func pillPreviewKeepsItsSizeAndMotionPreferenceStopsEffects() {
@@ -183,8 +182,8 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     #expect(pill.bubbleFrame == first)
     // Beside Koa, not on top of him: right of his head, above the capsule.
     #expect(pill.bubbleFrame.minX >= pill.capsuleFrame.minX + RecordingPill.koaBeside)
-    #expect(pill.bubbleFrame.minY > pill.capsuleFrame.maxY)
-    #expect(pill.bubbleFrame.minY < pill.capsuleFrame.maxY + RecordingPill.koaOverflow)
+    #expect(pill.capsuleFrame.contains(pill.bubbleFrame))
+    #expect(pill.capsuleFrame.contains(pill.mascotFrame))
     pill.show(.done("Pasted"), now: 101)
     pill.reduceMotion = { true }
     pill.animationFrame(now: 101)
@@ -259,7 +258,7 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     pill.reduceMotion = { false }
     pill.show(.done("Pasted into Notes"), now: 100)
     let full = pill.resultWidth
-    #expect(full > 0 && pill.shownResult == "")
+    #expect(full > 0 && pill.shownResult == "Pasted into Notes")
     pill.reattach()
     #expect(pill.resultWidth == full)
     pill.hide()
@@ -268,4 +267,26 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
 @MainActor @Test func panelNeverOrderedInIsNotOnScreen() {
     let pill = RecordingPill()
     #expect(!RecordingPill.isOnScreen(pill.panel))
+}
+
+
+@MainActor @Test func everyThemeAndMotionCombinationKeepsTheSameRibbonGeometry() {
+    let pill = RecordingPill()
+    pill.reduceMotion = { true }
+    defer { pill.hide() }
+    pill.show(.listening, now: 1)
+    pill.preview(settled: "A synthetic phrase with more words", volatile: "may revise")
+    let baseline = pill.capsuleFrame
+    for theme in PillStyle.Theme.allCases {
+        for motion in PillStyle.Motion.allCases {
+            let style = PillStyle(theme: theme.rawValue, motion: motion.rawValue)
+            #expect(style.theme == theme && style.motion == motion)
+            pill.applyAppearance(style)
+            #expect(pill.capsuleFrame == baseline)
+            #expect(pill.capsuleFrame.contains(pill.bubbleFrame))
+            #expect(pill.capsuleFrame.contains(pill.mascotFrame))
+        }
+    }
+    let fallback = PillStyle(theme: "unknown", motion: "unknown")
+    #expect(fallback.theme == .amber && fallback.motion == .gentle)
 }

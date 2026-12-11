@@ -7,9 +7,31 @@ struct PillStyle {
         var title: String { rawValue.capitalized }
         var color: NSColor {
             switch self {
-            case .amber: NSColor(srgbRed: 1, green: 0.55, blue: 0.33, alpha: 1)
-            case .ocean: NSColor(srgbRed: 0.36, green: 0.68, blue: 1, alpha: 1)
-            case .mint: NSColor(srgbRed: 0.43, green: 0.86, blue: 0.70, alpha: 1)
+            case .amber: NSColor(srgbRed: 1, green: 0.616, blue: 0.404, alpha: 1)
+            case .ocean: NSColor(srgbRed: 0.478, green: 0.749, blue: 1, alpha: 1)
+            case .mint: NSColor(srgbRed: 0.514, green: 0.878, blue: 0.686, alpha: 1)
+            }
+        }
+        // Opaque surfaces keep words readable over any window.
+        var surface: NSColor {
+            switch self {
+            case .amber: NSColor(srgbRed: 0.133, green: 0.125, blue: 0.122, alpha: 1)
+            case .ocean: NSColor(srgbRed: 0.106, green: 0.133, blue: 0.169, alpha: 1)
+            case .mint: NSColor(srgbRed: 0.106, green: 0.141, blue: 0.129, alpha: 1)
+            }
+        }
+        var foreground: NSColor {
+            switch self {
+            case .amber: NSColor(srgbRed: 0.984, green: 0.973, blue: 0.949, alpha: 1)
+            case .ocean: NSColor(srgbRed: 0.937, green: 0.965, blue: 1, alpha: 1)
+            case .mint: NSColor(srgbRed: 0.945, green: 0.980, blue: 0.965, alpha: 1)
+            }
+        }
+        var tentative: NSColor {
+            switch self {
+            case .amber: NSColor(srgbRed: 1, green: 0.741, blue: 0.573, alpha: 1)
+            case .ocean: NSColor(srgbRed: 0.647, green: 0.831, blue: 1, alpha: 1)
+            case .mint: NSColor(srgbRed: 0.651, green: 0.918, blue: 0.780, alpha: 1)
             }
         }
     }

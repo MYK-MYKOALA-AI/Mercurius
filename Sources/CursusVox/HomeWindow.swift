@@ -65,8 +65,9 @@ struct HistoryEntry: Equatable {
     let autoAddNames = NSSwitch()
     let dropTakeBacks = NSSwitch()
     let livePreview = NSSwitch()
-    let pillTheme = NSPopUpButton()
-    let pillMotion = NSPopUpButton()
+    let pillTheme = PillStylePicker(frame: .zero)
+    let pillMotion = PillStylePicker(frame: .zero)
+    private let appearancePreview = PillAppearancePreview(frame: .zero)
     var quit: (() -> Void)?
     var allowGrok: (() -> Void)?
     var manageCredentials: (() -> Void)?
@@ -395,7 +396,7 @@ struct HistoryEntry: Equatable {
             let item = NSTabViewItem(identifier: id); item.view = view; tabs.addTabViewItem(item)
         }
         let title = NSTextField(labelWithString: "Mercurius")
-        title.font = .systemFont(ofSize: 16, weight: .semibold)
+        title.font = .systemFont(ofSize: 18, weight: .semibold)
         let space = NSView(); space.setContentHuggingPriority(.init(1), for: .horizontal)
         let quit = SymbolButton("power", label: "Quit Mercurius") { [weak self] in self?.quit?() }
         headline.font = .systemFont(ofSize: 12); headline.textColor = .secondaryLabelColor
@@ -486,7 +487,8 @@ struct HistoryEntry: Equatable {
         let warningRow = NSStackView(views: [alert, warning, allow]); warningRow.spacing = 8
         let warnCard = Card(warningRow, tint: .systemOrange); warnCard.isHidden = true; warningCard = warnCard
 
-        let latest = NSTextField(labelWithString: "Latest"); latest.font = .systemFont(ofSize: 13, weight: .semibold)
+        let latest = NSTextField(labelWithString: "Latest dictation"); latest.font = .systemFont(ofSize: 13, weight: .semibold)
+        latest.textColor = .secondaryLabelColor
         let space = NSView(); space.setContentHuggingPriority(.init(1), for: .horizontal)
         let copy = SymbolButton("doc.on.doc", label: "Copy latest dictation", size: 14) { [weak self] in
             guard let entry = self?.heroEntry else { return }; self?.copyTranscript(entry)
@@ -494,7 +496,7 @@ struct HistoryEntry: Equatable {
         heroKoa.widthAnchor.constraint(equalToConstant: 40).isActive = true
         heroKoa.heightAnchor.constraint(equalToConstant: 40).isActive = true
         let top = NSStackView(views: [heroKoa, latest, space, copy]); top.alignment = .centerY; top.spacing = 6
-        heroText.font = .systemFont(ofSize: 16, weight: .regular); heroText.isSelectable = true
+        heroText.font = .systemFont(ofSize: 18, weight: .regular); heroText.isSelectable = true
         heroText.maximumNumberOfLines = 8; heroText.cell?.truncatesLastVisibleLine = true
         heroText.preferredMaxLayoutWidth = Self.contentWidth - 32
         heroMeta.font = .systemFont(ofSize: 12); heroMeta.textColor = .secondaryLabelColor
@@ -521,8 +523,8 @@ struct HistoryEntry: Equatable {
         heroMeta.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let heroStack = NSStackView(views: [top, heroText, meta, detailStack])
         heroStack.orientation = .vertical; heroStack.alignment = .leading; heroStack.spacing = 12
-        for view in [top, meta, detailStack] { view.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true }
-        let hero = Card(heroStack, inset: NSEdgeInsets(top: 16, left: 16, bottom: 14, right: 16)); hero.isHidden = true; heroCard = hero
+        for view in [top, heroText, meta, detailStack] { view.widthAnchor.constraint(equalTo: heroStack.widthAnchor).isActive = true }
+        let hero = Card(heroStack, inset: NSEdgeInsets(top: 16, left: 16, bottom: 14, right: 16), studio: true); hero.isHidden = true; heroCard = hero
         emptyTitle.font = .systemFont(ofSize: 20, weight: .semibold)
         let emptyNote = small("Koa types what you say, wherever your cursor is.")
         emptyNote.alignment = .center
@@ -531,10 +533,10 @@ struct HistoryEntry: Equatable {
         // Koa is the welcome: large and centred, with the one thing to do under him.
         let emptyRow = NSStackView(views: [idleKoa, emptyTitle, emptyNote]); emptyRow.orientation = .vertical
         emptyRow.alignment = .centerX; emptyRow.spacing = 6; emptyRow.setCustomSpacing(2, after: idleKoa)
-        let empty = Card(emptyRow, inset: NSEdgeInsets(top: 18, left: 16, bottom: 22, right: 16)); emptyCard = empty
+        let empty = Card(emptyRow, inset: NSEdgeInsets(top: 18, left: 16, bottom: 22, right: 16), studio: true); emptyCard = empty
         earlierLabel.isHidden = true
-        earlierLabel.stringValue = "Earlier"; earlierLabel.font = .systemFont(ofSize: 11, weight: .medium)
-        earlierLabel.textColor = .tertiaryLabelColor
+        earlierLabel.stringValue = "Earlier"; earlierLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        earlierLabel.textColor = .secondaryLabelColor
         historyList.orientation = .vertical; historyList.alignment = .leading; historyList.spacing = 2
         shortcutHint.font = .systemFont(ofSize: 12); shortcutHint.textColor = .secondaryLabelColor
         let hint = NSStackView(views: [shortcutHint]); hint.spacing = 8; hint.alignment = .centerY
@@ -699,6 +701,18 @@ struct HistoryEntry: Equatable {
 
     // Settings, in the style of Home: grouped cards of rows, each with an icon tile, a title,
     // at most one short line, and its control. Prices and today's spend come from App.
+    private func settingsSection(_ name: String, _ content: NSView) -> NSView {
+        let heading = NSTextField(labelWithString: name)
+        heading.font = .systemFont(ofSize: 13, weight: .semibold)
+        heading.textColor = .labelColor; heading.setAccessibilityLabel(name)
+        let body = Card(content, inset: Self.rowInset, studio: true)
+        let section = NSStackView(views: [heading, body])
+        section.orientation = .vertical; section.alignment = .leading; section.spacing = 6
+        body.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
+        return section
+    }
+    func updatePillAppearancePreview(_ selected: PillStyle = .current) { appearancePreview.update(style: selected) }
+
     private func settingsView() -> NSView {
         if engine.numberOfItems == 0 {
             engine.addItems(withTitles: Self.engineNames)
@@ -798,7 +812,20 @@ struct HistoryEntry: Equatable {
         if pillMotion.numberOfItems == 0 { pillMotion.addItems(withTitles: PillStyle.Motion.allCases.map(\.title)) }
         pillTheme.setAccessibilityLabel("Pill colour")
         pillMotion.setAccessibilityLabel("Koa motion")
-        let appearance = rows([pickerRow("Pill colour", pillTheme), rowDivider(inset: 0), pickerRow("Koa motion", pillMotion)])
+        pillTheme.setSwatches(PillStyle.Theme.allCases)
+        let previewButton = ActionButton(title: "Play sample") { [weak self] in self?.appearancePreview.play() }
+        let appearanceLabel = small("Preview · simulated speech")
+        let themeLabel = NSTextField(labelWithString: "Pill colour")
+        themeLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        let motionLabel = NSTextField(labelWithString: "Koa motion")
+        motionLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        let appearance = NSStackView(views: [appearanceLabel, appearancePreview, previewButton,
+            themeLabel, pillTheme, motionLabel, pillMotion,
+            small("Reduce Motion takes precedence. No speech is recorded in the sample.")])
+        appearance.orientation = .vertical; appearance.alignment = .leading; appearance.spacing = 8
+        for view in appearance.arrangedSubviews {
+            view.widthAnchor.constraint(equalTo: appearance.widthAnchor).isActive = true
+        }
         let clipboard = rows([
             toggleRow("clipboard", "Keep text on the clipboard", "Off: your previous clipboard comes back after each paste.", keepOnClipboard),
             rowDivider(inset: 0),
@@ -824,11 +851,11 @@ struct HistoryEntry: Equatable {
 
         let inbox = ActionButton(title: "Vocabulary inbox…") { [weak self] in self?.hide(); self?.showVocabularyInbox?() }
         let vocabulary = rows([dictionaryRow, rowDivider(), takeBackRow, inbox])
-        let dictation = NSStackView(views: [Card(voice, inset: Self.rowInset), Card(cleanup, inset: Self.rowInset)])
-        let captures = NSStackView(views: [Card(capture, inset: Self.rowInset)])
+        let dictation = NSStackView(views: [settingsSection("Voice input", voice), settingsSection("Text cleanup", cleanup)])
+        let captures = NSStackView(views: [settingsSection("Window capture", capture)])
         let learningNotice = NSTextField(wrappingLabelWithString: "New: your name fixes now join the dictionary by themselves. Undo them in Vocabulary inbox.")
         learningNotice.isHidden = !approvalFirstNotice
-        let general = NSStackView(views: [learningNotice, Card(vocabulary, inset: Self.rowInset), Card(appearance, inset: Self.rowInset), Card(clipboard, inset: Self.rowInset), status, buttons])
+        let general = NSStackView(views: [learningNotice, settingsSection("Popup appearance", appearance), settingsSection("Vocabulary", vocabulary), settingsSection("Panel and clipboard", clipboard), status, buttons])
         settingsGroups = [dictation, captures, general]
         for group in [dictation, captures, general] {
             group.orientation = .vertical; group.alignment = .leading; group.spacing = 12

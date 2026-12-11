@@ -1244,9 +1244,11 @@ import ServiceManagement
     // can't), it sits bottom-centre.
     private func anchorPillAtCaret() {
         pill.anchor = nil
+        let generation = policy.generation
         Task { [weak self, destination] in
             let caret = await destination.caretRect()
-            guard let self, let caret, pillActive, let top = NSScreen.screens.first?.frame.maxY else { return }
+            guard let self, let caret, pillActive, policy.generation == generation,
+                  let top = NSScreen.screens.first?.frame.maxY else { return }
             pill.anchor = RecordingPill.cocoaRect(fromAX: caret, primaryTop: top)
         }
     }
@@ -2202,6 +2204,7 @@ import ServiceManagement
         defaults.set(PillStyle.Theme.allCases[max(0, home.pillTheme.indexOfSelectedItem)].rawValue, forKey: "pillTheme")
         defaults.set(PillStyle.Motion.allCases[max(0, home.pillMotion.indexOfSelectedItem)].rawValue, forKey: "pillMotion")
         pill.applyAppearance()
+        home.updatePillAppearancePreview()
     }
     @objc private func changeLivePreview() {
         defaults.set(home.livePreview.state == .on, forKey: "livePreview")
