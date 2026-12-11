@@ -48,6 +48,7 @@ final class StudioCompositeControls: NSViewController {
         var cameraName: String?
         var microphoneName: String?
         var viewState: StudioCompositeSessionCoordinator.ViewState?
+        var startingView: StudioRecordingView = .screenAndCamera
         var destination: Destination = .unset
         var shortcut: Shortcut = .absent
         var elapsedSeconds = 0
@@ -59,10 +60,29 @@ final class StudioCompositeControls: NSViewController {
         /// Top-left coordinate normalized over the available travel, NOT full canvas.
         var pip = StudioPiPPlacement.corner(.bottomRight)
         var editing: Bool { phase == .setup || phase == .failed || phase == .saved }
-        var canMove: Bool { camera == .ready && sourceReady && geometryReady && (phase == .setup || phase == .recording) }
+        var diagramView: StudioRecordingView {
+            guard camera == .ready else {return .screenOnly}
+            return editing ? startingView : viewState?.active ?? startingView
+        }
+        var canMove: Bool {
+            camera == .ready && sourceReady && geometryReady && diagramView == .screenAndCamera &&
+            (phase == .setup || phase == .recording)
+        }
         var canRecord: Bool {
             editing && source != nil && sourceReady && geometryReady && destination != .unset &&
             [camera,microphone.availability,system.availability].allSatisfy { $0 == .off || $0 == .ready }
+        }
+        mutating func resetSource(preserveDevices:Bool) {
+            viewState=nil
+            if !preserveDevices {
+                camera = .off; microphone = .init()
+                cameraName=nil; microphoneName=nil; startingView = .screenAndCamera
+            } else {
+                // The screen pick installs a new generation. An interrupted device
+                // sheet never leaves the next generation permanently waiting.
+                if camera == .pending {camera = .off;cameraName=nil}
+                if microphone.availability == .pending {microphone = .init();microphoneName=nil}
+            }
         }
         func availability(_ i: Input) -> Availability {
             switch i { case .camera: camera; case .microphone: microphone.availability; case .system: system.availability }
@@ -214,13 +234,10 @@ final class StudioCompositeControls: NSViewController {
         formatPicker.selectItem(at:Self.formats.firstIndex(of:s.format) ?? 2)
         formatPicker.isEnabled = s.editing
         framing.stringValue = Self.frameDescription(s)
-        let cameraOnly = s.phase == .recording && s.viewState?.active == .cameraOnly
+        let cameraOnly = s.sourceReady && s.diagramView == .cameraOnly
         stage.isHidden = cameraOnly // The geometry diagram is not a live camera-only preview.
-        if cameraOnly {
-            framing.stringValue = "Just me · The selected screen is not in the video."
-        }
         if !cameraOnly,s.sourceReady,s.geometryReady,s.phase == .setup || s.phase == .recording || s.phase == .starting {
-            let showsInset=s.camera == .ready && s.viewState?.active != .screenOnly
+            let showsInset=s.diagramView == .screenAndCamera
             stage.configure(sessionID:s.id,canvas:s.outputPixels,cameraEnabled:showsInset,placement:s.pip,
                             editable:s.canMove && showsInset,sourceSize:s.sourcePixels,reflectIntentImmediately:s.phase != .recording)
         } else { stage.clear() }
@@ -254,7 +271,11 @@ final class StudioCompositeControls: NSViewController {
         reveal.title = s.savedTakeReady ? "Show saved take" : "Show recordings"
         reveal.isEnabled = s.editing && s.destination != .unset
         detail.stringValue = Self.statusDetail(s)
-        viewPicker.render(session:s.id,current:s.viewState,cameraAdmitted:s.camera == .ready,recording:s.phase == .recording)
+        if s.editing,s.sourceReady,s.camera == .ready {
+            viewPicker.renderSetup(session:s.id,chosen:s.startingView)
+        } else {
+            viewPicker.render(session:s.id,current:s.viewState,cameraAdmitted:s.camera == .ready,recording:s.phase == .recording)
+        }
         switch s.phase {
         case .starting: primary.title = "Cancel start"; primary.isEnabled = true
         case .recording: primary.title = "Stop recording"; primary.isEnabled = true
@@ -291,7 +312,13 @@ final class StudioCompositeControls: NSViewController {
     }
     static func unit(_ n: Double) -> Double { n.isFinite ? min(1,max(0,n)) : 0 }
     static func frameDescription(_ s: Snapshot) -> String {
-        let rule = "Fit entire source · no screen crop. Camera inset is centre-cropped to its tile."
+        let format=Self.formatLabel(s.format)
+        if s.sourceReady,s.diagramView == .cameraOnly {
+            return format + " · Just me. Camera fits within the frame. The selected screen stays active but is not in this view."
+        }
+        let rule = s.diagramView == .screenAndCamera
+            ? "Fit entire source · no screen crop. Camera inset is centre-cropped to its tile."
+            : "Fit entire source · no screen crop. No camera inset in this view."
         guard s.sourceReady, s.geometryReady,
               let mapping = StudioPiPLayout.screenMapping(source:s.sourcePixels,into:CGRect(origin:.zero,size:s.outputPixels)) else {
             return "Choose a source to preview the frame. " + rule

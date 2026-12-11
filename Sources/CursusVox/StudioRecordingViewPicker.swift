@@ -19,6 +19,7 @@ import CursusCore
     private var sessionID: UUID?
     private var previousActive: StudioRecordingView?
     private var previous: StudioCompositeSessionCoordinator.ViewState?
+    private var setupChoice: StudioRecordingView?
     var onRequest: ((UUID, StudioRecordingView) -> Void)?
 
     init() {
@@ -51,6 +52,7 @@ import CursusCore
                 cameraAdmitted:Bool, recording:Bool) {
         if sessionID != session { previousActive=nil }
         sessionID=session
+        setupChoice=nil
         previous=current
         isHidden = !recording || !cameraAdmitted || session == nil || current == nil
         buttons.isEnabled = !isHidden
@@ -75,8 +77,15 @@ import CursusCore
         }
         previousActive=current.active
     }
+    /// A preflight preference only, never describes a committed frame or starts a device.
+    func renderSetup(session:UUID,chosen:StudioRecordingView) {
+        sessionID=session;setupChoice=chosen;previous=nil;previousActive=nil
+        isHidden=false;buttons.isEnabled=true
+        state.stringValue="Starts with " + Self.name(chosen) + ". Choose before Record."
+        showCommittedSelection()
+    }
     private func showCommittedSelection() {
-        buttons.selectedSegment = previous?.active.flatMap { Self.modes.firstIndex(of:$0) } ?? -1
+        buttons.selectedSegment = (setupChoice ?? previous?.active).flatMap { Self.modes.firstIndex(of:$0) } ?? -1
     }
     @objc private func change() {
         let index=buttons.selectedSegment

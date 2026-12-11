@@ -63,12 +63,12 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
     func windowShouldClose(_ sender: NSWindow) -> Bool { !isBusy }
     func windowWillClose(_ notification: Notification) { clearSelection() }
 
-    private func clearSelection() {
+    private func clearSelection(preserveDevices: Bool = false) {
         releasePicker()
         binding = nil
-        devicePick=nil;cameraID=nil;microphoneID=nil
-        state.camera = .off;state.microphone = .init()
-        state.cameraName=nil;state.microphoneName=nil;state.viewState=nil
+        devicePick=nil
+        if !preserveDevices {cameraID=nil;microphoneID=nil}
+        state.resetSource(preserveDevices:preserveDevices)
         state.id = UUID()
         state.source = nil
         state.sourceReady = false
@@ -90,7 +90,9 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
 
     private func chooseSource() {
         guard !isBusy, pickerID == nil else { return }
-        clearSelection()
+        // A new screen choice must not quietly undo the user's explicit same-take audio
+        // or camera choices. There is still no record until the picker confirms a screen.
+        clearSelection(preserveDevices:true)
         let shared = SCContentSharingPicker.shared
         let id = UUID()
         var config = shared.defaultConfiguration
@@ -103,7 +105,7 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
             self.pickerID = nil
             guard case .selected(let handoff) = event,
                   let selected = StudioSelectedScreenBinding(confirmedPickerFilter: handoff.value) else {
-                self.clearSelection()
+                self.clearSelection(preserveDevices:true)
                 return
             }
             self.binding = selected
@@ -189,7 +191,12 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
     private func handle(_ id: UUID, _ action: StudioCompositeControls.Action) -> Bool {
         guard state.id == id else { return false }
         if case .stop = action { stop(); return true }
-        if case .selectView(let view) = action {return coordinator?.requestView(sessionID:id,view) == true}
+        if case .selectView(let view) = action {
+            if !isBusy,state.editing,state.sourceReady,cameraID != nil,devicePick == nil {
+                state.startingView=view;controls.render(state);return true
+            }
+            return coordinator?.requestView(sessionID:id,view) == true
+        }
         if case .moveCamera(let position) = action,state.canMove {
             if state.editing {
                 state.pip=position;controls.render(state)
@@ -224,7 +231,7 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
            state.editing || state.phase == .recording {
             state.microphone.muted=muted;applyMicFader();controls.render(state);return true
         }
-        guard !isBusy, state.editing, devicePick == nil else { return false }
+        guard !isBusy, state.editing, devicePick == nil, pickerID == nil else { return false }
         switch action {
         case .changeInput(let input,let enabled):
             guard state.enabledInputs.contains(input) else{return false}
@@ -299,6 +306,7 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
         _ = plan.chooseCamera(chosenCamera);_ = plan.chooseMicrophone(chosenMic)
         _ = plan.setPlacement(state.pip,sessionID:state.id)
         let prepared = plan
+        let startingView:StudioRecordingView?=chosenCamera == nil ? nil : state.startingView
         let cam=chosenCamera == nil ? nil : StudioSelectedCameraDriver(source:cameraSource)
         let mic=chosenMic == nil ? nil : StudioMicrophoneDriver()
         micDriver=mic
@@ -333,7 +341,7 @@ final class StudioCompositeWindow: NSObject, NSWindowDelegate {
             guard let self, let run, self.coordinator === run, self.isBusy else { return }
             do {
                 try await run.start(plan: prepared, destination: output, sourceWidth: geometry.width, sourceHeight: geometry.height, expectedParent: expectedParent,
-                                    takeDestination:takeDestination,initialView:chosenCamera == nil ? nil : .screenAndCamera)
+                                    takeDestination:takeDestination,initialView:startingView)
             } catch {
                 if self.coordinator === run, run.status == .idle { self.apply(.needsAttention("Recording could not start.")) }
             }

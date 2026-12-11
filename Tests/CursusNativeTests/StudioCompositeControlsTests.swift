@@ -76,6 +76,46 @@ import Testing
         }
     }
 
+    @Test func changingScreenKeepsExplicitDevicesAndStartingViewForCurrentTakeOnly() {
+        var state=UI.Snapshot()
+        state.camera = .ready;state.cameraName="Example camera"
+        state.microphone = .init(availability:.ready,gain:0.65,muted:true)
+        state.microphoneName="Example voice";state.startingView = .cameraOnly
+        state.resetSource(preserveDevices:true)
+        #expect(state.camera == .ready && state.cameraName == "Example camera")
+        #expect(state.microphone.availability == .ready && state.microphone.muted)
+        #expect(state.microphone.gain == 0.65 && state.microphoneName == "Example voice")
+        #expect(state.startingView == .cameraOnly)
+        state.resetSource(preserveDevices:false)
+        #expect(state.camera == .off && state.microphone.availability == .off)
+        #expect(state.microphoneName == nil && state.startingView == .screenAndCamera)
+    }
+    @Test func interruptedDiscoveryCannotLeaveTheNextSelectionPending() {
+        var s=UI.Snapshot()
+        s.camera = .pending
+        s.microphone = .init(availability:.ready,gain:0.5,muted:true)
+        s.microphoneName="Selected mic"
+        s.resetSource(preserveDevices:true)
+        #expect(s.camera == .off)
+        #expect(s.microphone.availability == .ready && s.microphone.muted && s.microphoneName == "Selected mic")
+        s.microphone.availability = .pending
+        s.resetSource(preserveDevices:true)
+        #expect(s.microphone.availability == .off && s.microphoneName == nil)
+    }
+    @Test func startingViewControlsPreviewTextAndInsetEditing() {
+        var state=UI.Snapshot()
+        state.camera = .ready; state.source = .window; state.sourceReady=true
+        state.sourcePixels=CGSize(width:1920,height:1080);state.outputPixels=state.sourcePixels
+        state.startingView = .cameraOnly
+        #expect(state.diagramView == .cameraOnly && !state.canMove)
+        #expect(UI.frameDescription(state).contains("screen stays active"))
+        state.startingView = .screenOnly
+        #expect(state.diagramView == .screenOnly && !state.canMove)
+        #expect(UI.frameDescription(state).contains("No camera inset"))
+        state.startingView = .screenAndCamera
+        #expect(state.diagramView == .screenAndCamera && state.canMove)
+        #expect(UI.frameDescription(state).contains("centre-cropped"))
+    }
     @Test func pipStaysBoundedAndUnavailableControlsStayOff() {
         #expect(UI.unit(.nan) == 0 && UI.unit(.infinity) == 0)
         var s = UI.Snapshot()
