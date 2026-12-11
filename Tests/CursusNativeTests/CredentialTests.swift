@@ -269,7 +269,12 @@ private final class CredentialWriteProbe: @unchecked Sendable {
 
 @MainActor @Test func credentialFormRequiresExplicitSaveAndCoalescesClicks() async throws {
     let probe = CredentialWriteProbe()
-    let form = CredentialSetupWindow(store: { probe.store($0, $1) })
+    var callbacks = 0
+    let form = CredentialSetupWindow(store: { probe.store($0, $1) }, didSave: { provider, value in
+        callbacks += 1
+        #expect(provider == .openRouter && value == "original-synthetic-key")
+        return true
+    })
     defer { probe.release.signal(); form.panel.window.close() }
     #expect(form.key.stringValue.isEmpty && probe.count == 0)
     form.key.stringValue = "original-synthetic-key"
@@ -283,15 +288,18 @@ private final class CredentialWriteProbe: @unchecked Sendable {
     for _ in 0..<20 { form.save() }
     for _ in 0..<100 where probe.count == 0 { try await Task.sleep(for: .milliseconds(5)) }
     #expect(probe.count == 1 && probe.provider == .openRouter && !probe.mainThreadUsed)
+    #expect(callbacks == 0)
     probe.release.signal()
     for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
     #expect(!form.isSaving && form.status.stringValue.contains("have not been checked"))
+    #expect(callbacks == 1 && form.status.stringValue.contains("next dictation"))
     #expect(!form.status.stringValue.contains("original-synthetic-key"))
 }
 
 @MainActor @Test func credentialFormClearsOnProviderChangeAndCloseAndRejectsInvalidInput() async throws {
     let probe = CredentialWriteProbe(result: errSecAuthFailed)
-    let form = CredentialSetupWindow(store: { probe.store($0, $1) })
+    var callbacks = 0
+    let form = CredentialSetupWindow(store: { probe.store($0, $1) }, didSave: { _, _ in callbacks += 1; return true })
     defer { probe.release.signal(); form.panel.window.close() }
     form.key.stringValue = "first-synthetic-key"
     form.provider.selectItem(at: 1); form.providerChanged()
@@ -303,7 +311,7 @@ private final class CredentialWriteProbe: @unchecked Sendable {
     #expect(probe.provider == .elevenLabs)
     probe.release.signal()
     for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
-    #expect(form.status.stringValue.contains("did not confirm"))
+    #expect(form.status.stringValue.contains("did not confirm") && callbacks == 0)
     form.key.stringValue = "third-synthetic-key"
     form.panel.window.close()
     #expect(form.key.stringValue.isEmpty)
@@ -369,3 +377,47 @@ private final class CredentialWriteProbe: @unchecked Sendable {
         for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
     }
 }
+
+
+#if DEBUG
+// Every injected read below returns synthetic data; no real account or Keychain is touched.
+@MainActor @Test func savedKeyImmediatelySupersedesPendingRouterRead() async throws {
+    let probe = BlockingReadProbe()
+    let speech = LocalSpeech(credentialRead: { probe.read() }, scribeCredentialRead: { nil })
+    defer { probe.unblock(); speech.shutdown() }
+    speech.select(.cloud)
+    for await _ in probe.entered { break }
+    #expect(speech.didPersistCredential(.openRouter, value: "new-synthetic-router"))
+    #expect(speech.openRouterKey == "new-synthetic-router" && !speech.credentialReadPending)
+    probe.unblock()
+    // Await actual retirement, not a delay that could pass while the stale read is still live.
+    await speech.awaitCredentialReads()
+    #expect(speech.openRouterKey == "new-synthetic-router")
+    #expect(probe.count == 1 && !speech.credentialUnresponsiveNow)
+}
+
+@MainActor @Test func savedKeyImmediatelySupersedesPendingScribeRead() async {
+    let probe = BlockingReadProbe()
+    let speech = LocalSpeech(credentialRead: { nil }, scribeCredentialRead: { probe.read() })
+    defer { probe.unblock(); speech.shutdown() }
+    speech.elevenLabsDirect = true; speech.select(.cloud)
+    for await _ in probe.entered { break }
+    #expect(speech.didPersistCredential(.elevenLabs, value: "new-synthetic-scribe"))
+    #expect(speech.elevenLabsKey == "new-synthetic-scribe" && !speech.credentialReadPending)
+    probe.unblock()
+    await speech.awaitCredentialReads()
+    #expect(speech.elevenLabsKey == "new-synthetic-scribe")
+    #expect(probe.count == 1 && !speech.credentialUnresponsiveNow)
+}
+
+@MainActor @Test func storeOnlyDoesNotEnableACloudEngine() {
+    let speech = LocalSpeech(credentialRead: { nil }, scribeCredentialRead: { nil })
+    #expect(speech.backend == .apple && !speech.cloudCleanupOnDevice)
+    #expect(!speech.didPersistCredential(.openRouter, value: "synthetic-router"))
+    #expect(!speech.didPersistCredential(.elevenLabs, value: "synthetic-scribe"))
+    #expect(speech.backend == .apple && speech.openRouterKey == nil && speech.elevenLabsKey == nil)
+    speech.shutdown()
+    #expect(!speech.didPersistCredential(.openRouter, value: "late-synthetic-router"))
+}
+
+#endif

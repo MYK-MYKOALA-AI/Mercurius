@@ -583,7 +583,11 @@ import ServiceManagement
             policy.setBinding(value)
         }
         keys.controlOptionChords = policy.binding == .controlOption
-        // Grok is the default engine and the choice persists.
+        // On a genuinely clean install, keep the setup candidate local until the user chooses.
+        // Do not change an existing engine or the legacy default for an already-onboarded user.
+        if !defaults.bool(forKey: "onboarded"), defaults.object(forKey: "speechBackend") == nil {
+            defaults.register(defaults: ["speechBackend": SpeechBackend.apple.rawValue])
+        }
         speech.elevenLabsDirect = defaults.bool(forKey: "elevenLabsDirect")
         speech.scribeModel = ScribeSpeech.model(defaults.string(forKey: "scribeModel"))
         speech.cloudCleanupOnDevice = defaults.bool(forKey: "onDeviceCleanup")
@@ -911,7 +915,7 @@ import ServiceManagement
         home.pillMotion.target = self; home.pillMotion.action = #selector(changePillStyle)
         home.livePreview.target = self; home.livePreview.action = #selector(changeLivePreview)
         home.quit = { [weak self] in self?.quit() }
-        home.manageCredentials = { [weak self] in self?.showProviderKeys() }
+        home.manageCredentials = { [weak self] in _ = self?.showProviderKeys() }
         home.allowGrok = { [weak self] in self?.speech.authorizeCloudCredential() }
         home.chooseLanguages = { [weak self] in self?.showLanguages() }
         Task { [weak self] in await SpeechLanguageStore.prepareChosen(); self?.speech.discover() }
@@ -937,20 +941,52 @@ import ServiceManagement
         }
         languageWindow.show()
     }
-    private func showProviderKeys() {
-        if credentialWindow == nil { credentialWindow = CredentialSetupWindow() }
-        credentialWindow?.show()
+    @discardableResult private func showProviderKeys(for attempt: FirstRunFlow.Attempt? = nil) -> Bool {
+        // A pending native Keychain write owns its editor until completion, even if dismissed.
+        if let existing = credentialWindow, existing.isSaving || existing.panel.window.isVisible {
+            if attempt == nil { existing.panel.show() }
+            return false
+        }
+        let editor = CredentialSetupWindow(pinnedProvider: attempt?.provider, didSave: { [weak self] provider, value in
+            guard let self, !quitting else { return false }
+            let id: HealthCheckID = provider == .openRouter ? .openRouter : .elevenLabs
+            let token = healthChecks.begin(id)
+            healthChecks.complete(id, token: token, status: .unknown, detail: "Saved key changed. Connection not checked.")
+            if let attempt, attempt.provider == provider, onboarding.isVisible,
+               credentialWindow?.panel.window.isVisible == true, onboarding.flow.step == .connection(attempt),
+               selectSetupEngine(at: provider == .openRouter ? 0 : 4) {
+                // Deliberately selected the engine; reuse the existing private success handoff.
+                // No network check, OAuth browser or second permission request.
+                let active = speech.didPersistCredential(provider, value: value)
+                _ = onboarding.acceptSaved(attempt)
+                credentialWindow?.panel.window.close()
+                return active
+            }
+            return speech.didPersistCredential(provider, value: value)
+        })
+        editor.dismissed = { [weak self] in
+            if let attempt { self?.onboarding.connectionClosed(attempt) }
+        }
+        credentialWindow = editor
+        editor.show(); return true
+    }
+    private func selectSetupEngine(at index: Int) -> Bool {
+        guard !quitting, !policy.isActive, retryTask == nil,
+              writingTools?.commandCaptureActive != true, healthMicTask == nil else { return false }
+        home.engine.selectItem(at: index); changeBackend()
+        return true
     }
     private func wireOnboarding() {
-        onboarding.manageCredentials = { [weak self] in self?.showProviderKeys() }
-        onboarding.chooseLocal = { [weak self] in
-            guard let self else { return }
-            home.engine.selectItem(at: 2)
-            changeBackend()
-            onboarding.refresh(force: true)
+        onboarding.openConnection = { [weak self] attempt in
+            guard let self, !quitting, !policy.isActive else { return false }
+            return showProviderKeys(for: attempt)
         }
+        onboarding.chooseLocal = { [weak self] in self?.selectSetupEngine(at: 2) == true }
+        onboarding.finished = { [weak self] in self?.defaults.set(true, forKey: "onboarded") }
         onboarding.closed = { [weak self] in
-            self?.defaults.set(true, forKey: "onboarded"); self?.windowClosed()
+            guard let self else { return }
+            if let editor = credentialWindow, editor.pinnedProvider != nil { editor.panel.window.close() }
+            windowClosed()
         }
         onboarding.rows = { [weak self] in self?.setupRows() ?? [] }
         permissionPrompts.changed = { [weak self] in
@@ -1695,8 +1731,9 @@ import ServiceManagement
         Task { [weak self] in
             let result = await ProviderBalance.check(elevenLabs: elevenLabs,key: key)
             guard let self, !quitting else { return }
+            guard healthChecks.complete(id,token: token,status: result.status,detail: result.detail) else { return }
             if result.status == .needsAttention { latestHealthFailure = .providerUnavailable }
-            if healthChecks.complete(id,token: token,status: result.status,detail: result.detail), healthWindow?.window.isVisible == true { showHealth() }
+            if healthWindow?.window.isVisible == true { showHealth() }
         }
     }
     private func stopHealthMicrophone() {
@@ -2364,7 +2401,8 @@ import ServiceManagement
     @objc private func showSettings() { openPanel(.settings) }
     @objc private func showDictionary() { openPanel(.dictionary) }
     @objc private func showOnboarding() {
-        rememberFrontApp(); onboarding.showDictationKey(fn: policy.binding == .fn); onboarding.show()
+        rememberFrontApp(); onboarding.showDictationKey(fn: policy.binding == .fn)
+        onboarding.show(checklistOnly: defaults.bool(forKey: "onboarded"))
     }
     // Hand focus back to the app the user came from once our windows are gone.
     private func windowClosed() {
