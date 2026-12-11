@@ -15,7 +15,19 @@ enum RecognitionPlan {
     }
 }
 
+struct LocalSpeechReadiness {
+    let availability: Availability
+    var status: HealthStatus { availability.ready ? .ready : .needsAttention }
+    var message: String { availability.ready ? "On-device speech ready" : availability.explanation }
+    // nil means the asynchronous discovery has not finished, not that setup failed.
+    static func homeStatus(_ readiness: Self?) -> String? {
+        guard let readiness else { return "Checking speech…" }
+        return readiness.availability.ready ? nil : "Needs setup"
+    }
+}
+
 @MainActor final class LocalSpeech {
+    private(set) var localReadiness: LocalSpeechReadiness?
     private(set) var discovery = "Checking installed local speech"
     private(set) var backend: SpeechBackend = .apple
     private(set) var audioHighWater = 0
@@ -359,6 +371,8 @@ enum RecognitionPlan {
     func discover() {
         discoveryTask?.cancel()
         let selected = backend
+        localReadiness = nil
+        if selected == .apple { discovery = "Checking installed local speech" }
         discoveryTask = Task { [weak self] in
             guard let self else { return }
             if selected == .cloud {
@@ -376,7 +390,9 @@ enum RecognitionPlan {
             } else {
                 let (value, _) = await inspectApple()
                 guard !Task.isCancelled, backend == selected else { return }
-                discovery = value.assetsInstalled ? "On-device speech ready" : value.explanation
+                let readiness = LocalSpeechReadiness(availability: value)
+                localReadiness = readiness
+                discovery = readiness.message
             }
             guard !Task.isCancelled, backend == selected else { return }
             updated?()

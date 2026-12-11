@@ -80,7 +80,7 @@ private final class RedirectDecision: @unchecked Sendable {
 @Test func cloudRequestSendsKeyTermsAndRemovesFillersThroughXAIOptions() throws {
     let body = CloudSpeech.requestBody(audioBase64: "AAAA", keyterms: ["CursusVox", "Supabase"])
     #expect(body["model"] as? String == "x-ai/grok-stt-2.0")
-    #expect(body["language"] as? String == "en")
+    #expect(body["language"] == nil)
     let provider = try #require(body["provider"] as? [String: Any])
     #expect(provider["data_collection"] as? String == "deny")
     let xai = try #require((provider["options"] as? [String: Any])?["xai"] as? [String: Any])
@@ -96,6 +96,7 @@ private final class RedirectDecision: @unchecked Sendable {
     let other = CloudSpeech.requestBody(audioBase64: "AAAA", keyterms: ["CursusVox"],
                                         model: "openai/whisper-large-v3-turbo")
     #expect(other["model"] as? String == "openai/whisper-large-v3-turbo")
+    #expect(other["language"] == nil)
     let otherProvider = try #require(other["provider"] as? [String: Any])
     #expect(otherProvider["data_collection"] as? String == "deny")
     #expect(otherProvider["options"] == nil)

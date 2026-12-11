@@ -23,8 +23,10 @@ private final class ScribeFixture: URLProtocol, @unchecked Sendable {
     let body = ScribeSpeech.multipart(wav: wav, boundary: "fixture")
     #expect(body.range(of: wav) != nil)
     let text = String(decoding: body, as: UTF8.self)
+    #expect(!text.contains("name=\"language_code\""))
     #expect(text.contains("name=\"model_id\"\r\n\r\nscribe_v3\r\n"))
     let older = String(decoding: ScribeSpeech.multipart(wav: wav, boundary: "fixture", model: "scribe_v2"), as: UTF8.self)
+    #expect(!older.contains("name=\"language_code\""))
     #expect(older.contains("name=\"model_id\"\r\n\r\nscribe_v2\r\n"))
     // An unlisted id is never sent.
     let unknown = String(decoding: ScribeSpeech.multipart(wav: wav, boundary: "fixture", model: "eleven_v4"), as: UTF8.self)
