@@ -1,6 +1,6 @@
 import AppKit
 
-// Small native presets share the same rendered Koa clips. No new assets or renderer.
+// Small native presets; their stored identifiers also select the optional recording-pill artwork.
 struct PillStyle {
     enum Theme: String, CaseIterable {
         case amber, ocean, mint

@@ -11,3 +11,5 @@ The names Mercurius, MyKoala and Koa, and their logos as indicators of origin, a
 `apps/web/assets/mercury-1528.webp` depicts Master I.B.'s *Mercury, from The Gods Who Preside Over the Planets*, 1528, etching. The Metropolitan Museum of Art, accession 2012.136.745.6; Bequest of Phyllis Massar, 2011. The Met marks [object 399744](https://www.metmuseum.org/art/collection/search/399744) as public domain under its [Open Access policy](https://www.metmuseum.org/about-the-met/policies-and-documents/open-access). This image was resized and converted to WebP. Museum/artist endorsement is not implied.
 
 Application code, render scripts, tests, website HTML/CSS and original project documentation use the MIT licence in `LICENSE`. Third-party software retains the licences in `THIRD-PARTY-NOTICES.md`.
+
+The optional Koa theme strips and modified animation rig retain attribution to MyKoala under CC BY 4.0. Trademark rights are not granted.

@@ -21,6 +21,7 @@ class BuildBoundary(unittest.TestCase):
         (root / 'scripts').mkdir(parents=True)
         shutil.copyfile(REPO / 'scripts/build-app.sh', root / 'scripts/build-app.sh')
         shutil.copyfile(REPO / 'scripts/install.sh', root / 'scripts/install.sh')
+        shutil.copyfile(REPO / 'scripts/copy-koa-theme-sets.sh', root / 'scripts/copy-koa-theme-sets.sh')
         (root / 'Resources/Koa').mkdir(parents=True)
         (root / '.gitignore').write_text('dist/\n')
         (root / 'Package.swift').write_text('// synthetic manifest fixture')

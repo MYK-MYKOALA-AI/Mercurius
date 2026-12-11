@@ -8,7 +8,9 @@ Run headless:
   blender -b -P koa_build.py -- --still out.png [--clip NAME --frame N]   # one test frame
   blender -b -P koa_build.py -- --clips outdir [names..]                  # PNG sequences per clip
   blender -b -P koa_build.py -- --save koa.blend                          # all actions in one master
-Then encode: swift encode.swift <frames-dir> ../../Resources/Koa
+Separate optional locomotion study (not packaged by the existing seven-clip encoder):
+  blender -b -P koa_build.py -- --locomotion --clips study walk jump
+Then encode the original seven: swift encode.swift <frames-dir> ../../Resources/Koa
 """
 import math
 import os
@@ -46,7 +48,7 @@ TONGUE = srgb("#ff7a7f")
 def reset():
     bpy.ops.wm.read_factory_settings(use_empty=True)
     sc = bpy.context.scene
-    sc.render.engine = "BLENDER_EEVEE"
+    sc.render.engine = "BLENDER_EEVEE_NEXT" if bpy.app.version < (5, 0, 0) else "BLENDER_EEVEE"
     sc.render.film_transparent = True
     sc.render.resolution_x = sc.render.resolution_y = SIZE
     sc.render.fps = FPS
@@ -259,19 +261,29 @@ def fur(o, mat, count, length, rough=0.004, clump=0.25, children=0, density_grou
 
 
 # ---------------- Koa ----------------
-def build():
+def build(articulate=False):
     make_materials()
     R = {}
     root = R["root"] = empty("Root", (0, 0, 0))
     body = R["body"] = empty("BodyPivot", (0, 0, 0.35), root)
 
     # Body: a soft pear with a cream belly and stubby feet.
-    R["bodymesh"] = blob("Body", [
+    torso = [
         ("ELLIPSOID", (0, 0, 0.62), 1.0, (0.5, 0.44, 0.58), 2.0),
         ("BALL", (0, -0.05, 0.92), 0.42, (1, 1, 1), 2.0),
-        ("ELLIPSOID", (-0.2, -0.12, 0.3), 0.7, (0.24, 0.28, 0.17), 2.0),
-        ("ELLIPSOID", (0.2, -0.12, 0.3), 0.7, (0.24, 0.28, 0.17), 2.0),
-    ], "Fur", body, origin=(0, 0, 0.35), center=(0, 0, 0.68), target=(1.0, 0.85, 1.12))
+    ]
+    if articulate:
+        # Only the new clips get articulated legs. The seated mesh/fit is unchanged below.
+        R["bodymesh"] = blob("Body", torso, "Fur", body, origin=(0, 0, 0.35),
+                             center=(0, 0, 0.765), target=(1.0, 0.85, 0.95))
+        build_legs(R)
+    else:
+        torso.extend([
+            ("ELLIPSOID", (-0.2, -0.12, 0.3), 0.7, (0.24, 0.28, 0.17), 2.0),
+            ("ELLIPSOID", (0.2, -0.12, 0.3), 0.7, (0.24, 0.28, 0.17), 2.0),
+        ])
+        R["bodymesh"] = blob("Body", torso, "Fur", body, origin=(0, 0, 0.35),
+                             center=(0, 0, 0.68), target=(1.0, 0.85, 1.12))
     # Fine felt shading keeps the body readable at the 144px display size.
     sphere("Belly", (0, -0.3, 0.66), (0.32, 0.14, 0.4), "Cream", body)
     for s in (-1, 1):
@@ -379,6 +391,90 @@ def build():
     R["sweat"].hide_render = True
     return R
 
+
+# Articulated study: two links and a separately articulated foot per side.
+# All dimensions are world units in the same scale as the original character.
+HIP_Z, HIP_Y = 0.565, -0.015
+THIGH, SHIN, ANKLE_Z = 0.205, 0.205, 0.210
+FLOOR_Z = ANKLE_Z - 0.09
+
+def build_legs(R):
+    for sign, side in ((-1, "L"), (1, "R")):
+        x = sign * 0.225
+        hip = R["hip" + side] = empty("Hip" + side, (x, HIP_Y, HIP_Z), R["root"])
+        knee = R["knee" + side] = empty("Knee" + side, (x, HIP_Y, HIP_Z - THIGH), hip)
+        ankle = R["ankle" + side] = empty("Ankle" + side, (x, HIP_Y, HIP_Z - THIGH - SHIN), knee)
+        sphere("Haunch" + side, (x, HIP_Y, HIP_Z - THIGH/2), (0.145, 0.145, 0.15), "Fur", hip)
+        sphere("Shin" + side, (x, HIP_Y, HIP_Z - THIGH - SHIN/2),
+               (0.115, 0.101, 0.143), "Fur", knee)
+        sphere("Foot" + side, (x, HIP_Y - 0.044, HIP_Z - THIGH - SHIN),
+               (0.155, 0.178, 0.09), "Fur", ankle)
+
+def place_foot(R, side, frame, fore, z):
+    """Sagittal two-link IK in root-local Y/Z; horizontal ankle keeps the sole level."""
+    drop = HIP_Z - z
+    distance = math.hypot(fore, drop)
+    if not abs(THIGH - SHIN) < distance < THIGH + SHIN:
+        raise ValueError(f"unreachable {side} ankle at {frame}: {distance}")
+    cos_hip = (THIGH**2 + distance**2 - SHIN**2) / (2 * THIGH * distance)
+    a = math.atan2(fore, drop) - math.acos(min(1, max(-1, cos_hip)))
+    b = math.atan2(fore - THIGH * math.sin(a), drop - THIGH * math.cos(a)) - a
+    for role, angle in (("hip", a), ("knee", b), ("ankle", -a-b)):
+        key(R[role + side], "rotation_euler", frame, (angle, 0, 0))
+
+def walk_foot(phase):
+    """One foot locks to a treadmill moving +Y by .36 units per full cycle."""
+    phase %= 1
+    reach = 0.09
+    if phase < 0.5:
+        return -reach + 4 * reach * phase, ANKLE_Z
+    u = 2 * phase - 1
+    # Match moving-ground velocity at lift-off and heel-strike. Zero vertical
+    # velocity at each contact; no drifting feet during the stance half.
+    travel = reach + 2*reach*u - 4*reach*(3*u*u - 2*u*u*u)
+    return travel, ANKLE_Z + 0.12 * math.sin(math.pi*u)**2
+
+def clip_walk(R):
+    root = R["root"]
+    for f in range(1, 26):  # frame 25 duplicates frame 1; render 24 unique frames
+        phase = (f-1)/24
+        angle = 2*math.pi*phase
+        key(root, "rotation_euler", f, (0, 0, math.radians(43)))
+        for offset, side in ((0, "L"), (0.5, "R")):
+            place_foot(R, side, f, *walk_foot(phase+offset))
+        body_pose(R, f, pitch=3, lean=2.5*math.sin(angle), lift=0.018*math.sin(angle)**2)
+        arms(R, f, (18*math.cos(angle), 10, 0), (-18*math.cos(angle), -10, 0))
+        ears(R, f, 2*math.sin(2*angle))
+        key(R["head"], "rotation_euler", f, (0, math.radians(-2*math.sin(angle)), 0))
+    return 24
+
+def clip_jump(R):
+    root = R["root"]
+    # Single authored hop: stance, crouch, launch, ballistic apex, soft landing, rest.
+    for f in range(1, 25):
+        if f <= 7:
+            dz = -0.085 * math.sin(math.pi*(f-1)/12)**2
+            airborne, tuck = False, 0.0
+        elif f < 10:
+            dz = -0.085 + 0.085 * (f-7)/3
+            airborne, tuck = False, 0.0
+        elif f <= 18:
+            u = (f-10)/8
+            arc = 4*u*(1-u)
+            dz, airborne, tuck = 0.225*arc, True, 0.048*arc
+        else:
+            u = (f-18)/6
+            dz, airborne, tuck = -0.054*math.sin(math.pi*u)**2, False, 0.0
+        key(root, "location", f, (0, 0, dz))
+        key(root, "rotation_euler", f, (0, 0, math.radians(43)))
+        for side in ("L","R"):
+            place_foot(R, side, f, 0.0, ANKLE_Z + (tuck if airborne else -dz))
+        # Counterbalance the actual body and hands, not a scale pulse on a bitmap.
+        energy = max(0, dz)/0.225
+        body_pose(R, f, pitch=max(0, -dz)*80 - 3*energy)
+        arms(R, f, (-10*energy, 8 + 26*energy, 0), (-10*energy, -8 - 26*energy, 0))
+        ears(R, f, 6*energy)
+    return 24
 
 def lights_camera():
     sc = bpy.context.scene
@@ -585,7 +681,8 @@ CLIPS = {
     "pop_in": clip_pop_in, "listen_calm": lambda R: clip_listen(R, False), "listen_loud": lambda R: clip_listen(R, True),
     "think": clip_think, "happy": clip_happy, "oops": clip_oops, "shrug": clip_shrug,
 }
-LOOPS = ("listen_calm", "listen_loud", "think")
+LOCOMOTION = {"walk": clip_walk, "jump": clip_jump}
+LOOPS = ("listen_calm", "listen_loud", "think", "walk")
 
 
 def all_fcurves():
@@ -603,21 +700,21 @@ def all_fcurves():
                         yield from bag.fcurves
 
 
-def finish_curves(name):
+def finish_curves(name, count):
     for fc in all_fcurves():
         for kp in fc.keyframe_points:
             kp.interpolation = "BEZIER"
             kp.easing = "AUTO"
         if name in LOOPS:
             # The unrendered frame49 repeats frame1, giving the 48-frame loop a continuous seam.
-            fc.keyframe_points.insert(49, fc.evaluate(1), options={"REPLACE"})
+            fc.keyframe_points.insert(count + 1, fc.evaluate(1), options={"REPLACE"})
             fc.modifiers.new("CYCLES")
 
 
 def pose(R, name, frame):
     clear_anim(R)
-    n = CLIPS[name](R)
-    finish_curves(name)
+    n = (LOCOMOTION if name in LOCOMOTION else CLIPS)[name](R)
+    finish_curves(name, n)
     bpy.context.scene.frame_set(min(frame, n))
     return n
 
@@ -632,13 +729,13 @@ def render_clip(R, name, outdir):
     bpy.ops.render.render(animation=True)
 
 
-def save_master(R, path):
+def save_master(R, path, clips=CLIPS):
     """Keep each clip's editable actions and a single timeline of the complete mascot."""
     sc = bpy.context.scene
     controls = [o for o in R.values() if o.type == "EMPTY" or o == R["sweat"]]
     light = MATS["MicLight"].node_tree.nodes["Principled BSDF"].inputs["Emission Strength"]
     samples, markers = [], []
-    for name in CLIPS:
+    for name in clips:
         count = pose(R, name, 1)
         markers.append((name, len(samples) + 1, count))
         for owner in [*bpy.data.objects, MATS["MicLight"].node_tree]:
@@ -675,10 +772,17 @@ def save_master(R, path):
 
 def main():
     reset()
-    R = build()
+    articulated = "--locomotion" in ARGS
+    registry = LOCOMOTION if articulated else CLIPS
+    R = build(articulate=articulated)
     lights_camera()
+    def require_name(name):
+        if name not in registry:
+            raise ValueError(f"{name}: expected one of {', '.join(registry)}; use --locomotion only for walk/jump")
+        return name
     if "--still" in ARGS:
-        clip = ARGS[ARGS.index("--clip") + 1] if "--clip" in ARGS else "listen_calm"
+        clip = ARGS[ARGS.index("--clip") + 1] if "--clip" in ARGS else next(iter(registry)) if articulated else "listen_calm"
+        require_name(clip)
         frame = int(ARGS[ARGS.index("--frame") + 1]) if "--frame" in ARGS else 1
         pose(R, clip, frame)
         bpy.context.scene.render.filepath = ARGS[ARGS.index("--still") + 1]
@@ -691,10 +795,11 @@ def main():
             if a.startswith("--"):
                 break
             names.append(a)
-        for nme in names or list(CLIPS):
-            render_clip(R, nme, outdir)
+        for nme in names or list(registry):
+            render_clip(R, require_name(nme), outdir)
     if "--save" in ARGS:
-        save_master(R, ARGS[ARGS.index("--save") + 1])
+        save_master(R, ARGS[ARGS.index("--save") + 1], registry)
 
 
-main()
+if __name__ == "__main__":
+    main()

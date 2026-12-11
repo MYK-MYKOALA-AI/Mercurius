@@ -302,6 +302,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         stillMotion = style.motion == .still
         wave.color = style.theme.color
         cloud.color = style.theme.color
+        koa.themeID = style.theme.rawValue
         koa.motionAmount = style.motion.amount
         koa.reduceMotion = { [weak self] in self?.motionReduced ?? true }
         celebration.reduceMotion = { [weak self] in self?.motionReduced ?? true }
@@ -721,7 +722,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         animator = timer
         isAnimating = true
     }
-    private func stopAnimating() { animator?.invalidate(); animator = nil; isAnimating = false }
+    private func stopAnimating() { animator?.invalidate(); animator = nil; isAnimating = false; koa.discardThemeFrames() }
     private func stopEffects(keepConfetti: Bool = false) {
         if !keepConfetti { celebration.stop() }
         capsule.layer?.removeAllAnimations()

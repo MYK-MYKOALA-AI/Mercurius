@@ -1,0 +1,3 @@
+Mercurius and Koa artwork by MyKoala. Modified rig, materials and animation. CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
+Source: https://github.com/MYK-MYKOALA-AI/Mercurius/tree/438c701f069ab8c154e4ef5bf5adaa2b99190854/Design/Koa
+Trademark rights reserved.
