@@ -92,6 +92,25 @@ import CursusCore
         #expect(descendants(root).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == "Allow Microphone" }?.isEnabled == false)
     }
 
+    @Test func onboardingChoiceButtonsOnlyActOnClick() throws {
+        _ = NSApplication.shared
+        let view = Onboarding()
+        var opens = 0, local = 0
+        view.manageCredentials = { opens += 1 }
+        view.chooseLocal = { local += 1 }
+        view.refresh(force: true)
+        func descendants(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(descendants) }
+        let buttons = descendants(try #require(view.window.contentView)).compactMap { $0 as? NSButton }
+        let keys = try #require(buttons.first { $0.title == "Add API key…" })
+        let free = try #require(buttons.first { $0.title == "Use this Mac for free" })
+        #expect(opens == 0 && local == 0)
+        keys.performClick(nil)
+        free.performClick(nil)
+        #expect(opens == 1 && local == 1)
+        view.refresh(force: true)
+        #expect(opens == 1 && local == 1)
+    }
+
     @Test func returningFromAnAdapterDoesNotFinishAnExternalPermissionInteraction() async {
         var requests: [PermissionSetup.Permission] = []
         let prompts = PermissionPrompts { permission in
