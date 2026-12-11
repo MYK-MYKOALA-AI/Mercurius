@@ -75,7 +75,7 @@ import Testing
         #expect(panel.emptyTitle.stringValue == "Hold Control + Option and talk")
         choose(1, try segment("Settings category", in: view))
         let lines = descendants(view).compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
-        #expect(lines.contains { $0.contains("Control + Option + T") && !$0.contains("Control + Option + W") })
+        #expect(lines.contains { $0.contains("Control + Option + T") && $0.contains("Control + Option + W") })
         #expect(!lines.contains { $0.contains("fn + W") || $0.contains("fn + T") })
         panel.showDictationKey(fn: true)
         #expect(panel.screenText.accessibilityHelp()?.contains("Fn + T") == true)

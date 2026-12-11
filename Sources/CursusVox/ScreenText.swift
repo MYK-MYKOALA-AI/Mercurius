@@ -55,6 +55,12 @@ enum ScreenText {
                 }
             }.joined(separator: "\n")
         }
+        // Keep every extracted word without Markdown headings or source metadata.
+        var plainText: String {
+            blocks.map { block in
+                switch block { case let .heading(words), let .line(words): return words }
+            }.joined(separator: "\n")
+        }
         // Simple HTML for the web clipper, so a fallback clip becomes the same kind of note.
         var html: String {
             let body = blocks.map { block -> String in

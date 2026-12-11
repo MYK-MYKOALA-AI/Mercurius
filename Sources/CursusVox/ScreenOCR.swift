@@ -8,13 +8,14 @@ import Vision
 // recognition when captures of structured pages matter.
 enum ScreenOCR {
     enum Problem: Error, Equatable {
-        case permission, windowNotFound, captureFailed, noText
+        case permission, windowNotFound, captureFailed, noText, cancelled
         var message: String {
             switch self {
             case .permission: return "This window has no readable text, so Mercurius needs to look at it. Allow Mercurius in System Settings › Privacy & Security › Screen Recording, reopen Mercurius, then try again."
             case .windowNotFound: return "The window to read could not be pinned down. Click it, then try again."
             case .captureFailed: return "The window could not be read as an image. Try again."
             case .noText: return "No text was found in this window."
+            case .cancelled: return "Capture cancelled because the original window changed or became protected."
             }
         }
     }
@@ -53,26 +54,62 @@ enum ScreenOCR {
         guard AXValueGetValue(position as! AXValue, .cgPoint, &origin), AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
         return CGRect(origin: origin, size: extent)
     }
-    @MainActor static func text(window: AXUIElement, pid: pid_t, title: String) async -> Result<String, Problem> {
-        guard CGPreflightScreenCaptureAccess() else { CGRequestScreenCaptureAccess(); return .failure(.permission) }
-        guard let frame = frame(of: window),
-              let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return .failure(.windowNotFound) }
-        // The window list reports bounds in the same top-left coordinates as Accessibility.
-        let listed = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let candidates = listed.compactMap { entry -> Candidate? in
-            guard entry[kCGWindowLayer as String] as? Int == 0, let id = entry[kCGWindowNumber as String] as? UInt32,
-                  let owner = entry[kCGWindowOwnerPID as String] as? Int,
-                  let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
-            return Candidate(id: id, pid: pid_t(owner), title: entry[kCGWindowName as String] as? String ?? "", frame: bounds)
+    // The source authorization is rechecked after every awaited stage. Discovery or a
+    // delayed screenshot cannot authorize subsequent capture/recognition on its own.
+    @MainActor static func guarded<Selection, Image>(
+        admitted: () async -> Bool,
+        discover: () async -> Selection?,
+        capture: (Selection) async -> Image?,
+        recognize: (Image) async -> String
+    ) async -> Result<String, Problem> {
+        guard !Task.isCancelled, await admitted() else { return .failure(.cancelled) }
+        guard let selection = await discover() else {
+            guard !Task.isCancelled, await admitted() else { return .failure(.cancelled) }
+            return .failure(.windowNotFound)
         }
-        guard let id = match(candidates, pid: pid, title: title, frame: frame),
-              let target = content.windows.first(where: { $0.windowID == id }) else { return .failure(.windowNotFound) }
-        let configuration = SCStreamConfiguration()
-        configuration.width = Int(frame.width * 2); configuration.height = Int(frame.height * 2); configuration.showsCursor = false
-        guard let image = try? await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: target),
-                                                                      configuration: configuration) else { return .failure(.captureFailed) }
-        let lines = await Task.detached { recognise(image) }.value
-        let text = markdown(lines: lines)
+        guard !Task.isCancelled, await admitted() else { return .failure(.cancelled) }
+        guard let image = await capture(selection) else {
+            guard !Task.isCancelled, await admitted() else { return .failure(.cancelled) }
+            return .failure(.captureFailed)
+        }
+        guard !Task.isCancelled, await admitted() else { return .failure(.cancelled) }
+        let text = await recognize(image)
+        guard !Task.isCancelled, await admitted() else { return .failure(.cancelled) }
         return text.isEmpty ? .failure(.noText) : .success(text)
+    }
+
+    @MainActor static func text(window: AXUIElement, pid: pid_t, title: String,
+                                admitted: () async -> Bool) async -> Result<String, Problem> {
+        guard !Task.isCancelled, await admitted() else { return .failure(.cancelled) }
+        guard CGPreflightScreenCaptureAccess() else {
+            CGRequestScreenCaptureAccess()
+            return .failure(.permission)
+        }
+        let result = await guarded(admitted: admitted, discover: { () async -> (SCWindow, CGRect)? in
+            guard let frame = frame(of: window),
+                  let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else { return nil }
+            let listed = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+            let candidates = listed.compactMap { entry -> Candidate? in
+                guard entry[kCGWindowLayer as String] as? Int == 0, let id = entry[kCGWindowNumber as String] as? UInt32,
+                      let owner = entry[kCGWindowOwnerPID as String] as? Int,
+                      let bounds = (entry[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return nil }
+                return Candidate(id: id, pid: pid_t(owner), title: entry[kCGWindowName as String] as? String ?? "", frame: bounds)
+            }
+            guard let id = match(candidates, pid: pid, title: title, frame: frame),
+                  let target = content.windows.first(where: { $0.windowID == id }) else { return nil }
+            return (target, frame)
+        }, capture: { (selection: (SCWindow, CGRect)) async -> CGImage? in
+            guard CGPreflightScreenCaptureAccess() else { return nil }
+            let configuration = SCStreamConfiguration()
+            configuration.width = Int(selection.1.width * 2)
+            configuration.height = Int(selection.1.height * 2)
+            configuration.showsCursor = false
+            return try? await SCScreenshotManager.captureImage(
+                contentFilter: SCContentFilter(desktopIndependentWindow: selection.0), configuration: configuration)
+        }, recognize: { image in
+            markdown(lines: await Task.detached { recognise(image) }.value)
+        })
+        if !CGPreflightScreenCaptureAccess(), case .failure(.captureFailed) = result { return .failure(.permission) }
+        return result
     }
 }

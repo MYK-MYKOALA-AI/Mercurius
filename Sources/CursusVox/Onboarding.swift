@@ -15,13 +15,15 @@ import AppKit
     let window: NSWindow
     var rows: () -> [Row] = { [] }
     var closed: (() -> Void)?
+    var manageCredentials: (() -> Void)?
+    var chooseLocal: (() -> Void)?
     private let list = NSStackView()
     private let tryField = NSTextField()
     private let heading = NSTextField(wrappingLabelWithString: "")
     private var lastSignature = ""
 
     override init() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 520),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 600),
                           styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         window.title = "Set up Mercurius"; window.isReleasedWhenClosed = false; window.delegate = self
@@ -36,7 +38,13 @@ import AppKit
         let notice = NSTextField(wrappingLabelWithString:
             "Choose Allow beside each permission you want to grant. Opening this checklist does not request access. You can continue and return to setup later.")
         notice.font = .systemFont(ofSize: 12); notice.textColor = .secondaryLabelColor
-        let root = NSStackView(views: [heading, notice, list, tryLabel, tryField, done])
+        let local = ActionButton(title: "Use this Mac for free") { [weak self] in self?.chooseLocal?() }
+        local.setAccessibilityHelp("Select on-device dictation. No provider key required.")
+        let keys = ActionButton(title: "Add API key…") { [weak self] in self?.manageCredentials?() }
+        keys.setAccessibilityHelp("Add an OpenRouter or ElevenLabs key stored in this Mac’s Keychain.")
+        let choices = NSStackView(views: [local, keys])
+        choices.orientation = .horizontal; choices.spacing = 12
+        let root = NSStackView(views: [heading, choices, notice, list, tryLabel, tryField, done])
         root.orientation = .vertical; root.alignment = .leading; root.spacing = 16
         root.setCustomSpacing(6, after: tryLabel)
         root.translatesAutoresizingMaskIntoConstraints = false

@@ -148,7 +148,32 @@ import ServiceManagement
     // The one capture: whatever is in the front window becomes a Markdown note in the review card.
     // A Google Doc uses its own export, other windows their accessible text, and a window with no
     // readable text (an image, a scanned page) is read as an image on this Mac.
-    private func captureScreen() {
+    enum CaptureRoute: Equatable {
+        case clip, text
+        init?(keyCode: Int64) {
+            switch keyCode { case 13: self = .clip; case 17: self = .text; default: return nil }
+        }
+        var readingLabel: String { self == .clip ? "Building a clip" : "Reading text" }
+    }
+
+    private func finishTextCapture(_ text: String, origin: ScreenText.Origin, token: Int,
+                                   title: String, name: String, partial: Bool, visibleOCR: Bool = false) async {
+        guard await captureStillCurrent(origin, token: token) else { return }
+        let kept = ClipDraft.prefix(text, bytes: ClipboardStore.textLimit)
+        guard !kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            finishClip(nil, failure: ScreenText.Problem.empty.message, token: token); return
+        }
+        _ = clipboard.add(capture: kept, title: title, source: name, url: nil)
+        let willCopy = defaults.bool(forKey: "copyAfterCapture")
+        let problem = willCopy ? verifiedCopy(text) : nil
+        clipCard.dismiss()
+        clipStatus(Self.captureStatus(words: text.split(whereSeparator: \.isWhitespace).count,
+                                      from: visibleOCR ? name + " (visible text · OCR)" : name + " (readable text)",
+                                      copied: willCopy && problem == nil, copyProblem: problem,
+                                      kept: kept, whole: text, thin: false, leftBehind: nil, partial: partial))
+    }
+
+    private func captureScreen(route: CaptureRoute = .clip) {
         guard prepareClipRun() else { return }
         writingTools?.stopRecording()
         if policy.isActive { policy.cancel(reason: "Clip window started"); pump() }
@@ -156,14 +181,14 @@ import ServiceManagement
             Self.clipLog.info("window clip refused: no front app could be read")
             return
         }
-        lastClipAction = { [weak self] in self?.captureScreen() }
+        lastClipAction = { [weak self] in self?.captureScreen(route: route) }
         let name = front.localizedName ?? "this app"
         let bundleID = front.bundleIdentifier
         Self.clipLog.info("window clip start, front app \(bundleID ?? "none", privacy: .public)")
         clipOwnsPill = true
         pill.hide()
         let card = clipCard
-        let token = card.begin("Reading \(name)…", site: name)
+        let token = card.begin("\(route.readingLabel) in \(name)…", site: name)
         presentCard()
         let run = UUID(); clipRun = run
         clipTask = Task { [weak self] in
@@ -180,44 +205,52 @@ import ServiceManagement
             }
             clipPermit = origin.observation.permit
             guard await captureStillCurrent(origin, token: token) else { return }
+            if route == .text, CGPreflightScreenCaptureAccess(),
+               await readAsImage(origin, token: token, name: name, bundleID: bundleID,
+                                 accessibleWords: nil, route: .text, allowAXFallback: true) { return }
             let browser = bundleID.flatMap { FrontPage.isBrowser($0) ? $0 : nil }
             // Docs, Sheets and Slides: the file itself, through Docs' export in this browser.
             let address = browser == nil ? nil : origin.address
-            if let browser, let address, GoogleDocs.export(for: address) != nil,
+            if route == .clip, let browser, let address, GoogleDocs.export(for: address) != nil,
                let docs = await docsExport(address: address, bundle: browser) {
                 Self.clipLog.info("window clip via docs export, \(docs.file.text.utf8.count) bytes")
                 let note = ScreenText.note(title: GoogleDocs.title(fromFile: docs.file.name), url: docs.address,
                                            body: GoogleDocs.body(docs.file.text, isTable: docs.export.isTable), site: name)
                 await finishCapture(note, origin: origin, token: token, source: name,
-                                    notice: docs.file.left.map(GoogleDocs.leftBehind), autoCopy: true)
+                                    notice: docs.file.left.map(GoogleDocs.leftBehind), autoCopy: false)
                 return
             }
             let capture = await ScreenText.result(origin: origin)
             guard await captureStillCurrent(origin, token: token) else { return }
             let seen: ScreenText.Capture?
             if case let .success(value) = capture { seen = value } else { seen = nil }
-            if let browser, GoogleDocs.export(for: address) == nil, let url = seen?.url,
+            if route == .clip, let browser, GoogleDocs.export(for: address) == nil, let url = seen?.url,
                GoogleDocs.export(for: url) != nil, let docs = await docsExport(address: url, bundle: browser) {
                 Self.clipLog.info("window clip via docs export, \(docs.file.text.utf8.count) bytes")
                 let note = ScreenText.note(title: GoogleDocs.title(fromFile: docs.file.name), url: docs.address,
                                            body: GoogleDocs.body(docs.file.text, isTable: docs.export.isTable), site: name)
                 await finishCapture(note, origin: origin, token: token, source: name,
-                                    notice: docs.file.left.map(GoogleDocs.leftBehind), autoCopy: true)
+                                    notice: docs.file.left.map(GoogleDocs.leftBehind), autoCopy: false)
                 return
             }
             guard let seen, seen.textProblem == nil else {
                 // Keep YouTube transcript parity with Fn+W even when accessible page text is empty.
-                if let address, YouTubeTranscript.videoID(address) != nil {
+                if route == .clip, let address, YouTubeTranscript.videoID(address) != nil {
                     let note = ScreenText.note(title: ScreenText.pageTitle(origin.title, app: name, url: address), url: address, body: "", site: name)
                     await finishCapture(note, origin: origin, token: token, source: name,
-                                        notice: "Accessible page text was unavailable; the note contains the video's transcript only.", autoCopy: true)
+                                        notice: "Accessible page text was unavailable; the note contains the video's transcript only.", autoCopy: false)
                     return
                 }
                 let problem: ScreenText.Problem
                 if case let .failure(value) = capture { problem = value } else { problem = seen?.textProblem ?? .empty }
                 if problem == .empty || problem == .readFailed,
-                   await readAsImage(origin, token: token, name: name, bundleID: bundleID, accessibleWords: nil) { return }
+                   await readAsImage(origin, token: token, name: name, bundleID: bundleID, accessibleWords: nil, route: route) { return }
                 finishClip(nil, failure: problem.message, token: token); return
+            }
+            if route == .text {
+                await finishTextCapture(seen.plainText, origin: origin, token: token,
+                                        title: seen.title, name: name, partial: seen.partial)
+                return
             }
             // A window with only a few accessible words (an image viewer's toolbar) may hold far more as pixels.
             if browser == nil, seen.words < 20, CGPreflightScreenCaptureAccess(),
@@ -225,25 +258,38 @@ import ServiceManagement
             Self.clipLog.info("window clip from \(bundleID ?? "-", privacy: .public): \(seen.words) words")
             let note = seen.note(url: seen.url, site: name, bundleID: bundleID)
             let notice = GoogleDocs.notice(url: seen.url, words: seen.words)
-            await finishCapture(note, origin: origin, token: token, source: name, notice: notice, autoCopy: true)
+            await finishCapture(note, origin: origin, token: token, source: name, notice: notice, autoCopy: false)
         }
     }
     // True when it finished the clip (with a note or a failure); false leaves the caller's own result.
     // accessibleWords nil: there was no text at all, so a missing permission is worth explaining.
-    private func readAsImage(_ origin: ScreenText.Origin, token: Int, name: String, bundleID: String?, accessibleWords: Int?) async -> Bool {
+    private func readAsImage(_ origin: ScreenText.Origin, token: Int, name: String, bundleID: String?, accessibleWords: Int?, route: CaptureRoute = .clip, allowAXFallback: Bool = false) async -> Bool {
         guard await captureStillCurrent(origin, token: token) else { return true }
-        switch await ScreenOCR.text(window: origin.window, pid: origin.pid, title: origin.title) {
+        switch await ScreenOCR.text(window: origin.window, pid: origin.pid, title: origin.title, admitted: {
+            await CaptureExecution.allows(origin.observation.permit, current: { await ScreenText.isCurrent(origin) })
+        }) {
         case let .failure(problem):
             Self.clipLog.info("image read failed: \(String(describing: problem), privacy: .public)")
+            if problem == .cancelled {
+                _ = await captureStillCurrent(origin, token: token)
+                return true
+            }
+            if allowAXFallback { return false }
             guard accessibleWords == nil, problem == .permission else { return false }
             finishClip(nil, failure: problem.message, token: token); return true
         case let .success(text):
             let words = text.split(whereSeparator: \.isWhitespace).count
+            if route == .text {
+                guard words > 0 else { return false }
+                await finishTextCapture(text, origin: origin, token: token,
+                                        title: origin.title, name: name, partial: false, visibleOCR: true)
+                return true
+            }
             if let accessibleWords, !ScreenOCR.prefers(ocrWords: words, over: accessibleWords) { return false }
             Self.clipLog.info("window clip from its image: \(words) words")
             let note = ScreenText.note(title: ScreenText.pageTitle(origin.title, app: name, url: origin.address), url: ScreenText.clipSource(url: origin.address, bundleID: bundleID), body: text, site: name)
             await finishCapture(note, origin: origin, token: token, source: name,
-                                notice: "Read from the window as an image: only the visible part is included.", autoCopy: true)
+                                notice: "Read from the window as an image: only the visible part is included.", autoCopy: false)
             return true
         }
     }
@@ -632,9 +678,8 @@ import ServiceManagement
         // Dispatched asynchronously off the CGEventTap callback so AppKit/Clipboard work never blocks the tap.
         keys.chord = { [weak self] code in
             guard let self, !quitting else { return false }
-            // T captures; W does the same, so the old shortcut never types a stray letter into a dictation.
-            if code == 13 || code == 17, defaults.bool(forKey: "screenTextEnabled") {
-                DispatchQueue.main.async { [weak self] in self?.captureScreen() }
+            if let route = CaptureRoute(keyCode: code), defaults.bool(forKey: "screenTextEnabled") {
+                DispatchQueue.main.async { [weak self] in self?.captureScreen(route: route) }
                 return true
             }
             if code == 14 {
@@ -862,11 +907,7 @@ import ServiceManagement
         home.pillMotion.target = self; home.pillMotion.action = #selector(changePillStyle)
         home.livePreview.target = self; home.livePreview.action = #selector(changeLivePreview)
         home.quit = { [weak self] in self?.quit() }
-        home.manageCredentials = { [weak self] in
-            guard let self else { return }
-            if credentialWindow == nil { credentialWindow = CredentialSetupWindow() }
-            credentialWindow?.show()
-        }
+        home.manageCredentials = { [weak self] in self?.showProviderKeys() }
         home.allowGrok = { [weak self] in self?.speech.authorizeCloudCredential() }
         home.chooseLanguages = { [weak self] in self?.showLanguages() }
         Task { [weak self] in await SpeechLanguageStore.prepareChosen(); self?.speech.discover() }
@@ -892,7 +933,18 @@ import ServiceManagement
         }
         languageWindow.show()
     }
+    private func showProviderKeys() {
+        if credentialWindow == nil { credentialWindow = CredentialSetupWindow() }
+        credentialWindow?.show()
+    }
     private func wireOnboarding() {
+        onboarding.manageCredentials = { [weak self] in self?.showProviderKeys() }
+        onboarding.chooseLocal = { [weak self] in
+            guard let self else { return }
+            home.engine.selectItem(at: 2)
+            changeBackend()
+            onboarding.refresh(force: true)
+        }
         onboarding.closed = { [weak self] in
             self?.defaults.set(true, forKey: "onboarded"); self?.windowClosed()
         }
@@ -932,8 +984,8 @@ import ServiceManagement
         }
         if speech.backend == .cloud || (speech.backend == .apple && speech.cloudCleanupOnDevice) {
             let ready = speech.cloudCredentialReady, grok = speech.backend == .cloud
-            rows.append(Row(title: grok ? (speech.elevenLabsDirect ? "ElevenLabs Scribe" : "OpenRouter speech") : "AI cleanup key", detail: ready ? "Connected"
-                : grok ? "Not connected yet. On-device speech is used until it is." : "Not connected yet. Text is pasted without AI cleanup until it is.",
+            rows.append(Row(title: grok ? (speech.elevenLabsDirect ? "ElevenLabs Scribe" : "OpenRouter speech") : "AI cleanup key", detail: ready ? "Saved key available. Connection is checked separately."
+                : "Add a provider key, or allow access to an existing Keychain entry.",
                 status: ready ? .done : .info, button: ready ? nil : "Allow Keychain access",
                 action: { [weak self] in self?.speech.authorizeCloudCredential() }))
         }
