@@ -2,6 +2,10 @@
 
 Mercurius is an early native macOS project. Report reproducible problems and send small pull requests. Say which Mac, macOS, Swift toolchain, speech provider and editor you tested. Remove transcripts, recordings, keys and personal screenshots from reports.
 
+## Branches and verification
+
+Open feature and fix pull requests against `staging`, not `main`. Review the exact proposed commit and wait for source checks. A merge into `staging` triggers fresh checks on the combined tree. Verify the staged build on the supported Mac and record the exact commit, including manual checks where relevant. Promote the reviewed, tested staging candidate to `main` in a separate pull request; do not push feature changes directly to `main`. A new staging commit invalidates earlier promotion evidence until it is rechecked. Build signing and public releases are separate steps; a green source check is not a signed release.
+
 Run `swift test --jobs 2 --no-parallel`, `python3 Tests/ScriptTests/public_export.test.py` and `python3 Tests/ScriptTests/build.test.py` and `python3 scripts/check-public.py`. Native fixtures share AppKit and the main actor, so keep the Swift tests serial. Unit tests do not prove physical shortcuts, microphones, Accessibility insertion or recognition quality. Record those separately.
 
 Keep policy in CursusCore and platform mechanics in CursusVox/CursusPlatform. Keep native paste safety, recording limits, credential handling and Reduce Motion intact. Do not add a network fallback to an explicitly local mode.

@@ -2,6 +2,8 @@
 
 Apple Silicon, macOS 26+, Swift 6.2 package manifest. CursusCore owns policy and cleanup rules; CursusVox/CursusPlatform adapt native APIs. Internal target names retain the project's CursusVox heritage.
 
+Target feature and fix PRs at `staging`. Review and test the exact staged candidate, then use a separate staging-to-main promotion PR. Do not directly push features to `main`; recheck the candidate after changes. Follow CONTRIBUTING.md for evidence and release boundaries.
+
 Run `swift test --jobs 2 --no-parallel`, `python3 Tests/ScriptTests/public_export.test.py` and `python3 Tests/ScriptTests/build.test.py`, and `python3 scripts/check-public.py`. Use the existing build script with your own Apple signing identity. Do not install, launch a diagnostic mode or change a contributor's settings as part of tests.
 
 Never commit credentials, private signing material, personal paths, recordings, logs or generated app bundles. Never read unrelated credentials. Local-only speech must not silently fall back to a network service. Keep event-tap callbacks nonblocking and preserve paste safety, focus revalidation, recording bounds and Reduce Motion.
