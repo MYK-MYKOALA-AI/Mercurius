@@ -1592,13 +1592,13 @@ import ServiceManagement
         func permission(_ id: HealthCheckID,_ allowed: Bool,_ action: String) -> HealthRow {
             HealthRow(id: id,status: allowed ? .ready : .needsAttention,detail: allowed ? "Authorized" : action,checkedAt: at)
         }
-        let local = speech.discovery.lowercased().contains("ready") && speech.backend == .apple
+        let local: HealthStatus = speech.backend == .apple ? (speech.localReadiness?.status ?? .checking) : .unknown
         let rows = [permission(.microphone,SystemChecks.microphone,"Open Microphone privacy settings"),
             permission(.speechPermission,SystemChecks.speech,"Open Speech Recognition privacy settings"),
             permission(.accessibility,SystemChecks.accessibility,"Open Accessibility settings"),
             permission(.inputMonitoring,SystemChecks.inputMonitoring,"Open Input Monitoring settings"),
             HealthRow(id: .eventTap,status: keys.active ? .ready : .needsAttention,detail: keys.active ? "Shortcut listener active" : "Review setup checklist and chosen shortcut",checkedAt: at),
-            HealthRow(id: .localSpeech,status: local ? .ready : .unknown,detail: speech.discovery,checkedAt: at),
+            HealthRow(id: .localSpeech,status: local,detail: speech.discovery,checkedAt: at),
             HealthRow(id: .credential,status: speech.credentialReadPending ? .checking : speech.cloudCredentialReady ? .ready : .unknown,
                 detail: speech.cloudCredentialReady ? "Selected provider credential available. Connection is checked separately." : "Select and connect a provider in Settings; no credential is inspected here.",checkedAt: at),
             healthChecks.row(.openRouter),healthChecks.row(.elevenLabs),
@@ -1750,8 +1750,9 @@ import ServiceManagement
         let cleanup = defaults.bool(forKey: "aiCleanup") && (speech.backend == .cloud || speech.cloudCleanupOnDevice) && !speech.oneStep ? " + cleanup" : ""
         home.headline.toolTip = "Selected: " + engine + cleanup + (cleanupContext().style == .smart ? " · Smart" : " · Strict")
         home.headline.setAccessibilityHelp(home.headline.toolTip)
-        home.setStatus(!keys.active ? "Needs setup" : grokLocked ? "On-device fallback" : cleanupKeyLocked ? "Cleanup off" : "Ready",
-                       ok: keys.active && !grokLocked && !cleanupKeyLocked)
+        let localStatus = speech.backend == .apple ? LocalSpeechReadiness.homeStatus(speech.localReadiness) : nil
+        home.setStatus(!keys.active ? "Needs setup" : localStatus ?? (grokLocked ? "On-device fallback" : cleanupKeyLocked ? "Cleanup off" : "Ready"),
+                       ok: keys.active && localStatus == nil && !grokLocked && !cleanupKeyLocked)
         home.setWarning(grokLocked ? "Grok is off: Mercurius can't read its key, so it's using on-device speech with no cleanup."
             : cleanupKeyLocked ? "AI cleanup is off: Mercurius can't read its key. Allow Keychain access to turn it back on." : nil)
         home.setCounts(words: savedDictionary.terms.count, phrases: takeBackPhrases.count)

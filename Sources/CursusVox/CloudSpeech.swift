@@ -95,13 +95,14 @@ final class NoCredentialRedirects: NSObject, URLSessionTaskDelegate {
     nonisolated static func requestBody(audioBase64: String, keyterms: [String], model chosen: String = CloudSpeech.model) -> [String: Any] {
         // Key terms are an xAI option; other engines get the plain request (their
         // dictionary help is the cleanup prompt and the replacements).
+        // Omit the optional language hint so the provider can detect the spoken language.
         guard chosen.hasPrefix("x-ai/") else {
             var provider: [String: Any] = ["data_collection": "deny"]
             // Whisper Turbo answers fastest on Groq (0.8 s against 0.9-2.9 s unpinned, 2026-11-10);
             // other hosts stay as fallbacks.
             if chosen == "openai/whisper-large-v3-turbo" { provider["order"] = ["Groq"] }
             return ["model": chosen, "input_audio": ["data": audioBase64, "format": "wav"],
-                    "language": "en", "response_format": "json", "provider": provider]
+                    "response_format": "json", "provider": provider]
         }
         var xai: [String: Any] = ["filler_words": false, "format": true]
         let hints = Array(Vocabulary(terms: keyterms).terms.prefix(Vocabulary.maxSpeechHints))
@@ -109,7 +110,7 @@ final class NoCredentialRedirects: NSObject, URLSessionTaskDelegate {
         return [
             "model": chosen,
             "input_audio": ["data": audioBase64, "format": "wav"],
-            "language": "en", "response_format": "json",
+            "response_format": "json",
             "provider": ["data_collection": "deny", "options": ["xai": xai]]
         ]
     }

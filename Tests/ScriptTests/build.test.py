@@ -26,7 +26,7 @@ class BuildBoundary(unittest.TestCase):
         (root / 'Package.swift').write_text('// synthetic manifest fixture')
         for name in RESOURCES:
             (root / 'Resources' / name).write_bytes(b'fixture')
-        (root / 'Resources/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'test.mercurius'}))
+        (root / 'Resources/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'au.com.mykoala.mercurius'}))
         tools = parent / 'tools'
         tools.mkdir()
         binary = tools / 'CursusVox'
@@ -131,7 +131,7 @@ class BuildBoundary(unittest.TestCase):
         one = f'  1) {dev} "Apple Development: Fixture Person (TEAM000001)"\n     1 valid identities found\n'
         two = one + f'  2) {"B" * 40} "Apple Development: Fixture Other (TEAM000002)"\n'
         for case in ['one', 'none', 'two', 'explicit', 'old-macos', 'foreign-app', 'symlink', 'verify-fails',
-                     'final-move-fails', 'interrupted', 'swapped-during-build', 'locked']:
+                     'final-move-fails', 'interrupted', 'swapped-during-build', 'locked', 'wrong-built-app']:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 parent = Path(directory)
                 root, env = self.fixture(parent)
@@ -149,6 +149,8 @@ class BuildBoundary(unittest.TestCase):
                 if case != 'explicit':
                     env.pop('MERCURIUS_SIGNING_IDENTITY')
                 env['FIXTURE_IDENTITIES'] = two if case == 'two' else ('' if case == 'none' else one)
+                if case == 'wrong-built-app':
+                    (root / 'Resources/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'com.example.other'}))
                 if case == 'old-macos':
                     env['FIXTURE_MACOS'] = '15.6'
                 if case == 'verify-fails':
@@ -175,6 +177,7 @@ class BuildBoundary(unittest.TestCase):
                     self.assertTrue((home / 'Applications/Other.app').is_dir())
                     self.assertIn('--sign ' + (dev if case == 'one' else 'Fixture identity'), log)
                     self.assertIn('open ' + str(old), log)
+                    self.assertIn('no API key', result.stdout)
                     self.assertEqual(list((root / 'dist').iterdir()), [])
                 else:
                     self.assertNotEqual(result.returncode, 0)
@@ -184,14 +187,16 @@ class BuildBoundary(unittest.TestCase):
                                 'final-move-fails': 'previous Mercurius is back where it was',
                                 'interrupted': 'previous Mercurius is back where it was',
                                 'swapped-during-build': 'is not a Mercurius build',
-                                'locked': 'Another Mercurius install is running'}[case]
+                                'locked': 'Another Mercurius install is running',
+                                'wrong-built-app': 'wrong bundle identifier'}[case]
                     self.assertIn(expected, result.stderr)
                     self.assertFalse((home / '.Trash').exists())
+                    self.assertNotIn('open ', log)
                     if case == 'symlink':
                         self.assertTrue(old.is_symlink())
                     else:
                         self.assertEqual((old / 'old').read_text(), 'previous build')
-                    if case not in ['verify-fails', 'final-move-fails', 'interrupted', 'swapped-during-build']:
+                    if case not in ['verify-fails', 'final-move-fails', 'interrupted', 'swapped-during-build', 'wrong-built-app']:
                         self.assertNotIn('--sign', log)
     def test_install_deletes_only_its_own_build_folder(self):
         for bad in ['outside', 'dotdot', 'other-prefix', 'nested']:

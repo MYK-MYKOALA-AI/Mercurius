@@ -97,6 +97,11 @@ TASK_STAGE=$(mktemp -d "$HOME/Applications/.Mercurius-install.XXXXXXXX")
 ditto "$TASK_APP" "$TASK_STAGE/Mercurius.app"
 codesign --verify --strict "$TASK_STAGE/Mercurius.app"
 rm -rf "$TASK_OUT"
+TASK_STAGED_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$TASK_STAGE/Mercurius.app/Contents/Info.plist" 2>/dev/null || true)
+[ "$TASK_STAGED_ID" = "$TASK_BUNDLE_ID" ] || {
+    say 'Built app has the wrong bundle identifier; nothing was installed.'
+    exit 1
+}
 check_destination
 if [ -d "$TASK_DEST" ]; then
     # Quit only processes running this exact installed executable.
@@ -133,5 +138,5 @@ fi
 printf '%s\n' "Installed $TASK_DEST"
 if [ "${MERCURIUS_NO_OPEN:-}" != 1 ]; then
     open "$TASK_DEST"
-    printf '%s\n' 'Mercurius is open. Follow setup to allow the microphone and Accessibility, then add your own keys.'
+    printf '%s\n' 'Mercurius is open. Follow setup to allow the microphone and Accessibility. Choose on-device speech with no API key, or add a key for cloud speech.'
 fi

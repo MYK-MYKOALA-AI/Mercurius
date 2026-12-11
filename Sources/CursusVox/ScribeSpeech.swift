@@ -136,7 +136,7 @@ import CursusCore
             body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
         }
         field("model_id", Self.model(model))
-        field("language_code", "eng")
+        // Omit language_code so Scribe detects the spoken language.
         field("tag_audio_events", "false")
         field("timestamps_granularity", "none")
         for term in usableKeyterms(keyterms) { field("keyterms", term) }
