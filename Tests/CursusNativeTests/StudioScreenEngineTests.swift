@@ -1,4 +1,5 @@
 import Foundation
+import CoreMedia
 import Testing
 @testable import CursusVox
 
@@ -9,6 +10,46 @@ import Testing
         #expect(!StudioMediaCoverage.covers(elapsed: 5, start: 3, duration: 2))
         #expect(!StudioMediaCoverage.covers(elapsed: .nan, start: 0, duration: 5))
         #expect(!StudioMediaCoverage.covers(elapsed: 5, start: 0, duration: .infinity))
+    }
+
+    @Test func delayedStartupAcknowledgementMustNotShortenTheMeasuredMovie() throws {
+        let firstFrame = CMTime(value: 100, timescale: 1)
+        let delayedAcknowledgement = CMTime(value: 101, timescale: 1)
+        var frames = StudioFrameEvidence()
+        frames.noteHost(firstFrame, observed: delayedAcknowledgement, changed: true)
+        var gate = StudioStopDecision()
+        gate.request(starting: false, at: CMTime(value: 105, timescale: 1))
+        let measured = try #require(gate.interval(submitted: CMTime(value: 99, timescale: 1), frames: frames))
+        #expect(measured == 5)
+        #expect(StudioMediaCoverage.covers(elapsed: measured, start: 0, duration: 5))
+    }
+
+    @Test func unknownStaleFutureAndIncompatibleOriginsFailClosed() {
+        let submitted = CMTime(value: 99, timescale: 1)
+        let observed = CMTime(value: 105, timescale: 1)
+        let wrongEpoch = CMTime(value: 100, timescale: 1, flags: .valid, epoch: 1)
+        var gate = StudioStopDecision()
+        gate.request(starting: false, at: observed)
+        for origin in [CMTime.invalid, .indefinite, wrongEpoch, .zero, CMTime(value: 98, timescale: 1),
+                       observed, CMTime(value: 110, timescale: 1)] {
+            var frames = StudioFrameEvidence()
+            frames.noteHost(origin, observed: observed, changed: true)
+            #expect(gate.interval(submitted: submitted, frames: frames) == nil)
+        }
+        var future = StudioFrameEvidence()
+        future.noteHost(CMTime(value: 102, timescale: 1), observed: CMTime(value: 101, timescale: 1), changed: true)
+        future.noteHost(CMTime(value: 103, timescale: 1), observed: observed, changed: true)
+        #expect(gate.interval(submitted: submitted, frames: future) == nil)
+        #expect(gate.interval(submitted: nil, frames: future) == nil)
+    }
+
+    @Test func decodedFallbackIsNotEvidenceForALaterBackingSample() {
+        let late = CMTime(value: 24, timescale: 1)
+        #expect(StudioMediaCoverage.matchesDecoded(CMTime(value: 14400, timescale: 600), requested: late))
+        #expect(!StudioMediaCoverage.matchesDecoded(.zero, requested: late))
+        #expect(!StudioMediaCoverage.matchesDecoded(.invalid, requested: late))
+        #expect(!StudioMediaCoverage.matchesDecoded(CMTime(value: 23, timescale: 1), requested: late))
+        #expect(StudioMediaCoverage.matchesDecoded(.zero, requested: .zero)) // genuine held frame
     }
 
     @Test func footagePastStopIsNotCoverage() {
@@ -32,30 +73,41 @@ import Testing
         try fixture.write(to: url)
         let (ref, _) = try staging.verificationInput()
         var frames = StudioFrameEvidence()
-        frames.note(pts: 0, changed: true)
-        frames.note(pts: 5, changed: false)
-        let began = ContinuousClock.now
+        let began = CMTime(value: 100, timescale: 1)
+        frames.noteHost(began, observed: began, changed: true)
+        frames.note(pts: 105, changed: false)
         var decision = StudioStopDecision(), driver = StudioStopDriver()
         driver.streamStarted = true
-        decision.request(starting: false, at: began + .seconds(5))
+        decision.request(starting: false, at: CMTime(value: 105, timescale: 1))
         let firstAttempt = driver.next(stopped: false)
         let first = try #require(firstAttempt)
         let failed = driver.complete(first, success: false)
         #expect(failed == .unconfirmed)
-        decision.request(starting: false, at: began + .seconds(25))
+        decision.request(starting: false, at: CMTime(value: 125, timescale: 1))
         let secondAttempt = driver.next(stopped: false)
         let retry = try #require(secondAttempt)
         let confirmed = driver.complete(retry, success: true)
         #expect(confirmed == .confirmed)
-        let elapsed = try #require(decision.interval(since: began))
+        let elapsed = try #require(decision.interval(submitted: began, frames: frames))
         #expect(elapsed == 5)
         let overrun = try await StudioScreenEngine.assess(ref, elapsed: elapsed, frames: frames)
         #expect(overrun.phase == .pastStop)
         #expect(overrun.seconds == 25)
         #expect(staging.recoveryDirectory != nil)
         #expect(!FileManager.default.fileExists(atPath: destination.path))
-        frames.note(pts: 25, changed: false)
+        frames.note(pts: 125, changed: false)
         #expect(try await StudioScreenEngine.assess(ref, elapsed: 25, frames: frames).phase == .verified)
+        // Keep all sample timing and byte counts, but replace the final P picture
+        // with a legal filler NAL carrying no picture. No real recording is used.
+        var missingPicture = fixture
+        let last = Data([0, 0, 0, 6, 0x41, 0x9b, 0, 0x15, 0xf2, 0xc0])
+        let range = try #require(missingPicture.range(of: last, options: .backwards))
+        missingPicture.replaceSubrange(range, with: [0, 0, 0, 6, 0x0c, 0xff, 0xff, 0xff, 0xff, 0x80])
+        let filler = folder.appendingPathComponent("no-last-picture.mp4")
+        try missingPicture.write(to: filler)
+        let damaged = try? await StudioScreenEngine.assess(filler, elapsed: 25, frames: frames)
+        #expect(damaged?.phase != .verified)
+
     }
 
     // Synthetic 32×24 testsrc2, 3 H.264 frames at 4 fps; only the movie/edit
@@ -99,7 +151,10 @@ import Testing
         gate.request(starting: false)
         gate.finished = true; gate.stopped = true
         #expect(gate.intent == .cancel)
-        #expect(gate.interval(since: .now - .seconds(1)) == nil)
+        var frames = StudioFrameEvidence()
+        let began = CMTime(value: 1, timescale: 1)
+        frames.noteHost(began, observed: began, changed: true)
+        #expect(gate.interval(submitted: began, frames: frames) == nil)
         #expect(!gate.canPublish)
     }
 
