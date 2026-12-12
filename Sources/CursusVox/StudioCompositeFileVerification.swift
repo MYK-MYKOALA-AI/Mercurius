@@ -2,7 +2,7 @@ import Foundation
 import CursusCore
 @preconcurrency import AVFoundation
 
-/// The original silent screen verifier is unchanged. A composite may contain precisely one
+/// The silent and audio paths share strict video verification. A composite may contain precisely one
 /// H.264 video and, only when one or both audio lanes were deliberately admitted, one stereo AAC.
 /// Gate runs on the pinned staging file, off the UI actor; no source selection or recording.
 enum StudioCompositeFileVerification {
@@ -27,10 +27,12 @@ enum StudioCompositeFileVerification {
         guard ad.count==1,let audioDesc=ad.first,CMFormatDescriptionGetMediaSubType(audioDesc)==kAudioFormatMPEG4AAC,
               let format=CMAudioFormatDescriptionGetStreamBasicDescription(audioDesc)?.pointee,
               format.mSampleRate==48000,format.mChannelsPerFrame==2 else{return false}
-        for track in [v,a] {
-            let range=try await track.load(.timeRange)
-            guard StudioMediaCoverage.covers(elapsed:elapsed,start:range.start.seconds,duration:range.duration.seconds) else{return false}
-        }
+        let audioRange = try await a.load(.timeRange)
+        guard StudioMediaCoverage.covers(elapsed: elapsed, start: audioRange.start.seconds,
+                                         duration: audioRange.duration.seconds) else { return false }
+        let video = try await StudioScreenEngine.assessVideo(asset, track: v, seconds: duration,
+                                                            elapsed: elapsed, frames: frames)
+        guard video.phase == .verified else { return false }
         let checkpoints=Set([0.0,elapsed/2,elapsed]+frames.checkpoints.map{min(elapsed,max(0,$0))})
         for t in checkpoints.sorted() {
             try Task.checkCancellation()
@@ -40,12 +42,11 @@ enum StudioCompositeFileVerification {
         let gen=AVAssetImageGenerator(asset:asset);gen.maximumSize=CGSize(width:64,height:64)
         let tolerance=CMTime(seconds:0.1,preferredTimescale:600)
         gen.requestedTimeToleranceBefore=tolerance;gen.requestedTimeToleranceAfter=tolerance
-        for t in [0.0,elapsed/2,max(0,elapsed-min(0.08,elapsed/2))] {
-            try Task.checkCancellation()
-            let decoded=try await gen.image(at:CMTime(seconds:t,preferredTimescale:600))
-            guard decoded.image.width>0,decoded.image.height>0,abs(decoded.actualTime.seconds-t)<=0.11 else{return false}
-        }
-        return true
+        // The strict first and final probes are shared with the silent path above.
+        // Keep the composite's additional interior playback check.
+        try Task.checkCancellation()
+        let middle = try await gen.image(at: CMTime(seconds: elapsed/2, preferredTimescale: 600))
+        return middle.image.width > 0 && middle.image.height > 0 && abs(middle.actualTime.seconds - elapsed/2) <= 0.11
     }
     private static func backed(_ asset:AVURLAsset,_ track:AVAssetTrack,_ position:Double,elapsed:Double,pcm:Bool)throws->Bool {
         let lo=max(0,position-0.25), hi=min(elapsed+0.25,position+0.25)

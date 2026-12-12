@@ -665,6 +665,13 @@ final class StudioScreenEngine {
         guard playable, seconds.isFinite, seconds > 0, video.count == 1, let track = video.first, audio.isEmpty else {
             return .init(phase: .mediaStructure)
         }
+        return try await assessVideo(asset, track: track, seconds: seconds, elapsed: elapsed, frames: frames)
+    }
+
+    /// Both callers have validated the allowed track set and asset container.
+    /// A permitted AAC track never weakens the video endpoint requirements.
+    nonisolated static func assessVideo(_ asset: AVURLAsset, track: AVAssetTrack, seconds: Double,
+                                         elapsed: Double, frames: StudioFrameEvidence) async throws -> StudioFileAssessment {
         let range = try await track.load(.timeRange)
         guard StudioMediaCoverage.withinStop(elapsed: elapsed, end: seconds),
               StudioMediaCoverage.withinStop(elapsed: elapsed, end: range.end.seconds),
