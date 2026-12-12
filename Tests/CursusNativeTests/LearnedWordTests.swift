@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import CursusCore
 @testable import CursusVox
@@ -24,7 +25,28 @@ import CursusCore
     #expect(saved.replacements["vassal"] == "Vercel")
 }
 
-@MainActor @Test func commonWordsAreRecognisedByTheSpellChecker() {
+@MainActor @Test func spellCheckerUsesEnglishAndPreservesCase() {
+    let common = CorrectionWatch.isCommonWord("Monday") { word, language in
+        #expect(word == "Monday")
+        #expect(language == "en")
+        return NSRange(location: NSNotFound, length: 0)
+    }
+    #expect(common)
+}
+
+@MainActor @Test func spellCheckerRejectsFlaggedWords() {
+    for start in [0, 3] {
+        let common = CorrectionWatch.isCommonWord("qzxqzxqzx") { _, _ in
+            NSRange(location: start, length: 3)
+        }
+        #expect(!common)
+    }
+}
+
+// The system service can time out on hosted runners and report no misspelling.
+@MainActor
+@Test(.enabled(if: ProcessInfo.processInfo.environment["CURSUS_TEST_SPELL_CHECKER"] == "1"))
+func commonWordsAreRecognisedByTheSpellChecker() {
     #expect(CorrectionWatch.isCommonWord("blue"))
     // Brand names can enter Apple's dictionary or the user's learned words.
     #expect(!CorrectionWatch.isCommonWord("qzxqzxqzx"))

@@ -69,3 +69,59 @@ struct PillStyle {
                   motion: UserDefaults.standard.string(forKey: "pillMotion"))
     }
 }
+
+/// Static, cached artwork behind Koa. The audio meter and Koa supply the motion.
+/// The same view is used in the real popup and the appearance sample.
+@MainActor final class KoaStage: NSView {
+    private let centreX: CGFloat
+    var theme = PillStyle.Theme.amber {
+        didSet { if theme != oldValue { needsDisplay = true } }
+    }
+
+    init(centreX: CGFloat) {
+        self.centreX = centreX
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier("KoaStage")
+        autoresizingMask = [.width, .height]
+        wantsLayer = true
+        setAccessibilityElement(false)
+    }
+    required init?(coder: NSCoder) { nil }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let c = NSGraphicsContext.current?.cgContext, bounds.height > 0 else { return }
+        let centre = CGPoint(x: centreX, y: bounds.midY)
+        let radius = centreX - 10
+        let accent = theme.color
+        let secondary: NSColor = switch theme {
+        case .amber: NSColor(srgbRed: 1, green: 0.23, blue: 0.38, alpha: 1)
+        case .ocean: NSColor(srgbRed: 0.49, green: 0.36, blue: 1, alpha: 1)
+        case .mint: NSColor(srgbRed: 0.02, green: 0.72, blue: 0.83, alpha: 1)
+        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        func glow(_ at: CGPoint, _ color: NSColor, radius: CGFloat, strength: CGFloat) {
+            let colors = [color.withAlphaComponent(strength).cgColor, color.withAlphaComponent(0).cgColor]
+            guard let gradient = CGGradient(colorsSpace: space, colors: colors as CFArray, locations: nil) else { return }
+            c.drawRadialGradient(gradient, startCenter: at, startRadius: 0, endCenter: at,
+                                 endRadius: radius, options: [])
+        }
+        glow(CGPoint(x: 0, y: 0), secondary, radius: 144, strength: 0.48)
+        glow(centre, accent, radius: 78, strength: 0.38)
+        glow(CGPoint(x: bounds.maxX - 22, y: bounds.maxY + 25), accent, radius: 131, strength: 0.19)
+        // Concentric engraving stays entirely to the left of the transcript.
+        for i in 0..<3 {
+            let r = radius + CGFloat(i) * 3
+            c.setStrokeColor(accent.withAlphaComponent([0.65, 0.24, 0.12][i]).cgColor)
+            c.setLineWidth(i == 0 ? 1 : 0.5)
+            c.strokeEllipse(in: CGRect(x: centre.x - r, y: centre.y - r, width: 2 * r, height: 2 * r))
+        }
+        for angle in [0.89, 3.81] {
+            let x = centre.x + (radius + 3) * cos(angle)
+            let y = centre.y + (radius + 3) * sin(angle)
+            glow(CGPoint(x: x, y: y), accent, radius: 7, strength: 0.75)
+            c.setFillColor(theme.foreground.cgColor)
+            c.fillEllipse(in: CGRect(x: x - 1.2, y: y - 1.2, width: 2.4, height: 2.4))
+        }
+    }
+}

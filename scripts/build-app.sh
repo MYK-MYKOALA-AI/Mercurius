@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds a local developer app; never installs it or reads provider credentials.
 set -eu
-TASK_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+TASK_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$TASK_ROOT"
 [ "$(uname -m)" = arm64 ] || { printf '%s\n' 'Requires an Apple Silicon Mac.' >&2; exit 1; }
 : "${MERCURIUS_SIGNING_IDENTITY:?Set your own Apple Development or Developer ID Application signing identity.}"

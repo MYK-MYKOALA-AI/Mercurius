@@ -30,6 +30,7 @@ import AppKit
 /// A bounded, explicitly started synthetic sample. It never uses the mic,
 /// clipboard, Accessibility capture, network, preferences or actual dictation.
 @MainActor final class PillAppearancePreview: NSView {
+    private let stage = KoaStage(centreX: 39)
     private let koa = KoaView()
     private let wave = Waveform()
     private let status = NSTextField(labelWithString: "Listening · sample")
@@ -50,7 +51,7 @@ import AppKit
         status.font = .systemFont(ofSize: 10.5, weight: .semibold)
         words.font = .systemFont(ofSize: 14, weight: .medium)
         words.maximumNumberOfLines = 3; words.lineBreakMode = .byWordWrapping
-        for v in [koa, wave, status, words] { addSubview(v) }
+        for v in [stage, koa, wave, status, words] { addSubview(v) }
         heightAnchor.constraint(equalToConstant: 100).isActive = true
         setAccessibilityElement(true); setAccessibilityLabel("Popup appearance, simulated sample")
         update(style: .current)
@@ -59,6 +60,7 @@ import AppKit
 
     override func layout() {
         super.layout()
+        stage.frame = bounds
         let textX: CGFloat = 80
         koa.frame = NSRect(x: 8, y: (bounds.height - 62) / 2, width: 62, height: 62)
         status.frame = NSRect(x: textX, y: bounds.height - 25, width: max(0, bounds.width - textX - 86), height: 16)
@@ -70,9 +72,10 @@ import AppKit
         self.style = style
         layer?.backgroundColor = style.theme.surface.cgColor
         layer?.borderColor = style.theme.color.withAlphaComponent(0.28).cgColor
-        status.textColor = style.theme.foreground.withAlphaComponent(0.8)
+        status.textColor = style.theme.tentative
         words.textColor = style.theme.foreground
-        wave.color = style.theme.color
+        stage.theme = style.theme
+        wave.theme = style.theme
         koa.motionAmount = style.motion.amount
         stop()
     }

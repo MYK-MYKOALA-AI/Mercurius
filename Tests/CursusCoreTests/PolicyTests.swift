@@ -934,3 +934,31 @@ private actor DeliveryGate {
     #expect(!h.policy.drainActions().contains { if case .outcome(_, .pasteConfirmed) = $0 { true } else { false } })
     #expect(h.policy.lastOutcomes.last != .pasteConfirmed)
 }
+
+@MainActor @Test func listenerInterruptionForgetsHeldModifiersAndConsumedSpace() {
+    let h = Harness()
+    let enabled = h.policy.listener
+    let down = KeyEvent.flags(fn: true, control: false, option: false)
+    h.policy.key(down, context: h.context)
+    #expect(h.policy.key(.spaceDown(repeated: false), context: h.context))
+    h.policy.setListener(Listener())
+    h.policy.setListener(enabled)
+    #expect(!h.policy.key(.spaceUp, context: h.context))
+    h.policy.key(down, context: h.context)
+    #expect(h.policy.isActive)
+}
+
+@MainActor @Test func unclaimedShortcutCannotToggleOrCancelDictation() {
+    let h = Harness()
+    h.policy.key(.flags(fn: true, control: false, option: false), context: h.context)
+    #expect(h.policy.state == .startingHeld)
+    #expect(!h.policy.key(.spaceDown(repeated: false), context: h.context, claim: { false }))
+    #expect(!h.policy.key(.escape(repeated: false), context: h.context, claim: { false }))
+    #expect(h.policy.state == .startingHeld)
+    h.policy.discardStaleGesture()
+    #expect(!h.policy.isActive && h.policy.listener.selected)
+    h.policy.key(.flags(fn: true, control: false, option: false), context: h.context)
+    #expect(h.policy.key(.spaceDown(repeated: false), context: h.context, claim: { true }))
+    h.policy.discardStaleGesture()
+    #expect(h.policy.state == .startingToggle)
+}

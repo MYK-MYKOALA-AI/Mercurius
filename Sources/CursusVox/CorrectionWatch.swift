@@ -151,9 +151,14 @@ import CursusCore
     // Ordinary English per the system spell checker, as the user spelled it:
     // "blue" and "Monday" are words, "Vercel" is a name.
     static func isCommonWord(_ word: String) -> Bool {
-        let miss = NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0, language: "en",
-                                                       wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
-        return miss.location == NSNotFound
+        isCommonWord(word) { text, language in
+            NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: language,
+                                                wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
+        }
+    }
+
+    static func isCommonWord(_ word: String, checkSpelling: (String, String) -> NSRange) -> Bool {
+        checkSpelling(word, "en").location == NSNotFound
     }
 }
 

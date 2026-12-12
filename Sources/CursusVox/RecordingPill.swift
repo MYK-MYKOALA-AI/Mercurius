@@ -57,7 +57,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     var thinking = false {
         didSet { if thinking != oldValue { time = 0; needsDisplay = true } }
     }
-    var color = RecordingPill.accent
+    var theme = PillStyle.Theme.amber { didSet { needsDisplay = true } }
+    var color: NSColor { theme.color }
     var motionReduced = false { didSet { needsDisplay = true } }
     var matrixHistory: [CGFloat] { shown } // ordinary rendering tests
     nonisolated static func level(_ rms: Float) -> CGFloat {
@@ -105,6 +106,17 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         let dx = bounds.width / 19, dy = bounds.height / 7
         let gap = min(1.3, dx * 0.28, dy * 0.28)
         for (column, values) in cells.enumerated() {
+            if theme != .mint && !motionReduced && !thinking {
+                let index = column - (Self.columns - shown.count)
+                let amplitude = shown.indices.contains(index) ? shown[index] : 0
+                let h = max(2, amplitude * bounds.height)
+                let width = theme == .amber ? dx * 0.69 : dx * 0.46
+                let bar = CGRect(x: (CGFloat(column) + 0.5) * dx - width / 2,
+                                 y: bounds.midY - h / 2, width: width, height: h)
+                color.withAlphaComponent(0.32 + 0.68 * amplitude).setFill()
+                NSBezierPath(roundedRect: bar, xRadius: width / 2, yRadius: width / 2).fill()
+                continue
+            }
             for (row, alpha) in values.enumerated() {
                 let rect = NSRect(x: CGFloat(column) * dx + gap / 2, y: CGFloat(row) * dy + gap / 2,
                                   width: max(0, dx - gap), height: max(0, dy - gap))
@@ -168,6 +180,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     let panel: PillPanel
     private let root = NSView()
     private let capsule = NSView()
+    private let stage = KoaStage(centreX: 45)
     private let bubble = NSView()
     private let koa = KoaView()
     private let wave = Waveform()
@@ -193,10 +206,26 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     var capsuleFrame: NSRect { capsule.frame }
     private var targetFrame: NSRect?
     private var placementAvailable = true
+    private var presented = false
+    private var waitingForStableFrame = false
+    private var firstSafeFrame: (anchor: PillPlacement, size: CGSize, expiry: ContinuousClock.Instant)?
     // The empty room left of the capsule that balances the bubble on its right.
     private var overhang: CGFloat = 0
-    // The text cursor's line on screen (Cocoa coordinates). nil: the popup sits bottom-centre.
-    var anchor: NSRect? { didSet { if content != nil, anchor != oldValue { layout() } } }
+    // A nil sample suppresses the visual until a fresh answer. A successful,
+    // empty sample means that only the mouse and visible screen are known.
+    var placementSource: (@MainActor () async -> PillPlacement?)?
+    var orderPanel: (NSPanel) -> Void = { $0.orderInOnActiveSpace(behavior: RecordingPill.spaces) }
+    var visibleAreas: () -> [CGRect] = { NSScreen.screens.map(\.visibleFrame) }
+    var pointer: () -> CGPoint = { NSEvent.mouseLocation }
+    private var initialPointer = CGPoint.zero
+    private var placementTask: Task<Void, Never>?
+    private var sampleAfter: TimeInterval = 0
+    var placementClock: () -> ContinuousClock.Instant = { .now }
+    private var sampleExpiry: ContinuousClock.Instant?
+    private var sampleCurrent: Bool {
+        placementSource == nil || sampleExpiry.map { placementClock() < $0 } == true
+    }
+    private(set) var placement: PillPlacement? = PillPlacement()
     private(set) var content: PillContent?
     var thinkingCloudVisible: Bool { !cloud.isHidden }   // tests
     var thinkingCloudMoving: Bool { cloud.isMoving }     // tests
@@ -229,8 +258,6 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     static let koaBeside: CGFloat = 92
     // Room the thought cloud needs above Koa's head.
     static let cloudRise: CGFloat = 26
-    // Below or above the text line, never on it.
-    nonisolated static let anchorGap: CGFloat = 12
     // The tallest the popup gets: the capsule plus the thought cloud (132) or a three-line bubble beside Koa (~131).
     // Below the caret the capsule sits this far down, so the popup grows upward without ever reaching the line.
     nonisolated static let tallest: CGFloat = 148
@@ -261,9 +288,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         capsule.layer?.shadowRadius = 10; capsule.layer?.shadowOffset = CGSize(width: 0, height: -3)
         result.font = Self.textFont; result.textColor = .white
         result.lineBreakMode = .byWordWrapping; result.maximumNumberOfLines = Self.maxLines
-        stateLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        stateLabel.font = .systemFont(ofSize: 12, weight: .bold)
         stateLabel.lineBreakMode = .byTruncatingTail
-        for view in [koa, wave, result, stateLabel] { capsule.addSubview(view) }
+        for view in [stage, koa, wave, result, stateLabel] { capsule.addSubview(view) }
         capsule.clipsToBounds = true
 
         // Bubble: near-opaque dark above the capsule, live words wrapping to three lines.
@@ -295,12 +322,13 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         style = selected
         Self.accent = style.theme.color
         capsule.layer?.backgroundColor = style.theme.surface.cgColor
-        capsule.layer?.borderColor = style.theme.color.withAlphaComponent(0.22).cgColor
+        stage.theme = style.theme
+        capsule.layer?.borderColor = style.theme.color.withAlphaComponent(0.43).cgColor
         result.textColor = style.theme.foreground
-        stateLabel.textColor = style.theme.foreground.withAlphaComponent(0.78)
+        stateLabel.textColor = style.theme.tentative
         wave.motionReduced = motionReduced
         stillMotion = style.motion == .still
-        wave.color = style.theme.color
+        wave.theme = style.theme
         cloud.color = style.theme.color
         koa.motionAmount = style.motion.amount
         koa.reduceMotion = { [weak self] in self?.motionReduced ?? true }
@@ -315,6 +343,15 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     func show(_ value: PillContent, now: TimeInterval) {
         let changed = content != value
         let fresh = content == nil || (changed && value == .starting)
+        if fresh || (changed && value.isTerminal) { invalidatePlacement() }
+        if fresh || value != .transcribing {
+            waitingForStableFrame = false
+            firstSafeFrame = nil
+        }
+        if fresh {
+            presented = false
+            initialPointer = pointer()
+        }
         if changed {
             if content == nil || (!value.isTerminal && content?.isTerminal == true) || value == .starting {
                 successCelebrated = false
@@ -341,18 +378,19 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             default: hideAt = nil
             }
         }
-        // A disconnected display or restored window frame can leave an active
-        // popup outside every visible screen even while its content is unchanged.
-        if !NSScreen.screens.isEmpty,
-           !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(panel.frame) }) {
-            layout()
-        }
+        if !changed { resize(capsule.frame.size) }
+        samplePlacement(now: now)
+        present(fresh: fresh)
+    }
+
+    private func present(fresh: Bool) {
         // After sleep, wake or a Space change AppKit can still call the panel visible
         // while WindowServer has dropped it, so every new session orders it in again.
         guard placementAvailable else { panel.orderOut(nil); stopAnimating(); stopEffects(); return }
         if !panel.isVisible || fresh || !panel.isOnActiveSpace {
-            if !panel.isVisible { panel.alphaValue = 0 }
-            panel.orderInOnActiveSpace(behavior: Self.spaces)
+            if !panel.isVisible { panel.alphaValue = presented ? 1 : 0 }
+            presented = true
+            orderPanel(panel)
         }
         if fresh { confirmOnScreen() }
         // Also cancels a fade-out still running from the last result.
@@ -404,6 +442,22 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             return ["too short", "no speech", "nothing", "didn't hear", "silence"].contains(where: lowered.contains) ? .shrug : .oops
         }
     }
+    // Focus can change while the recording state stays the same. Updating only
+    // this row keeps the live words, animation and timers intact.
+    func updatePasteFocus(_ focus: PasteFocus?) {
+        let state: String
+        switch content {
+        case .starting: state = "Starting"
+        case .listening: state = "Listening"
+        case .transcribing: state = "Processing"
+        default: return
+        }
+        let title = focus.map { state + " · Auto-Paste: " + $0.name } ?? state
+        guard stateLabel.stringValue != title else { return }
+        stateLabel.stringValue = title
+        capsule.setAccessibilityValue(title)
+    }
+
     // Words heard so far: settled ones bright, ones still changing dimmer.
     func preview(settled: String, volatile: String, unavailable: LivePreview.Unavailable? = nil) {
         guard content == .listening || content == .starting else { return }
@@ -411,23 +465,72 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         if settled.isEmpty && volatile.isEmpty && unavailable == nil { return }
         spoken = (settled, volatile)
         previewNotice = unavailable?.message ?? ""
-        layout()
+        // A partial result changes only the words inside the fixed recording panel.
+        if !sampleCurrent { updatePosition() }
+        layoutPreview(listening: true)
     }
     func tick(now: TimeInterval) {
-        if let hideAt, now >= hideAt { hide() }
+        guard content != nil else { return }
+        if let hideAt, now >= hideAt { hide(); return }
+        samplePlacement(now: now)
+        // A hidden panel has no animation loop. Retry geometry only for an
+        // active message so a previously obstructed panel can reappear.
+        if !placementAvailable { updatePosition() }
     }
+
+    func invalidatePlacement() {
+        guard placementSource != nil else { return }
+        placementTask?.cancel(); placementTask = nil
+        sampleAfter = 0; sampleExpiry = nil
+        placement = nil; targetFrame = nil
+        if content != nil { resize(capsule.frame.size) }
+    }
+
+    private func samplePlacement(now: TimeInterval) {
+        guard let placementSource else { return }
+        if placement != nil && !sampleCurrent {
+            placement = nil; resize(capsule.frame.size)
+        }
+        guard now >= sampleAfter, placementTask == nil else { return }
+        sampleAfter = now + 0.15
+        let deadline = placementClock().advanced(by: .milliseconds(300))
+        placementTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            let value = await placementSource()
+            guard !Task.isCancelled, let self, self.content != nil else { return }
+            self.placementTask = nil
+            self.sampleExpiry = deadline
+            self.placement = self.sampleCurrent ? value : nil
+            self.updatePosition()
+        }
+    }
+
+    private func updatePosition() {
+        let wasAvailable = placementAvailable
+        resize(capsule.frame.size)
+        if !wasAvailable && placementAvailable { present(fresh: true) }
+    }
+
     func hide(caller: StaticString = #fileID, line: Int = #line) {
         // Only a hide that removes something: Secure Input calls this on every poll while a screen is locked.
         if content != nil { PillTrace.log.notice("hide from \(caller, privacy: .public):\(line, privacy: .public)") }
-        hideAt = nil; content = nil; spoken = ("", ""); said = ""; detail = ""; previewNotice = ""; anchor = nil
+        hideAt = nil; content = nil; spoken = ("", ""); said = ""; detail = ""; previewNotice = ""
+        invalidatePlacement()
+        placement = placementSource == nil ? PillPlacement() : nil
+        targetFrame = nil
         onScreenCheck?.cancel(); onScreenCheck = nil
         // Dictated text leaves the screen and the accessibility tree with the card.
+        stateLabel.stringValue = ""
         words.stringValue = ""; result.stringValue = ""; capsule.setAccessibilityValue(nil); bubble.setAccessibilityValue(nil)
         stopAnimating()
         // The confetti finishes on its own (about a second) after a quick result has gone.
         stopEffects(keepConfetti: true)
         bubbleShown = false
         bubble.isHidden = true; cloud.isHidden = true
+        if placementSource != nil {
+            // A fading shell can still cover a field after placement checks stop.
+            panel.orderOut(nil); panel.alphaValue = 0; wave.reset(); return
+        }
         guard panel.isVisible else { wave.reset(); return }
         fading = true
         NSAnimationContext.runAnimationGroup({ context in
@@ -446,8 +549,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             fading = false; panel.orderOut(nil); panel.alphaValue = 0; wave.reset()
             return
         }
+        invalidatePlacement()
         layout()
-        if placementAvailable { panel.orderInOnActiveSpace(behavior: Self.spaces) } else { panel.orderOut(nil) }
+        if placementAvailable { orderPanel(panel) } else { panel.orderOut(nil) }
     }
     func visibilityReport() -> PillVisibility {
         PillVisibility(isVisible: panel.isVisible, onActiveSpace: panel.isOnActiveSpace, onScreen: Self.isOnScreen(panel),
@@ -482,8 +586,10 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         onScreenCheck = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
             guard let self, self.content != nil, self.placementAvailable, !self.fading, !Self.isOnScreen(self.panel) else { return }
+            self.updatePosition()
+            guard self.placementAvailable else { return }
             self.panel.orderOut(nil)
-            self.panel.orderInOnActiveSpace(behavior: Self.spaces)
+            self.orderPanel(self.panel)
         }
     }
     // Draws the final frame without waiting for animation (offscreen renders).
@@ -523,7 +629,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             stateLabel.stringValue = "Needs attention"; result.stringValue = text
             capsule.setAccessibilityValue(text)
         case .blockedDelivery:
-            stateLabel.stringValue = "Copy available"; result.stringValue = PillDisplay.blockedMessage
+            stateLabel.stringValue = "Review in Activity"; result.stringValue = PillDisplay.blockedMessage
             capsule.setAccessibilityValue(PillDisplay.blockedMessage)
         }
         said = result.stringValue
@@ -565,6 +671,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         let height = terminal ? min(Self.tallest, max(Self.capsuleHeight, 43 + Self.measure(fittedResult).height)) : Self.capsuleHeight
         if terminal { result.attributedStringValue = fittedResult }
         capsule.frame = NSRect(x: 0, y: 0, width: Self.listeningWidth, height: height)
+        stage.frame = capsule.bounds
         koa.frame = NSRect(x: 9, y: (height - Self.koaSize) / 2,
                            width: Self.koaSize, height: Self.koaSize)
         stateLabel.frame = NSRect(x: Self.koaBeside, y: height - 27,
@@ -573,6 +680,12 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         wave.isHidden = !listening && !processing
         wave.motionReduced = motionReduced
         cloud.stop(); cloud.isHidden = true; updateShimmer(on: false, width: Self.listeningWidth)
+        layoutPreview(listening: listening)
+        result.frame = NSRect(x: Self.koaBeside, y: 9, width: Self.textWidth, height: height - 43)
+        resize(NSSize(width: Self.listeningWidth, height: height))
+    }
+
+    private func layoutPreview(listening: Bool) {
         let text = spokenText()
         let preview = listening && text.length == 0 && !previewNotice.isEmpty
             ? NSAttributedString(string: previewNotice, attributes: [.foregroundColor: style.theme.foreground, .font: Self.textFont]) : text
@@ -591,8 +704,6 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         } else {
             bubble.frame = .zero; words.stringValue = ""; bubble.setAccessibilityValue(nil)
         }
-        result.frame = NSRect(x: Self.koaBeside, y: 9, width: Self.textWidth, height: height - 43)
-        resize(NSSize(width: Self.listeningWidth, height: height))
     }
     private func spokenText() -> NSAttributedString {
         let text = NSMutableAttributedString()
@@ -669,42 +780,33 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         return NSSize(width: min(textWidth, ceil(size.width)), height: ceil(size.height))
     }
 
-    // The panel keeps its bottom edge and grows upward. Only content opacity animates.
+    // Reposition atomically; never animate a path through the editor.
     private func resize(_ size: NSSize) {
-        let point = anchor.map { NSPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { $0.frame.contains(point) } ?? NSScreen.main
-        guard let area = screen?.visibleFrame,
-              let position = Self.safeOrigin(for: size, anchor: anchor, area: area) else {
-            placementAvailable = false; targetFrame = nil; panel.orderOut(nil); return
+        if !sampleCurrent { placement = nil }
+        guard let placement, let frame = placement.frame(size: size, areas: visibleAreas(),
+                                                         pointer: initialPointer, previous: targetFrame) else {
+            firstSafeFrame = nil
+            if placementAvailable {
+                if presented && content == .transcribing { waitingForStableFrame = true }
+                panel.orderOut(nil); stopAnimating(); stopEffects()
+            }
+            placementAvailable = false; targetFrame = nil
+            return
+        }
+        // An editor can briefly disappear between AX observations. Hide at
+        // once, but don't flash back on a single good answer. Repeated layout
+        // passes over one sample are not independent evidence.
+        if waitingForStableFrame, let expiry = sampleExpiry {
+            guard let first = firstSafeFrame, first.anchor == placement, first.size == size, first.expiry != expiry else {
+                firstSafeFrame = (placement, size, expiry)
+                return
+            }
+            waitingForStableFrame = false
+            firstSafeFrame = nil
         }
         placementAvailable = true
-        let frame = NSRect(origin: position, size: size)
         targetFrame = frame
         if panel.frame != frame { panel.setFrame(frame, display: true) }
-    }
-    // The complete panel, including room for its shadow, must fit on one display.
-    // A known caret's horizontal line stays clear. When neither vertical side fits,
-    // suppress only the visual panel; dictation/recovery continue independently.
-    nonisolated static func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPoint? {
-        let margin: CGFloat = 14, shadow: CGFloat = 14
-        guard size.width > 0, size.height > 0, size.width + 2 * margin <= area.width,
-              size.height + 2 * margin <= area.height else { return nil }
-        let caret = anchor.map { NSRect(x: $0.minX, y: $0.minY, width: max(1, $0.width), height: max(1, $0.height)) }
-        guard let anchor = caret, area.intersects(anchor) else {
-            return NSPoint(x: area.midX - size.width / 2,
-                           y: min(area.minY + max(margin, 18), area.maxY - size.height - margin))
-        }
-        let x = min(max(anchor.midX - size.width / 2, area.minX + margin), area.maxX - size.width - margin)
-        let gap = anchorGap + shadow
-        let below = floor(anchor.minY - gap - size.height)
-        if below >= area.minY + margin { return NSPoint(x: x, y: below) }
-        let above = ceil(anchor.maxY + gap)
-        if above + size.height <= area.maxY - margin { return NSPoint(x: x, y: above) }
-        return nil
-    }
-    // AX reports screen rectangles from the primary display's top-left corner; Cocoa from its bottom-left.
-    nonisolated static func cocoaRect(fromAX rect: CGRect, primaryTop: CGFloat) -> NSRect {
-        NSRect(x: rect.minX, y: primaryTop - rect.maxY, width: rect.width, height: rect.height)
     }
 
     // 30 updates per second while visible; the source clips contain 24 frames per second.
@@ -731,10 +833,13 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     // One frame: the bars or dots, Koa, and Koa saying the result a few characters at a time.
     func animationFrame(now: TimeInterval) {
         guard content != nil, panel.isVisible else { stopAnimating(); stopEffects(); return }
+        updatePosition()
+        guard placementAvailable else { return }
         wave.motionReduced = motionReduced
         if motionReduced { stopEffects(); wave.settle() } else { wave.frame() }
         koa.advance(now: now)
     }
+    var shownState: String { stateLabel.stringValue }
     var shownResult: String { result.stringValue }   // what Koa has said so far (tests)
     var resultWidth: CGFloat { result.frame.width }   // tests
 }

@@ -20,7 +20,16 @@ public struct RecoveryConfiguration: Codable, Equatable, Sendable {
     public static let recovered = RecoveryConfiguration(engine: .local, speechModel: "", cleanupEnabled: false)
     public static func retryConfiguration(stored: RecoveryConfiguration?, current: RecoveryConfiguration,
                                           useCurrent: Bool) -> RecoveryConfiguration {
-        if useCurrent { return current }
-        return stored ?? recovered
+        // A saved local cleanup flag may have been inherited from a cloud
+        // preset in an older build. It is not permission to upload this text.
+        if var local = stored, local.engine == .local {
+            if useCurrent, local.writingStyle != "strict", current.engine == .local,
+               current.cleanupEnabled, current.cleanupModel?.isEmpty == false {
+                return current
+            }
+            local.cleanupEnabled = false
+            return local
+        }
+        return useCurrent ? current : stored ?? recovered
     }
 }
