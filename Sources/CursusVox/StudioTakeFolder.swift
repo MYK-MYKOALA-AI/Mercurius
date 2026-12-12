@@ -62,6 +62,30 @@ enum StudioTakeFolder {
                 a.st_uid==geteuid() && a.st_mode & 0o7777==0o600
         }
     }
+    /// Counts payload bytes only. Split oversized buffers (including optional
+    /// captions) so a write cannot jump over a capacity checkpoint.
+    struct CopyMeter {
+        private static let stride = 4 * 1_048_576
+        private(set) var remaining: Int64 = 0
+        private var untilCheck = stride
+        init(_ lengths: [Int64]) throws {
+            for count in lengths {
+                let (sum, overflow) = remaining.addingReportingOverflow(count)
+                guard count >= 0, !overflow else { throw Failure.storage }
+                remaining = sum
+            }
+        }
+        func nextWrite(_ requested: Int) -> Int { min(requested, untilCheck) }
+        mutating func account(_ count: Int) throws -> Bool {
+            guard count > 0, count <= untilCheck, Int64(count) <= remaining else { throw Failure.storage }
+            remaining -= Int64(count)
+            untilCheck -= count
+            guard untilCheck == 0 else { return false }
+            untilCheck = Self.stride
+            return true
+        }
+    }
+
     /// All files are immutable copies, verified before one exclusive rename. The caller's
     /// verified files remain in place on success, collision, cancellation or storage failure.
     static func publish(sessionID:UUID,to destination:Destination,recording:VerifiedMedia,
@@ -92,15 +116,9 @@ enum StudioTakeFolder {
         guard parent.missing(final) else {throw Failure.occupied}
         // All media are copied. Reserve the remaining payload, not just the destination
         // directory, and keep the source untouched if space changes after verification.
-        var remaining: Int64 = 0, sinceCheck: Int64 = 0
-        for count in [recording.stamp.bytes, wav?.stamp.bytes ?? 0, Int64(srt?.count ?? 0)] {
-            let (sum, overflow) = remaining.addingReportingOverflow(count)
-            guard count >= 0, !overflow else { throw Failure.storage }
-            remaining = sum
-        }
+        var meter = try CopyMeter([recording.stamp.bytes, wav?.stamp.bytes ?? 0, Int64(srt?.count ?? 0)])
         func checkSpace() throws {
-            guard StudioRecordingBudget.canCopy(remaining, free: available(parent.fd)) else { throw Failure.storage }
-            sinceCheck = 0
+            guard StudioRecordingBudget.canCopy(meter.remaining, free: available(parent.fd)) else { throw Failure.storage }
         }
         try checkSpace()
         func newDirectory(_ name:String,in p:SafeFolder)throws->SafeFolder {
@@ -136,11 +154,10 @@ enum StudioTakeFolder {
         func write(_ item:Output, _ bytes:UnsafeRawBufferPointer)throws {
             var i=0
             while i<bytes.count {
-                let n=Darwin.write(item.fd,bytes.baseAddress!.advanced(by:i),bytes.count-i)
+                let n=Darwin.write(item.fd,bytes.baseAddress!.advanced(by:i),meter.nextWrite(bytes.count-i))
                 if n<0 && errno==EINTR {continue}
-                guard n>0 else {throw Failure.storage};i+=n
-                remaining -= Int64(n); sinceCheck += Int64(n)
-                if sinceCheck >= 4 * StudioRecordingBudget.mib { try checkSpace() }
+                if try meter.account(n) { try checkSpace() }
+                i += n
             }
         }
         // Never load a recording into RAM. pread leaves the verifier's shared open-file
@@ -188,7 +205,7 @@ enum StudioTakeFolder {
             return true
         }
         try checkpoint()
-        guard remaining == 0, intact(hidden) else { throw Failure.changed }
+        guard meter.remaining == 0, intact(hidden) else { throw Failure.changed }
         try checkSpace()
         // The final admission handshake linearizes cancellation without blocking the UI on disk I/O.
         guard beginCommit() else {throw Failure.interrupted}

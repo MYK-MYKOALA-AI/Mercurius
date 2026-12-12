@@ -28,6 +28,20 @@ import Testing
         var final:URL {output.appendingPathComponent("Take-"+run.uuidString)}
         func names()throws->[String] {try fm.contentsOfDirectory(atPath:output.path)}
     }
+    @Test func copyCheckpointCannotBeSkippedByOneLargeBuffer() throws {
+        // Simulate the byte counts only; no actual 4 MiB allocation or disk pressure.
+        let stride = 4 * 1_048_576
+        var meter = try Export.CopyMeter([Int64(stride - 1), Int64(stride + 2)])
+        let early = try meter.account(stride - 1)
+        #expect(!early && meter.nextWrite(stride + 2) == 1)
+        let first = try meter.account(1)
+        #expect(first && meter.remaining == Int64(stride + 1))
+        #expect(meter.nextWrite(stride + 1) == stride)
+        let second = try meter.account(stride)
+        #expect(second && meter.remaining == 1)
+        #expect(throws: Export.Failure.self) { try meter.account(2) }
+        #expect(throws: Export.Failure.self) { try Export.CopyMeter([.max, 1]) }
+    }
     @Test func copyReservesAllSourcesAndRechecksBeforeCommit() throws {
         let f = try Fixture()
         let movie = try f.media(.recording, "abc"), voice = try f.media(.voice, "xy")

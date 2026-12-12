@@ -139,6 +139,25 @@ import Testing
         #expect(c.status == .saved(dest))
         #expect(screen.starts==1 && screen.stops==1 && cam.starts==1 && cam.stops==1)
     }
+    @Test func waitingForFirstFrameDoesNotTriggerAFalseSizeFailure() async throws {
+        let (dest, plan, screen, clock) = try setup()
+        defer { try? FileManager.default.removeItem(at: dest.deletingLastPathComponent()) }
+        screen.waitForStart = true
+        let c = StudioCompositeSessionCoordinator(screen: screen, availability: { .init(sources: [.window(42)]) },
+            visibleStop: { true }, hostClock: { clock.host },
+            budget: .init(available: { _ in 2_000_000_000 }), writerFactory: fixtureWriter)
+        let request = Task { try await c.start(plan: plan, destination: dest, sourceWidth: 64, sourceHeight: 64) }
+        try await waitUntil { screen.startReply != nil }
+        // Let two watcher ticks inspect the actual tiny writer before its first frame.
+        try await Task.sleep(for: .milliseconds(475))
+        #expect(c.status == .starting && screen.stops == 0 && screen.activations == 0)
+        screen.allowStart()
+        try await request.value
+        #expect(c.status == .recording)
+        c.cancel()
+        try await waitUntil { c.status == .cancelled }
+        #expect(screen.stops == 1 && !c.mayBeCapturing && !FileManager.default.fileExists(atPath: dest.path))
+    }
     @Test func elapsedLimitRequestsOneStopAndWaitsForAcknowledgement() async throws {
         let (dest, plan, screen, clock) = try setup()
         defer { try? FileManager.default.removeItem(at: dest.deletingLastPathComponent()) }
