@@ -82,8 +82,9 @@ import CursusCore
     var count: Int { items.count }
     func item(_ id: UUID) -> Item? { items.first { $0.id == id } }
     // Returns once the items kept from earlier runs are in the list.
+    func waitForIndex() async { await loading?.value }
     func ready() async {
-        await loading?.value
+        await waitForIndex()
         await refreshPlaceholderTitles()
     }
     // Returns once everything asked of the disk so far is done (tests).

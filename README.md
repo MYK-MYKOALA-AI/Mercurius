@@ -16,6 +16,9 @@ Mercurius is a native macOS dictation app from [MyKoala](https://mykoala.com.au/
 
 Hold the configured dictation shortcut, speak, and release. Mercurius recognises your speech, optionally cleans up the transcript, and delivers it to the focused editor or keeps it available to copy. Koa and a waveform show recording progress.
 
+**Text from a screen region:** Press Fn+T (or the configured capture chord), then drag over text in the original front window. Escape or right-click cancels without copying or saving. Vision reads only the selected area on this Mac; it refuses a selection if window metadata shows an overlap or cannot confirm the selected area is unobstructed. It does not fall back to reading the full window. The result goes to Mercurius Clipboard and, by default, the system pasteboard. If you copy something else during selection or recognition, Mercurius keeps your selection in the app instead of replacing the newer copy. Turn off **Also copy captured text** to keep it in Mercurius only. Fn+W remains the separate structured window-clip command.
+
+
 The source includes on-device Apple speech, OpenRouter cloud transcription/cleanup and direct ElevenLabs Scribe. You supply your own provider keys. The personal dictionary starts empty; users add their own terms and explicit replacements. Per-app styles, recovery, clipboard/history views and usage reporting are implemented. Additional native capture and web-clipping tools are included; they need their own Accessibility/browser/Screen Recording permissions and native testing.
 
 These are implemented features, not a claim of compatibility with every editor or parity with every dictation product. Accuracy, latency and provider availability depend on the engine, language, hardware and account.
