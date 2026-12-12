@@ -11,6 +11,7 @@ import CursusCore
     private var requested = Set<PermissionSetup.Permission>()
     private let openSettings: @MainActor (String) -> Void
     var changed: (() -> Void)?
+    var keyboardSetupFinished: (() -> Void)?
     var isRequesting: Bool { setup.pending != nil }
     var awaitingSettings: Bool { setup.awaitingSettings }
 
@@ -34,7 +35,13 @@ import CursusCore
         case .completed, .handedOff: return
         case .resumed:
             guard setup.awaitingSettings else { return }
-            _ = setup.receive(event); changed?(); return
+            let permission = setup.pending
+            _ = setup.receive(event)
+            if permission == .accessibility || permission == .inputMonitoring {
+                keyboardSetupFinished?()
+            }
+            changed?()
+            return
         default: break
         }
         guard let permission = setup.receive(event) else { return }

@@ -12,6 +12,16 @@ class InputSafety(unittest.TestCase):
         self.assertNotIn('DispatchQueue.main.sync', keys)
         self.assertNotIn('CGEvent.tapEnable(tap: current, enable: true)', keys)
 
+    def test_escape_revokes_pending_delivery_even_when_no_recording_is_active(self):
+        app = (sources / 'App.swift').read_text()
+        handler = app.split('keys.receive = {')[1].split('policy.key(')[0]
+        self.assertIn('if case .escape = event { invalidateDelivery() }', handler)
+
+    def test_settings_suspension_is_rechecked_if_activation_is_missed(self):
+        app = (sources / 'App.swift').read_text()
+        check = app.split('if now - checkedAt >= 1 {')[1].split('ensureShortcuts()')[0]
+        self.assertIn('updateShortcutSuspension()', check)
+
     def test_settings_does_not_race_the_permission_dialog(self):
         prompts = (sources / 'PermissionPrompts.swift').read_text()
         for name in ['accessibility', 'inputMonitoring']:

@@ -269,3 +269,34 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
     #expect(orders == 2)
     #expect(pill.panel.alphaValue == 1)
 }
+
+@MainActor @Test func finalizingWaitsForStablePlacementButAllowsPointerEvasion() async throws {
+    let pill = RecordingPill()
+    defer { pill.hide() }
+    var orders = 0, clock = ContinuousClock.now
+    var mouse = CGPoint.zero
+    pill.orderPanel = { _ in orders += 1 }
+    pill.visibleAreas = { [area] }
+    pill.pointer = { mouse }
+    pill.reduceMotion = { true }
+    pill.placementClock = { clock }
+    pill.placementSource = { PillPlacement() }
+    pill.show(.transcribing, now: 0)
+    for _ in 0..<100 where pill.placement == nil { await Task.yield() }
+    try #require(orders == 1)
+    let previous = pill.panel.frame
+    pill.invalidatePlacement()
+    clock += .milliseconds(170)
+    pill.tick(now: 1)
+    for _ in 0..<100 where pill.placement == nil { await Task.yield() }
+    try #require(orders == 1)
+    pill.placementSource = {
+        mouse = CGPoint(x: previous.midX, y: previous.midY)
+        return PillPlacement()
+    }
+    clock += .milliseconds(170)
+    pill.tick(now: 2)
+    for _ in 0..<100 where orders == 1 { await Task.yield() }
+    #expect(orders == 2)
+    #expect(!pill.panel.frame.contains(mouse))
+}

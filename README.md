@@ -54,7 +54,7 @@ sh scripts/install.sh
 
 On first launch, allow the microphone. For the global shortcut, allow both Accessibility and Input Monitoring. Choose on-device speech or add your own OpenRouter or ElevenLabs key.
 
-Choose **Allow** for one permission at a time. Finish the macOS prompt and choose **Continue setup**. If no prompt appeared, choose **Open Settings** beside that permission. Mercurius pauses shortcuts while System Settings is in front. If the listener stops responding, use **Record** or choose **Retry** in the setup checklist.
+Choose **Allow** for one permission at a time. Choose **Continue setup** after the macOS prompt, even if no prompt appeared. If permission is still missing, choose **Open Settings** beside it. Shortcuts pause during permission requests and while System Settings is in front. If the listener stops responding, use **Record** or choose **Retry** in the setup checklist.
 
 ## Build from source
 

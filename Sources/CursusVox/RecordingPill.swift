@@ -195,7 +195,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     private var placementAvailable = true
     private var presented = false
     private var waitingForStableFrame = false
-    private var firstSafeFrame: (frame: CGRect, expiry: ContinuousClock.Instant)?
+    private var firstSafeFrame: (anchor: PillPlacement, size: CGSize, expiry: ContinuousClock.Instant)?
     // The empty room left of the capsule that balances the bubble on its right.
     private var overhang: CGFloat = 0
     // A nil sample suppresses the visual until a fresh answer. A successful,
@@ -772,8 +772,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         // once, but don't flash back on a single good answer. Repeated layout
         // passes over one sample are not independent evidence.
         if waitingForStableFrame, let expiry = sampleExpiry {
-            guard let first = firstSafeFrame, first.frame == frame, first.expiry != expiry else {
-                firstSafeFrame = (frame, expiry)
+            guard let first = firstSafeFrame, first.anchor == placement, first.size == size, first.expiry != expiry else {
+                firstSafeFrame = (placement, size, expiry)
                 return
             }
             waitingForStableFrame = false

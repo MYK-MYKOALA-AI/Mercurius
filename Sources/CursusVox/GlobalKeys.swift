@@ -1,8 +1,9 @@
 import AppKit
 import CursusCore
 
-// Only the immutable Core Foundation handles cross threads. The source is
-// scheduled on exactly one loop. Invalidation from close() wakes that loop.
+// The loop owns TapInput for the lifetime of its unretained callback.
+// Only the worker uses its key state. Main accesses the thread-safe relay
+// and invalidates the run-loop source on close.
 private final class TapLoop: @unchecked Sendable {
     let source: CFRunLoopSource
     let input: TapInput
@@ -15,6 +16,7 @@ private final class TapLoop: @unchecked Sendable {
         Thread.detachNewThread { [self] in
             Thread.current.name = "Mercurius shortcuts"
             let loop = CFRunLoopGetCurrent()
+            guard input.relay.active, CFRunLoopSourceIsValid(source) else { return }
             CFRunLoopAddSource(loop, source, .defaultMode)
             // The callback's unretained pointer must survive even a concurrent close.
             withExtendedLifetime(input) {
@@ -31,12 +33,12 @@ private final class TapLoop: @unchecked Sendable {
 // policy events and the three supported shortcut codes leave the callback.
 final class TapInput {
     let relay: TapRelay
-    let handle: @MainActor @Sendable (KeyEvent, Int64?, Bool) -> Bool
+    let handle: @MainActor @Sendable (KeyEvent, Int64?, Bool, () -> Bool) -> Void
     private var fnDown = false
     private var spaceConsumed = false
     private var held: Int64?
 
-    init(relay: TapRelay, handle: @escaping @MainActor @Sendable (KeyEvent, Int64?, Bool) -> Bool) {
+    init(relay: TapRelay, handle: @escaping @MainActor @Sendable (KeyEvent, Int64?, Bool, () -> Bool) -> Void) {
         self.relay = relay
         self.handle = handle
     }
@@ -55,14 +57,15 @@ final class TapInput {
         }
         guard let key = GlobalKeys.keyEvent(type: type, event: event) else { return false }
         let fn = fnDown || event.flags.contains(.maskSecondaryFn)
+        let controlOption = relay.controlOptionChords
         let chord = held == nil && type == .keyDown && (code == 13 || code == 14 || code == 17)
-            && GlobalKeys.isChord(event.flags, fnHeld: fn, controlOption: true)
+            && GlobalKeys.isChord(event.flags, fnHeld: fn, controlOption: controlOption)
             && event.getIntegerValueField(.keyboardEventAutorepeat) == 0
         let shortcut = chord ? code : nil
         let space = type != .flagsChanged && code == 49
-        let toggle = space && (spaceConsumed || fn || event.flags.contains([.maskControl, .maskAlternate]))
+        let toggle = space && (spaceConsumed || (controlOption ? event.flags.contains([.maskControl, .maskAlternate]) : fn))
         let needsReply = chord || toggle || (type == .keyDown && code == 53)
-        let consumed = relay.submit(needsReply: needsReply) { [handle] in handle(key, shortcut, fn) }
+        let consumed = relay.submit(needsReply: needsReply) { [handle] claim in handle(key, shortcut, fn, claim) }
         if space { spaceConsumed = type == .keyDown && consumed }
         if consumed && chord { held = code }
         return consumed
@@ -72,29 +75,42 @@ final class TapInput {
 @MainActor final class GlobalKeys {
     private var port: CFMachPort?
     private var loop: TapLoop?
-    var receive: ((KeyEvent) -> Bool)?
-    var chord: ((Int64) -> Bool)?
-    var controlOptionChords = false
+    var receive: ((KeyEvent, () -> Bool) -> Void)?
+    var stale: (() -> Void)?
+    var chord: ((Int64, () -> Bool) -> Bool)?
+    var controlOptionChords = false {
+        didSet { loop?.input.relay.controlOptionChords = controlOptionChords }
+    }
     var unavailable: (() -> Void)?
     private(set) var paused = false
     var active: Bool { loop?.input.relay.active == true && (port.map { CGEvent.tapIsEnabled(tap: $0) } ?? false) }
+
+    private var missedHealthCheck = false
+    func checkHealth() {
+        // A real tap-disable callback interrupts immediately. Confirm an
+        // isolated negative health probe on the next poll before pausing.
+        if active { missedHealthCheck = false }
+        else if missedHealthCheck { pause() }
+        else { missedHealthCheck = true }
+    }
 
     func resume() { paused = false }
 
     func enable() -> Bool {
         guard !paused else { return false }
         close()
-        let relay = TapRelay { [weak self] in
+        let relay = TapRelay(stale: { [weak self] in self?.stale?() }) { [weak self] in
             guard let self, loop?.input.relay.active == false else { return }
             pause()
         }
-        let input = TapInput(relay: relay) { [weak self] key, shortcut, fn in
-            guard let self else { return false }
-            if let shortcut, fn || controlOptionChords, chord?(shortcut) == true {
-                _ = receive?(.otherKeyDown)
-                return true
+        relay.controlOptionChords = controlOptionChords
+        let input = TapInput(relay: relay) { [weak self] key, shortcut, fn, claim in
+            guard let self else { return }
+            if let shortcut, fn || controlOptionChords, chord?(shortcut, claim) == true {
+                receive?(.otherKeyDown, { false })
+            } else {
+                receive?(key, claim)
             }
-            return receive?(key) == true
         }
         let mask = (CGEventMask(1) << CGEventType.flagsChanged.rawValue)
             | (CGEventMask(1) << CGEventType.keyDown.rawValue)
@@ -147,6 +163,7 @@ final class TapInput {
     }
 
     func close() {
+        missedHealthCheck = false
         loop?.input.relay.stop()
         if let port { CGEvent.tapEnable(tap: port, enable: false); CFMachPortInvalidate(port) }
         if let loop { CFRunLoopSourceInvalidate(loop.source) }

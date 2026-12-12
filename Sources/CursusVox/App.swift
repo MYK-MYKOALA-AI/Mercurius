@@ -679,32 +679,38 @@ import ServiceManagement
         }
         // Fn+W clips the page in front; Fn+T clips any front window as Markdown (physical keys 13 and 17).
         // Dispatched asynchronously off the CGEventTap callback so AppKit/Clipboard work never blocks the tap.
-        keys.chord = { [weak self] code in
+        keys.chord = { [weak self] code, claim in
             guard let self, !quitting else { return false }
-            if let route = CaptureRoute(keyCode: code), defaults.bool(forKey: "screenTextEnabled") {
+            if let route = CaptureRoute(keyCode: code), defaults.bool(forKey: "screenTextEnabled"), claim() {
                 DispatchQueue.main.async { [weak self] in self?.captureScreen(route: route) }
                 return true
             }
-            if code == 14 {
+            if code == 14, claim() {
                 DispatchQueue.main.async { [weak self] in self?.openWritingTools() }
                 return true
             }
             return false
         }
-        keys.receive = { [weak self] event in
-            guard let self, !quitting else { return false }
+        keys.stale = { [weak self] in
+            guard let self, !quitting else { return }
+            policy.discardStaleGesture()
+            schedulePump()
+        }
+        keys.receive = { [weak self] event, claim in
+            guard let self, !quitting else { return }
             let context = focusCache.read(at: ProcessInfo.processInfo.systemUptime,
                                           secureInput: IsSecureEventInputEnabled())
+            // A pending manual paste can outlive the recording.
             if case .escape = event { invalidateDelivery() }
-            let consumed = policy.key(event, context: context)
+            policy.key(event, context: context, claim: claim)
             checkDeliveryAuthority()
             schedulePump()
-            return consumed
         }
         keys.unavailable = { [weak self] in
             guard let self else { return }
             invalidateDelivery()
             shortcutFailure = "Shortcuts paused. Retry in Setup."
+            item.button?.toolTip = shortcutFailure
             policy.setListener(Listener()); schedulePump()
         }
         installNotifications()
@@ -956,6 +962,10 @@ import ServiceManagement
             Task { [weak self] in await self?.permissionPrompts.receive(.resumed) }
         }
         onboarding.rows = { [weak self] in self?.setupRows() ?? [] }
+        permissionPrompts.keyboardSetupFinished = { [weak self] in
+            guard let self, !quitting, SystemChecks.accessibility, SystemChecks.inputMonitoring else { return }
+            keys.resume()
+        }
         permissionPrompts.changed = { [weak self] in
             guard let self, !quitting else { return }
             updateShortcutSuspension()
@@ -1051,13 +1061,14 @@ import ServiceManagement
 
     private func ensureShortcuts() {
         guard !quitting, !shortcutsSuspended, !keys.paused, !keys.active else { return }
-        guard !policy.listener.selected else { keys.pause(); return }
+        guard !policy.listener.selected else { return }
         guard SystemChecks.accessibility, SystemChecks.inputMonitoring else {
             shortcutFailure = "Finish setup to use the shortcut"
             return
         }
         if keys.enable() {
             shortcutFailure = nil
+            item.button?.toolTip = nil
             policy.setListener(Listener(shortcutsEnabled: true, suppressingTapActive: true,
                                         competingBindingsAcknowledged: true))
         } else {
@@ -1129,11 +1140,10 @@ import ServiceManagement
         // Drain cancellation before polling an adapter that belongs to that session.
         pump()
         speech.poll()
-        if policy.listener.selected && !keys.active {
-            keys.pause()
-        }
+        if policy.listener.selected { keys.checkHealth() }
         if now - checkedAt >= 1 {
             checkedAt = now
+            updateShortcutSuspension()
             ensureShortcuts()
             if !shortcutsSuspended { onboarding.refresh() }
             if now - outboxPurgedAt >= 60 {
@@ -2503,7 +2513,7 @@ import ServiceManagement
         CaptureExecution.interrupt(clipTask, permit: clipPermit)
         quitting = true; speech.shutdown(); keys.close()
         Task { await destination.close() }
-        keys.receive = nil; keys.unavailable = nil; timer?.invalidate(); timer = nil
+        keys.receive = nil; keys.stale = nil; keys.unavailable = nil; timer?.invalidate(); timer = nil
         for (center, token) in tokens { center.removeObserver(token) }; tokens.removeAll()
         writingTools?.clearSession(); retryTask?.cancel(); history.removeAll(); namesSeen.removeAll(); AudioOutbox.shared.purge()
         cardStorage?.flush(); clipboard.dropDictations(); clipboard.flush()
