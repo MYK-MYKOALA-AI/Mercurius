@@ -145,12 +145,12 @@ import CursusCore
         document.scroll(NSPoint(x: 0, y: max(0, document.bounds.height - scroll.contentSize.height)))
     }
     try save(host, "panel-settings-lower")
-    func sectionControls(_ view: NSView) -> [NSSegmentedControl] {
-        if let control = view as? NSSegmentedControl, control.segmentCount == 3 { return [control] }
+    func sectionControls(_ view: NSView) -> [NSPopUpButton] {
+        if let control = view as? NSPopUpButton { return [control] }
         return view.subviews.flatMap(sectionControls)
     }
     let sections = try #require(sectionControls(host.contentView!).first { $0.accessibilityLabel() == "Settings category" })
-    sections.selectedSegment = 2
+    sections.selectItem(at: 2)
     sections.sendAction(sections.action, to: sections.target)
     home.pillTheme.selectItem(at: 2); home.pillMotion.selectItem(at: 1)
     home.updatePillAppearancePreview(PillStyle(theme: "mint", motion: "expressive"))

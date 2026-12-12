@@ -12,6 +12,15 @@ import Testing
         control.selectedSegment = index
         _ = control.sendAction(control.action, to: control.target)
     }
+    @discardableResult private func chooseSection(_ index: Int, in view: NSView) throws -> NSPopUpButton {
+        let menu = try #require(descendants(view).compactMap { $0 as? NSPopUpButton }.first {
+            $0.accessibilityLabel() == "Settings category"
+        })
+        menu.selectItem(at: index)
+        _ = menu.sendAction(menu.action, to: menu.target)
+        return menu
+    }
+
     private func button(_ name: String, in view: NSView) throws -> NSButton {
         try #require(descendants(view).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == name || $0.title == name })
     }
@@ -35,7 +44,7 @@ import Testing
     @Test func appearanceChoicesAreIndependentAndTheSampleIsExplicit() throws {
         let panel = HomePanel(), view = try root(panel)
         panel.select(.settings)
-        choose(2, try segment("Settings category", in: view))
+        try chooseSection(2, in: view)
         let theme = try segment("Pill colour", in: view)
         let motion = try segment("Koa motion", in: view)
         #expect((0..<3).map { theme.label(forSegment: $0) } == ["Flux", "Alloy", "Matrix"])
@@ -73,7 +82,7 @@ import Testing
         let panel = HomePanel(), view = try root(panel)
         panel.showDictationKey(fn: false); panel.select(.settings)
         #expect(panel.emptyTitle.stringValue == "Hold Control + Option and talk")
-        choose(1, try segment("Settings category", in: view))
+        try chooseSection(1, in: view)
         let lines = descendants(view).compactMap { $0 as? NSTextField }.filter { !$0.isHiddenOrHasHiddenAncestor }.map(\.stringValue)
         #expect(lines.contains { $0.contains("Control + Option + T") && $0.contains("Control + Option + W") })
         #expect(!lines.contains { $0.contains("fn + W") || $0.contains("fn + T") })
@@ -178,12 +187,11 @@ import Testing
     @Test func settingsVocabularyReturnsToGeneralAndKeepsPrimaryNavigation() throws {
         let panel = HomePanel(), view = try root(panel)
         choose(2, try segment("Main navigation", in: view))
-        let categories = try segment("Settings category", in: view)
-        choose(2, categories)
+        let categories = try chooseSection(2, in: view)
         let dictionary = try #require(descendants(view).compactMap { $0 as? NavRow }.first { $0.accessibilityLabel() == "Dictionary" })
         #expect(dictionary.accessibilityPerformPress())
         try button("Back to Settings", in: view).performClick(nil)
-        #expect(categories.selectedSegment == 2)
+        #expect(categories.indexOfSelectedItem == 2)
         #expect(!dictionary.isHiddenOrHasHiddenAncestor)
         #expect(try segment("Main navigation", in: view).selectedSegment == 2)
     }

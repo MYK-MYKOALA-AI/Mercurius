@@ -1804,14 +1804,17 @@ import ServiceManagement
         home.refreshCosts()
         home.status.stringValue = "\(shortcutSummary). \(speech.discovery)."
         let engine = speech.backend == .apple ? (speech.cloudCleanupOnDevice ? "On-device" : "On-device only")
-            : speech.oneStep ? "Gemini one-step" : "Grok"
+            : Self.engineName(speech.cloudModel)
         let cleanup = defaults.bool(forKey: "aiCleanup") && (speech.backend == .cloud || speech.cloudCleanupOnDevice) && !speech.oneStep ? " + cleanup" : ""
         home.headline.toolTip = "Selected: " + engine + cleanup + (cleanupContext().style == .smart ? " · Smart" : " · Strict")
         home.headline.setAccessibilityHelp(home.headline.toolTip)
         let localStatus = speech.backend == .apple ? LocalSpeechReadiness.homeStatus(speech.localReadiness) : nil
-        home.setStatus(!keys.active ? "Needs setup" : localStatus ?? (grokLocked ? "On-device fallback" : cleanupKeyLocked ? "Cleanup off" : "Ready"),
-                       ok: keys.active && localStatus == nil && !grokLocked && !cleanupKeyLocked)
-        home.setWarning(grokLocked ? "Grok is off: Mercurius can't read its key, so it's using on-device speech with no cleanup."
+        // A readable key says nothing about connectivity or provider credit.
+        let cloudStatus = grokLocked ? "On-device fallback" : speech.cloudCredentialReady ? "Key available" : "Checking key…"
+        let status = speech.backend == .cloud ? cloudStatus : localStatus ?? (cleanupKeyLocked ? "Cleanup off" : "Ready")
+        let available = speech.backend == .cloud ? speech.cloudCredentialReady : localStatus == nil && !cleanupKeyLocked
+        home.setStatus(keys.active ? status : "Needs setup", ok: keys.active && available, cloudUnavailable: grokLocked)
+        home.setWarning(grokLocked ? "\(engine) is unavailable. Allow key access or check Provider keys. On-device speech is the fallback."
             : cleanupKeyLocked ? "AI cleanup is off: Mercurius can't read its key. Allow Keychain access to turn it back on." : nil)
         home.setCounts(words: savedDictionary.terms.count, phrases: takeBackPhrases.count)
         home.loadClipboard()
