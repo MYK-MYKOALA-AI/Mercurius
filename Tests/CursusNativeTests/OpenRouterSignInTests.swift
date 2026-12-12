@@ -250,3 +250,91 @@ private final class ExchangeFixture: URLProtocol, @unchecked Sendable {
         }
     }
 }
+
+// Advance just the comparison clock, never the cleanup timer. This models a timer
+// queued behind user events on a busy main actor without making the suite sleep.
+@MainActor private final class ConsentClock {
+    var instant = ContinuousClock.Instant.now
+    func advance(_ seconds: Int) { instant = instant.advanced(by: .seconds(seconds)) }
+}
+
+@MainActor @Test func openRouterAbsoluteDeadlineRejectsLateCallbacksAndExchangeResults() async throws {
+    enum Delay: CaseIterable { case listener, callback, submission, response }
+    for delay in Delay.allCases {
+        let time = ConsentClock(), source = BrowserProbe()
+        var expired = false, completed = 0
+        let flow = OpenRouterSignIn(source: source, timeout: .seconds(180), now: { time.instant }, open: {
+            source.authorization = $0; return true
+        }, exchange: { request in
+            source.requests.append(request)
+            if delay == .response { time.advance(181) }
+            return "delayed-result"
+        })
+        flow.start { result in
+            completed += 1
+            if case .failure(.expired) = result { expired = true }
+        }
+        if delay == .listener { time.advance(180) }
+        source.ready?(48771)
+        if delay == .listener {
+            let opened = source.authorization != nil
+            #expect(!opened)
+        } else {
+            if delay == .callback { time.advance(180) }
+            let accepted = try source.approve()
+            #expect(accepted == (delay != .callback))
+            if delay == .submission { time.advance(180) }
+        }
+        for _ in 0..<100 where completed == 0 { await Task.yield() }
+        #expect(completed == 1 && expired && source.stopped)
+        #expect(source.requests.count == (delay == .response ? 1 : 0))
+        flow.cancel()
+        #expect(completed == 1)
+    }
+}
+
+@MainActor @Test func openRouterStaleBrowserKeyCannotBeSavedButManualEntryStillWorks() async throws {
+    let time = ConsentClock(), source = BrowserProbe(), store = KeyStoreProbe()
+    let form = CredentialSetupWindow(store: { value, provider in
+        if provider == .elevenLabs && value != "synthetic-manual-result" { return errSecParam }
+        return store.store(provider == .elevenLabs ? "synthetic-browser-result" : value, provider)
+    }, now: { time.instant }, makeSignIn: {
+        OpenRouterSignIn(source: source, now: { time.instant }, open: { source.authorization = $0; return true },
+                         exchange: { _ in "synthetic-browser-result" })
+    })
+    defer { form.panel.window.close() }
+    form.signInButton.performClick(nil)
+    source.ready?(48771)
+    #expect(try source.approve())
+    for _ in 0..<100 where !form.saveButton.isEnabled { await Task.yield() }
+    #expect(form.saveButton.isEnabled && !form.key.isEnabled)
+    time.advance(120)
+    form.saveButton.performClick(nil)
+    for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(store.providers.isEmpty && !form.isSaving && form.key.isEnabled)
+    #expect(form.status.stringValue.contains("discarded"))
+    form.provider.selectItem(at: 1); form.providerChanged()
+    form.key.stringValue = "synthetic-manual-result"
+    form.saveButton.performClick(nil)
+    for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(store.providers == [.elevenLabs])
+}
+
+@MainActor @Test func openRouterTimelyBrowserResultGetsItsOwnSaveWindow() async throws {
+    let time = ConsentClock(), source = BrowserProbe(), store = KeyStoreProbe()
+    let form = CredentialSetupWindow(store: { store.store($0, $1) }, now: { time.instant }, makeSignIn: {
+        OpenRouterSignIn(source: source, now: { time.instant }, open: { source.authorization = $0; return true },
+                         exchange: { _ in "synthetic-browser-result" })
+    })
+    defer { form.panel.window.close() }
+    form.signInButton.performClick(nil)
+    source.ready?(48771)
+    time.advance(179)
+    #expect(try source.approve())
+    for _ in 0..<100 where !form.saveButton.isEnabled { await Task.yield() }
+    #expect(form.saveButton.isEnabled && !form.key.isEnabled && store.providers.isEmpty)
+    time.advance(119)
+    form.saveButton.performClick(nil)
+    for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(store.providers == [.openRouter])
+}

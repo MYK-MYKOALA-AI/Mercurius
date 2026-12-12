@@ -14,8 +14,9 @@ import CursusCore
     private(set) var signInButton: ActionButton!
     private(set) var browserNotice: NSTextField!
     private let makeSignIn: () -> OpenRouterSignIn
+    private let now: () -> ContinuousClock.Instant
     private var signIn: OpenRouterSignIn?
-    private var browserKey: String?
+    private var browserKey: (value: String, expiresAt: ContinuousClock.Instant)?
     private var expiry: Task<Void, Never>?
     private var setup = CredentialSetup()
     var isSaving: Bool { setup.isSaving }
@@ -24,8 +25,9 @@ import CursusCore
 
     init(store: @escaping @Sendable (String, CloudCredentials.Provider) -> OSStatus = { CloudCredentials.save($0, provider: $1) },
          waitNotice: Duration = .seconds(5),
+         now: @escaping () -> ContinuousClock.Instant = { .now },
          makeSignIn: @escaping () -> OpenRouterSignIn = { OpenRouterSignIn() }) {
-        self.makeSignIn = makeSignIn
+        self.makeSignIn = makeSignIn; self.now = now
         self.store = store; self.waitNotice = waitNotice
         super.init()
         setup.receive(.opened)
@@ -83,6 +85,10 @@ import CursusCore
         current?.cancel()
         refreshBrowser()
     }
+    private func discardExpiredKey() {
+        discardBrowser()
+        status.stringValue = "Unsaved key discarded. Check your keys on OpenRouter before retrying."
+    }
     private func browserAction() {
         guard !isSaving, selectsOpenRouter else { return }
         if signIn != nil || browserKey != nil {
@@ -101,12 +107,13 @@ import CursusCore
             guard self.selectsOpenRouter, !self.isSaving else { self.discardBrowser(); return }
             switch result {
             case let .success(value):
-                self.browserKey = value
+                let cutoff = self.now().advanced(by: .seconds(120))
+                self.browserKey = (value, cutoff)
                 self.status.stringValue = "Key received. Save to Keychain replaces your OpenRouter key on this Mac. Nothing saved yet."
                 self.expiry = Task { [weak self] in
-                    do { try await Task.sleep(for: .seconds(120)) } catch { return }
-                    self?.discardBrowser()
-                    self?.status.stringValue = "Unsaved key discarded. Check your keys on OpenRouter before retrying."
+                    do { try await Task.sleep(until: cutoff, clock: .continuous) } catch { return }
+                    guard !Task.isCancelled, self?.browserKey?.expiresAt == cutoff else { return }
+                    self?.discardExpiredKey()
                 }
             case .failure(.denied): self.status.stringValue = "Sign-in declined. No key saved."
             case .failure(.expired): self.status.stringValue = "Sign-in timed out. Check your keys on OpenRouter before retrying."
@@ -134,12 +141,14 @@ import CursusCore
         guard panel.window.makeFirstResponder(nil) else { return }
         guard CloudCredentials.Provider.allCases.indices.contains(provider.indexOfSelectedItem),
               browserKey == nil || selectsOpenRouter,
-              let value = CloudCredentials.validated(browserKey ?? key.stringValue) else {
+              let value = CloudCredentials.validated(browserKey?.value ?? key.stringValue) else {
             setup.receive(.save(valid: false))
             clearInput(); status.stringValue = "Enter a key without spaces or control characters (4096 bytes maximum)."; return
         }
         let selected = CloudCredentials.Provider.allCases[provider.indexOfSelectedItem]
         clearInput()
+        // A queued Save can run before the cleanup timer after wake or a busy UI.
+        if let browserKey, now() >= browserKey.expiresAt { discardExpiredKey(); return }
         guard setup.receive(.save(valid: true)) else { return }
         discardBrowser(); provider.isEnabled = false
         closeButton.title = "Close (save continues)"

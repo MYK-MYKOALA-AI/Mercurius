@@ -15,24 +15,30 @@ import CryptoKit
     private let open: (URL) -> Bool
     private let exchange: (URLRequest) async throws -> String
     private let timeout: Duration
+    private let now: () -> ContinuousClock.Instant
     private var completion: Completion?
-    private var deadline: Task<Void, Never>?
+    private var expiresAt: ContinuousClock.Instant?
+    private var cleanupTimer: Task<Void, Never>?
     private var pending: Task<Void, Never>?
     private var started = false
     private var challenge: Challenge?
 
     init(source: OpenRouterCallbackSource = OpenRouterLoopback(),
          timeout: Duration = .seconds(180),
+         now: @escaping () -> ContinuousClock.Instant = { .now },
          open: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) },
          exchange: @escaping (URLRequest) async throws -> String = { try await redeem($0) }) {
         self.source = source; self.timeout = timeout; self.open = open; self.exchange = exchange
+        self.now = now
     }
 
     func start(_ completion: @escaping Completion) {
         guard !started else { return }
         started = true; self.completion = completion
-        deadline = Task { [weak self, timeout] in
-            do { try await Task.sleep(for: timeout) } catch { return }
+        let cutoff = now().advanced(by: timeout)
+        expiresAt = cutoff
+        cleanupTimer = Task { [weak self] in
+            do { try await Task.sleep(until: cutoff, clock: .continuous) } catch { return }
             self?.finish(.failure(.expired))
         }
         do {
@@ -43,10 +49,18 @@ import CryptoKit
     }
     func cancel() { finish(.failure(.cancelled)) }
 
+    // The main actor can deliver a callback or resume an exchange before its
+    // queued timeout handler runs. The clock, not task order, decides admission.
+    private func stillCurrent() -> Bool {
+        guard completion != nil, let expiresAt else { return false }
+        guard now() < expiresAt else { finish(.failure(.expired)); return false }
+        return true
+    }
+
     private func finish(_ result: Result<String, Failure>) {
         guard let complete = completion else { return }
         completion = nil; challenge = nil
-        deadline?.cancel(); deadline = nil
+        expiresAt = nil; cleanupTimer?.cancel(); cleanupTimer = nil
         pending?.cancel(); pending = nil
         source.stop()
         complete(result)
@@ -79,7 +93,7 @@ import CryptoKit
     }
 
     private func begin(port: UInt16) {
-        guard completion != nil, challenge == nil, pending == nil else { return }
+        guard stillCurrent(), challenge == nil, pending == nil else { return }
         let value = Challenge(port: port)
         challenge = value
         guard port != 0, let url = value.url, open(url) else { finish(.failure(.unavailable)); return }
@@ -88,7 +102,7 @@ import CryptoKit
     // Ignore unrelated browser requests and malformed callbacks. Only the exact origin-form
     // path, host, state and one code may consume this attempt. Denials can omit state.
     private func receive(_ data: Data) -> Bool {
-        guard let challenge, data.count <= 8192, let raw = String(data: data, encoding: .ascii),
+        guard stillCurrent(), let challenge, data.count <= 8192, let raw = String(data: data, encoding: .ascii),
               raw.hasSuffix("\r\n\r\n") else { return false }
         let lines = String(raw.dropLast("\r\n\r\n".count)).components(separatedBy: "\r\n")
         guard let first = lines.first else { return false }
@@ -129,12 +143,17 @@ import CryptoKit
         request.httpBody = try? JSONEncoder().encode(["code": code, "code_verifier": challenge.verifier,
                                                     "code_challenge_method": "S256"])
         pending = Task { [weak self, exchange] in
+            guard !Task.isCancelled, self?.stillCurrent() == true else { return }
             do {
-                guard !Task.isCancelled, request.httpBody != nil,
-                      let key = try await CloudCredentials.validated(exchange(request)) else { throw Failure.exchange }
-                guard !Task.isCancelled else { return }
+                guard request.httpBody != nil else { throw Failure.exchange }
+                let value = try await exchange(request)
+                guard !Task.isCancelled, self?.stillCurrent() == true else { return }
+                guard let key = CloudCredentials.validated(value) else { throw Failure.exchange }
                 self?.finish(.success(key))
-            } catch { self?.finish(.failure(.exchange)) }
+            } catch {
+                guard !Task.isCancelled, self?.stillCurrent() == true else { return }
+                self?.finish(.failure(.exchange))
+            }
         }
         source.stop()
         return true
