@@ -70,19 +70,25 @@ import CursusCore
     func status(_ note: String?, model: String? = nil) -> String? {
         PillDisplay.cleanupStatus(CleanupOutcome(text: "x", model: model, millis: 0, note: note))
     }
-    #expect(status(nil, model: "m") == "cleaned")
+    #expect(status(nil, model: "m") == "AI cleanup applied")
+    #expect(status(nil, model: "") == nil)
+    #expect(status(nil, model: "  ") == nil)
+    #expect(status("rules", model: "stale") == "local cleanup")
     #expect(status("technical text") == "code left as spoken")
-    #expect(status("AI cleanup off") == "cleanup off")
-    #expect(status("a/b rejected: added words; over 1.5s budget") == "not cleaned: model changed your words")
-    #expect(status("a/b timed out; over 1.5s budget") == "not cleaned: timed out")
-    #expect(status("a/b HTTP 402") == "not cleaned: out of credit")
-    #expect(status("a/b rejected: added words") == "not cleaned: model changed your words")
-    #expect(status("cleanup key unavailable") == "not cleaned: no OpenRouter key")
+    #expect(status("AI cleanup off") == "AI cleanup off")
+    #expect(status("a/b rejected: added words; over 1.5s budget") == "local cleanup: AI edit rejected")
+    #expect(status("a/b timed out; over 1.5s budget") == "local cleanup: AI timed out")
+    #expect(status("no time left") == "local cleanup: time limit")
+    #expect(status("over 1.5s budget") == "local cleanup: time limit")
+    #expect(status("rules") == "local cleanup")
+    #expect(status("a/b HTTP 402") == "local cleanup: AI credit unavailable")
+    #expect(status("a/b rejected: added words") == "local cleanup: AI edit rejected")
+    #expect(status("cleanup key unavailable") == "local cleanup: connect OpenRouter")
     #expect(status("nothing to clean") == nil)
     #expect(PillDisplay.cleanupStatus(nil) == nil)
     let cleaned = CleanupOutcome(text: "x", model: "m", millis: 0, note: nil)
-    #expect(PillDisplay.result([.copied], onDevice: false, cleanup: cleaned) == .done("Copied — ⌘V to paste · cleaned"))
-    #expect(PillDisplay.result([.pasteSentUnconfirmed], onDevice: false, cleanup: cleaned) == .done("Paste sent · check editor · cleaned"))
+    #expect(PillDisplay.result([.copied], onDevice: false, cleanup: cleaned) == .done("Copied — ⌘V to paste · AI cleanup applied"))
+    #expect(PillDisplay.result([.pasteSentUnconfirmed], onDevice: false, cleanup: cleaned) == .done("Paste sent · check editor · AI cleanup applied"))
 }
 
 @Test func theMyKoalaLinkGoesToMyKoala() {
@@ -105,4 +111,16 @@ import CursusCore
     #expect(!NativeContext.landed(before: "Hello world", after: "Hello world", text: text))
     #expect(!NativeContext.landed(before: "Hello  world and more", after: "Hello world and more", text: text))
     #expect(NativeContext.landed(before: "Hello world. ", after: "Hello world. Hello world", text: text))
+}
+
+
+@Test func missingModelAndRejectedChargeAreNotEvidenceOfSuccessfulCleanup() {
+    let rejected = CleanupOutcome(text: "Synthetic", model: nil, millis: 12, note: "model rejected: added words",
+        cost: 0.001, charges: [.init(model: "fixture/model", usd: 0.001)])
+    var facts = LocalSpeech.Facts(generation: 4, raw: "Synthetic", engine: .cloud, speechMillis: 100,
+                                  fallback: nil, cleanup: rejected, at: 0)
+    #expect(Application.badge(facts) == "Cloud speech · 0.1 s · local cleanup: AI edit rejected")
+    facts.cleanup = CleanupOutcome(text: "Synthetic", model: "  ", millis: 0, note: nil)
+    #expect(Application.badge(facts) == "Cloud speech · 0.1 s")
+    #expect(PillDisplay.cleanupStatus(facts.cleanup) == nil)
 }

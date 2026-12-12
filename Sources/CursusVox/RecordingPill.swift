@@ -547,7 +547,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         case "Insertion sent": base = "Insertion sent · check editor"
         default: return (status, true)
         }
-        let notes = parts.dropFirst().filter { $0.hasPrefix("not cleaned") || $0.contains("Grok is off") }
+        // PillDisplay already produces text-free outcome labels. Only the delivery
+        // reminder is repeated by the base; never drop the cleanup decision.
+        let notes = parts.dropFirst().filter { $0 != "check editor" }
         return (([base] + notes).joined(separator: " · "), !confirmed || !notes.isEmpty)
     }
 

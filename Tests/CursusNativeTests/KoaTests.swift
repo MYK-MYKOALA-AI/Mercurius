@@ -1,4 +1,5 @@
 import AppKit
+import CursusCore
 import Testing
 @testable import CursusVox
 
@@ -75,14 +76,14 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     #expect(RecordingPill.mood(.failed("Couldn't paste — click to copy last, or open Clipboard")) == .oops)
 }
 
-// A paste is a quick "✓ Inserted" and gone in about a second; the transcript stays in Activity.
+// A confirmed paste with no cleanup evidence stays brief. Its transcript stays in Activity.
 @MainActor @Test func aPasteSaysInsertedWithoutTheTranscriptAndLeavesInASecond() {
     let pill = RecordingPill()
     pill.reduceMotion = { true }
     func fields(_ view: NSView) -> [NSTextField] {
         (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(fields)
     }
-    pill.show(.delivered(status: "Inserted · cleaned", transcript: "Fresh words"), now: 100)
+    pill.show(.delivered(status: "Inserted", transcript: "Fresh words"), now: 100)
     pill.animationFrame(now: 100)
     #expect(pill.content?.isTerminal == true && pill.bubbleFrame.height == 0)
     #expect(pill.shownResult == "✓ Inserted")
@@ -94,10 +95,11 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     #expect(pill.content == nil)
 }
 
-// A note the user must act on stays readable; plain status notes drop.
-@MainActor @Test func aPasteKeepsOnlyNotesThatNeedAction() {
+// Keep delivery uncertainty and the cleanup decision, without repeating “check editor”.
+@MainActor @Test func aPasteKeepsItsCleanupDecision() {
     #expect(RecordingPill.insertedLabel("Inserted").text == "✓ Inserted")
-    #expect(RecordingPill.insertedLabel("Paste sent · check editor · on-device · code left as spoken") == ("Paste sent · check editor", true))
+    #expect(RecordingPill.insertedLabel("Paste sent · check editor · on-device · code left as spoken")
+        == ("Paste sent · check editor · on-device · code left as spoken", true))
     #expect(RecordingPill.insertedLabel("Paste sent · check editor · not cleaned: out of credit")
         == ("Paste sent · check editor · not cleaned: out of credit", true))
     let pill = RecordingPill()
@@ -106,6 +108,27 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     pill.tick(now: 101.5)
     #expect(pill.content != nil)
     pill.hide()
+}
+
+@MainActor @Test func localCleanupWarningSurvivesDeliveredResult() {
+    let fallback = CleanupOutcome(text: "Words", model: nil, millis: 0, note: "a/b rejected: added words")
+    for delivery in [Outcome.pasteConfirmed, .pasteSentUnconfirmed] {
+        guard case let .delivered(status, _) = PillDisplay.result([.recognized, delivery], onDevice: false,
+            transcript: "Words", cleanup: fallback) else {
+            Issue.record("Expected delivered result")
+            continue
+        }
+        let label = RecordingPill.insertedLabel(status)
+        #expect(label.text.contains("local cleanup: AI edit rejected"))
+        #expect(label.needsReading)
+        let pill = RecordingPill()
+        pill.reduceMotion = { true }
+        pill.show(.delivered(status: status, transcript: "Words"), now: 100)
+        #expect(pill.shownResult.contains("local cleanup: AI edit rejected"))
+        pill.tick(now: 101.5)
+        #expect(pill.content != nil)
+        pill.hide()
+    }
 }
 
 // The bundled clips decode to the expected frames, with a transparent background.
@@ -289,4 +312,58 @@ private let counts: [KoaClip: Int] = [.popIn: 12, .listenCalm: 48, .listenLoud: 
     }
     let fallback = PillStyle(theme: "unknown", motion: "unknown")
     #expect(fallback.theme == .amber && fallback.motion == .gentle)
+}
+
+@MainActor @Test func deliveredResultsShowAndExposeTheSameCleanupDecision() throws {
+    let pill = RecordingPill()
+    pill.reduceMotion = { true }
+    defer { pill.hide() }
+    let capsule = try #require(pill.panel.contentView?.subviews.first {
+        $0.accessibilityLabel() == "Mercurius dictation status"
+    })
+    let cases: [(note: String?, model: String?, label: String)] = [
+        ("rules", nil, "local cleanup"),
+        ("AI cleanup off", nil, "AI cleanup off"),
+        ("cleanup key unavailable", nil, "local cleanup: connect OpenRouter"),
+        ("fixture/model rejected: added words", nil, "local cleanup: AI edit rejected"),
+        ("no time left", nil, "local cleanup: time limit"),
+        (nil, "fixture/model", "AI cleanup applied")
+    ]
+    for (receipt, prefix) in [(Outcome.insertedConfirmed, "✓ Inserted"),
+                               (.pasteSentUnconfirmed, "Paste sent · check editor"),
+                               (.insertedUnconfirmed, "Insertion sent · check editor")] {
+        for item in cases {
+            let cleanup = CleanupOutcome(text: "Private fixture", model: item.model, millis: 1, note: item.note)
+            let value = try #require(PillDisplay.result([.recognized, receipt], onDevice: false,
+                transcript: "Private fixture", cleanup: cleanup))
+            pill.show(value, now: 100)
+            let expected = prefix + " · " + item.label
+            #expect(pill.shownResult == expected)
+            #expect(capsule.accessibilityValue() as? String == expected)
+            pill.tick(now: 101.5)
+            #expect(pill.content != nil)
+            pill.tick(now: 109)
+            #expect(pill.content == nil)
+            #expect(capsule.accessibilityValue() == nil)
+        }
+    }
+}
+
+@MainActor @Test func onlyTheDeliveredGenerationCanDescribeItsSpeechFallback() throws {
+    let cleanup = CleanupOutcome(text: "Private fixture", model: nil, millis: 0, note: "skipped after speech fallback")
+    let facts = LocalSpeech.Facts(generation: 8, raw: "Private fixture", engine: .apple, speechMillis: 10,
+                                  fallback: "Speech provider not set up", cleanup: cleanup, at: 0)
+    let stale = Application.deliveryEvidence(facts, generation: 9)
+    #expect(!stale.onDevice && stale.cleanup == nil)
+    let current = Application.deliveryEvidence(facts, generation: 8)
+    let content = try #require(PillDisplay.result([.recognized, .pasteSentUnconfirmed],
+        onDevice: current.onDevice, transcript: facts.raw, cleanup: current.cleanup))
+    let pill = RecordingPill()
+    pill.reduceMotion = { true }
+    defer { pill.hide() }
+    pill.show(content, now: 100)
+    let expected = "Paste sent · check editor · on-device · local cleanup: speech fallback"
+    #expect(pill.shownResult == expected)
+    let capsule = pill.panel.contentView?.subviews.first { $0.accessibilityLabel() == "Mercurius dictation status" }
+    #expect(capsule?.accessibilityValue() as? String == expected)
 }

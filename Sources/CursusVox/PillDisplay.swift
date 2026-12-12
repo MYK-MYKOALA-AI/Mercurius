@@ -1,3 +1,4 @@
+import Foundation
 import CursusCore
 
 enum PillContent: Equatable {
@@ -29,36 +30,39 @@ enum PillDisplay {
         case .idle, .recoverableError: nil
         }
     }
-    // One honest phrase about the AI pass, for the result popup and History. nil: nothing worth saying.
+    // An attempt or charge alone is not proof that the model's edit was accepted.
+    static func usedAI(_ outcome: CleanupOutcome) -> Bool {
+        guard outcome.note == nil, let model = outcome.model else { return false }
+        return !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     static func cleanupStatus(_ outcome: CleanupOutcome?) -> String? {
         guard let outcome else { return nil }
-        if outcome.model != nil { return "cleaned" }
+        if usedAI(outcome) { return "AI cleanup applied" }
         guard let note = outcome.note else { return nil }
         switch note {
         case "technical text": return "code left as spoken"
-        case "AI cleanup off": return "cleanup off"
+        case "AI cleanup off": return "AI cleanup off"
         case "nothing to clean", "snippet expanded": return nil
-        case "skipped after speech fallback": return "not cleaned: speech fell back"
-        case "cleanup key unavailable": return "not cleaned: no OpenRouter key"
+        case "skipped after speech fallback": return "local cleanup: speech fallback"
+        case "cleanup key unavailable": return "local cleanup: connect OpenRouter"
         case _ where note.contains("one-step"): return nil
-        case _ where note.contains("rejected"): return "not cleaned: model changed your words"
-        case _ where note.contains("timed out") || note.contains("budget") || note == "no time left": return "not cleaned: timed out"
-        case _ where note.contains("HTTP 402"): return "not cleaned: out of credit"
-        default: return "not cleaned: model failed"
+        case _ where note.contains("rejected"): return "local cleanup: AI edit rejected"
+        case _ where note.contains("timed out"): return "local cleanup: AI timed out"
+        case _ where note.contains("budget") || note == "no time left": return "local cleanup: time limit"
+        case "rules": return "local cleanup"
+        case _ where note.contains("HTTP 402"): return "local cleanup: AI credit unavailable"
+        default: return "local cleanup: AI unavailable"
         }
     }
     // noTextField: the focused element was seen and takes no text.
-    // grokOff: Grok was chosen but its key couldn't be read, so the user should know why quality dropped.
     static func result(_ outcomes: [Outcome], onDevice: Bool, noTextField: Bool = false,
-                       grokOff: Bool = false, transcript: String? = nil, cleanup: CleanupOutcome? = nil,
+                       transcript: String? = nil, cleanup: CleanupOutcome? = nil,
                        recoveryGeneration: UInt64? = nil, controllerGeneration: UInt64? = nil) -> PillContent? {
         let pasted: [Outcome] = [.pasteSentUnconfirmed, .pasteConfirmed, .insertedConfirmed, .insertedUnconfirmed]
         if outcomes.contains(where: pasted.contains) {
             let submission = outcomes.contains(.insertedConfirmed) || outcomes.contains(.pasteConfirmed) ? "Inserted"
                 : outcomes.contains(.insertedUnconfirmed) ? "Insertion sent · check editor" : "Paste sent · check editor"
-            let base = onDevice
-                ? submission + (grokOff ? " · on-device, Grok is off (click the menu icon)" : " · on-device")
-                : submission
+            let base = onDevice ? submission + " · on-device" : submission
             let status = cleanupStatus(cleanup).map { base + " · " + $0 } ?? base
             if outcomes.contains(.recognized), let transcript, !transcript.isEmpty {
                 let preview = String(transcript.prefix(240)) + (transcript.count > 240 ? "…" : "")
