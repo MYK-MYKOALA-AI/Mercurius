@@ -14,6 +14,9 @@ public struct AppPreset: Codable, Equatable, Sendable {
         let preset = presets.first { $0.bundleID == bundleID }
         var config = global
         if let engine = preset?.engine { config.engine = engine }
+        // A per-app choice of local speech does not opt in to sending the
+        // transcript online. Only inheritance uses an explicitly selected global hybrid mode.
+        if preset?.engine == .local { config.cleanupEnabled = false }
         if let model = preset?.speechModel { config.speechModel = model }
         if let model = preset?.cleanupModel { config.cleanupModel = model }
         var style = preset?.style ?? (global.smart ? .natural : .clean)
@@ -32,14 +35,16 @@ public struct ResolvedAppPreset: Equatable, Sendable {
     public let style: AppPreset.Style
     public let cleanupOverride: Bool
     public let speechOverride: Bool
-    // A preset naming a model that has gone from the catalogue still dictates, on the global model.
+    public private(set) var cleanupUnavailable = false
+    // A missing speech model keeps its existing fallback. Missing cleanup
+    // never authorizes a different model or additional upload.
     public func falling(backTo global: RecoveryConfiguration, speechAvailable: (String) -> Bool, cleanupAvailable: (String) -> Bool) -> ResolvedAppPreset {
         var config = configuration
         let speechGone = speechOverride && config.engine == .cloud && !speechAvailable(config.speechModel)
         let cleanupGone = cleanupOverride && config.cleanupEnabled && !cleanupAvailable(config.cleanupModel ?? "")
         if speechGone { config.speechModel = global.speechModel }
-        if cleanupGone { config.cleanupModel = global.cleanupModel }
-        return ResolvedAppPreset(configuration: config, style: style, cleanupOverride: cleanupOverride && !cleanupGone,
-                                 speechOverride: speechOverride && !speechGone)
+        if cleanupGone { config.cleanupEnabled = false }
+        return ResolvedAppPreset(configuration: config, style: style, cleanupOverride: cleanupOverride,
+                                 speechOverride: speechOverride && !speechGone, cleanupUnavailable: cleanupUnavailable || cleanupGone)
     }
 }

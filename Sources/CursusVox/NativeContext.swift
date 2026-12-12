@@ -133,12 +133,32 @@ actor NativeContext {
         return copies(after) > copies(before)
     }
 
-    // The text cursor of the last observed field, in AX screen coordinates (top-left origin), so the
-    // popup can sit beside it. nil for password fields, without AX trust, or when nothing is known.
-    func caretRect() -> CGRect? {
-        guard let field = focusedField, AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return nil }
-        let deadline = ObservationDeadline()
-        guard attribute(field, kAXSubroleAttribute, deadline) as? String != kAXSecureTextFieldSubrole as String else { return nil }
+    // Read only the geometry of the observed editor. Never read the text, prompt
+    // for permission or tie a placement decision to paste authorization.
+    func pillPlacement(for target: Destination) -> PillPlacement? {
+        guard !closed, target.qualified, processKey == target.process, let field = focusedField,
+              let window = focusedWindow, identity(field) == target.element, identity(window) == target.window,
+              AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return nil }
+        let deadline = ObservationDeadline(budget: 0.05)
+        let port = AXTextPort(field: field, window: window, deadline: deadline)
+        guard port.isFocused,
+              let role = attribute(field, kAXRoleAttribute, deadline) as? String,
+              role != kAXSecureTextFieldSubrole as String else { return nil }
+        let (status, subrole) = readAttribute(field, kAXSubroleAttribute, deadline)
+        switch status {
+        case .success:
+            guard let subrole = subrole as? String, subrole != kAXSecureTextFieldSubrole as String else { return nil }
+        case .noValue, .attributeUnsupported: break
+        default: return nil
+        }
+        var result = PillPlacement()
+        var origin = CGPoint.zero, size = CGSize.zero
+        if let position = attribute(field, kAXPositionAttribute, deadline), CFGetTypeID(position) == AXValueGetTypeID(),
+           let extent = attribute(field, kAXSizeAttribute, deadline), CFGetTypeID(extent) == AXValueGetTypeID(),
+           AXValueGetValue(position as! AXValue, .cgPoint, &origin), AXValueGetValue(extent as! AXValue, .cgSize, &size),
+           size.height > 0, size.width > 0 {
+            result.editor = CGRect(origin: origin, size: size)
+        }
         func bounds(_ location: Int, _ length: Int) -> CGRect? {
             var range = CFRange(location: location, length: length)
             guard let parameter = AXValueCreate(.cfRange, &range), prepare(field, deadline) else { return nil }
@@ -149,22 +169,12 @@ actor NativeContext {
             guard AXValueGetValue(raw as! AXValue, .cgRect, &rect), rect.height > 0 else { return nil }
             return rect
         }
-        if let raw = attribute(field, kAXSelectedTextRangeAttribute, deadline), CFGetTypeID(raw) == AXValueGetTypeID() {
-            var range = CFRange()
-            if AXValueGetValue(raw as! AXValue, .cfRange, &range), range.location >= 0 {
-                // Some editors give no box for an empty selection; the character before the caret then marks the line.
-                if let rect = bounds(range.location, range.length) ?? (range.location > 0 ? bounds(range.location - 1, 1) : nil) {
-                    return rect
-                }
-            }
+        if let range = port.selectedRange, range.location <= Int.max - range.length {
+            result.caret = bounds(range.location, range.length)
+                ?? (range.location > 0 ? bounds(range.location - 1, 1) : nil)
         }
-        // No caret box: a small field's own frame still says where typing happens. A large text view doesn't.
-        var origin = CGPoint.zero, size = CGSize.zero
-        guard let position = attribute(field, kAXPositionAttribute, deadline), CFGetTypeID(position) == AXValueGetTypeID(),
-              let extent = attribute(field, kAXSizeAttribute, deadline), CFGetTypeID(extent) == AXValueGetTypeID(),
-              AXValueGetValue(position as! AXValue, .cgPoint, &origin), AXValueGetValue(extent as! AXValue, .cgSize, &size),
-              size.height > 0, size.height <= 120 else { return nil }
-        return CGRect(origin: origin, size: size)
+        guard deadline.remaining() > 0, port.isFocused else { return nil }
+        return result
     }
 
     // Off: the transcript stays on the clipboard after an automatic paste.
@@ -212,8 +222,8 @@ actor NativeContext {
     }
     private func destinationSnapshot(_ deadline: ObservationDeadline) -> Context {
         var result = Context(destination: nil, secureEventInput: IsSecureEventInputEnabled())
-        guard !result.secureEventInput, AXIsProcessTrusted(),
-              let app = NSWorkspace.shared.frontmostApplication,
+        guard !result.secureEventInput, let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier != "com.apple.systempreferences", AXIsProcessTrusted(),
               CursusProcessSameUser(app.processIdentifier) else { return result }
         let key = "\(app.processIdentifier):\(app.launchDate?.timeIntervalSince1970 ?? -1)"
         let axApp = AXUIElementCreateApplication(app.processIdentifier)

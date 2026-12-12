@@ -132,3 +132,22 @@ import CursusCore
         #expect(requests == [.accessibility, .microphone])
     }
 }
+
+@MainActor @Test func keyboardPermissionNeedsASecondExplicitClickToOpenSettings() async {
+    for permission in [PermissionSetup.Permission.accessibility, .inputMonitoring] {
+        var requests = 0, panes: [String] = []
+        let prompts = PermissionPrompts(openSettings: { panes.append($0) }) { _ in
+            requests += 1
+            return .settingsOpened
+        }
+        #expect(prompts.button(for: permission) == "Allow")
+        await prompts.receive(.request(permission))
+        await prompts.receive(.request(permission))
+        #expect(requests == 1 && panes.isEmpty)
+        await prompts.receive(.resumed)
+        #expect(prompts.button(for: permission) == "Open Settings")
+        await prompts.receive(.request(permission))
+        #expect(requests == 1)
+        #expect(panes == [permission == .accessibility ? "Privacy_Accessibility" : "Privacy_ListenEvent"])
+    }
+}

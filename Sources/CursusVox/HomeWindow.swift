@@ -382,7 +382,14 @@ struct HistoryEntry: Equatable {
             text.font = .systemFont(ofSize: 12, weight: .medium); text.textColor = .systemOrange
             let button = ActionButton(title: "Retry") { [weak self] in self?.retry?(item) }
             button.controlSize = .small
-            let current = ActionButton(title: "Use current engine") { [weak self] in self?.retryCurrent?(item) }
+            let local = item.configuration?.engine == .local
+            let current = ActionButton(title: local ? "Use current cleanup" : "Use current engine") { [weak self] in self?.retryCurrent?(item) }
+            if local {
+                button.toolTip = "Retry on this Mac without online cleanup."
+                current.toolTip = "Audio stays here. With On-device + AI cleanup enabled, retry can send text to the selected model. Charges may apply."
+                button.setAccessibilityHelp(button.toolTip)
+                current.setAccessibilityHelp(current.toolTip)
+            }
             current.controlSize = .small
             let actions = NSStackView(views: [button,current]); actions.orientation = .vertical; actions.spacing = 4
             historyList.addArrangedSubview(listRow(text, trailing: actions, trailingWidth: 124))
@@ -822,7 +829,7 @@ struct HistoryEntry: Equatable {
         strictScroll.widthAnchor.constraint(equalTo: strictEditor.widthAnchor).isActive = true
         strictEditor.isHidden = true
 
-        customModelField.placeholderString = "Custom model ID (e.g. minimax/minimax-m3.1-flash:free)"
+        customModelField.placeholderString = "Custom model ID (provider/model)"
         customModelField.font = .systemFont(ofSize: 11.5); customModelField.controlSize = .small
         customModelField.target = self; customModelField.action = #selector(applyCustomModel)
         customModelField.setAccessibilityLabel("Custom OpenRouter cleanup model ID")
@@ -931,13 +938,13 @@ struct HistoryEntry: Equatable {
         let selected = cleanupModel.selectedItem?.representedObject as? String
         cleanupModel.removeAllItems()
         for model in cleanupModels {
-            cleanupModel.addItem(withTitle: model.name)
+            cleanupModel.addItem(withTitle: AICleanup.pickerTitle(model))
             cleanupModel.lastItem?.representedObject = model.id
         }
         // A saved model the catalogue has not delivered yet stays visible, so
         // the menu and the engine never disagree about what is selected.
         if let selected, !cleanupModels.contains(where: { $0.id == selected }) {
-            cleanupModel.addItem(withTitle: ModelCosts.shortName(selected))
+            cleanupModel.addItem(withTitle: selected + " · unavailable")
             cleanupModel.lastItem?.representedObject = selected
         }
         if let selected, let index = cleanupModel.itemArray.firstIndex(where: { $0.representedObject as? String == selected }) {
@@ -994,17 +1001,22 @@ struct HistoryEntry: Equatable {
         cleanupModel.removeAllItems()
         if let custom, let model = AICleanup.customModel(custom), !cleanupModels.contains(where: { $0.id == model.id }) { cleanupModels.append(model) }
         for model in cleanupModels {
-            cleanupModel.addItem(withTitle: model.name)
+            cleanupModel.addItem(withTitle: AICleanup.pickerTitle(model))
             cleanupModel.lastItem?.representedObject = model.id
         }
         if let current, let index = cleanupModel.itemArray.firstIndex(where: { $0.representedObject as? String == current }) {
             cleanupModel.selectItem(at: index)
-        }
+        } else if current != nil { cleanupModel.select(nil) }
         refreshPrices()
     }
     @objc func applyCustomModel() {
         let slug = customModelField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let model = AICleanup.customModel(slug) else { return }
+        guard let model = AICleanup.customModel(slug), AICleanup.permitted(model) else {
+            modelNote.stringValue = slug.hasSuffix(":free")
+                ? "Not saved. Free variants are paused. Training consent is unverified."
+                : "Not saved. Use an exact provider/model ID without routing options."
+            return
+        }
         saveCustomCleanupModel?(model.id)
         populateCleanupModels(custom: model.id, selected: model.id)
     }
@@ -1023,7 +1035,7 @@ struct HistoryEntry: Equatable {
         for item in cleanupModel.itemArray {
             guard let id = item.representedObject as? String,
                   let model = cleanupByID[id] else { continue }
-            let name = model.name.components(separatedBy: " · ")[0]
+            let name = AICleanup.pickerTitle(model)
             let rate = price?(id).flatMap(ModelCosts.label) ?? (id.hasSuffix(":free") ? "free" : "rate unavailable")
             item.title = name + " · " + rate
             item.toolTip = model.name + ". Catalogue rate in USD: " + rate
@@ -1040,17 +1052,17 @@ struct HistoryEntry: Equatable {
         scribeModelRow?.isHidden = selected != 4
         let scribeName = ScribeSpeech.displayName(scribeModel.selectedItem?.representedObject as? String ?? ScribeSpeech.defaultModel)
         engineNote.stringValue = [
-            "\(ModelCosts.shortName(CloudSpeech.model)) transcribes; the cleanup model below tidies the text.",
+            "\(ModelCosts.shortName(CloudSpeech.model)) transcribes. If speech falls back to this Mac, only local rules run.",
             "\(ModelCosts.shortName(CloudSpeech.oneStepModel)) transcribes and cleans in one call.",
-            "Audio never leaves this Mac, and nothing is cleaned online.",
-            "Audio stays on this Mac. Online text cleanup is billed separately.",
+            "Speech and cleanup stay on this Mac. For online text cleanup, choose On-device + AI cleanup.",
+            "Audio stays on this Mac. Turn on AI cleanup to send text to OpenRouter. Charges may apply.",
             "Audio goes directly to ElevenLabs \(scribeName) and uses your credits. Standard provider retention applies. Dictionary keyterms are sent to ElevenLabs to help recognition. Optional text cleanup uses OpenRouter."
         ][min(selected, 4)]
         // Only Grok takes dictionary terms through this model selector.
         if selected == 0, let id = speechModel.selectedItem?.representedObject as? String, !id.hasPrefix("x-ai/") {
-            engineNote.stringValue = "\(ModelCosts.shortName(id)) transcribes; the cleanup model below tidies the text. Dictionary words are not sent to this speech model."
+            engineNote.stringValue = "\(ModelCosts.shortName(id)) transcribes without dictionary hints. If speech falls back to this Mac, only local rules run."
         }
-        let modelID = cleanupModel.selectedItem?.representedObject as? String ?? AICleanup.catalog[0].id
+        let modelID = cleanupModel.selectedItem?.representedObject as? String
         let cleanupActive = selected != 2 && aiCleanup.state == .on
         cleanupModel.isEnabled = cleanupActive
         customModelField.isEnabled = cleanupActive
@@ -1061,13 +1073,15 @@ struct HistoryEntry: Equatable {
             modelNote.stringValue = "On-device only. This model is not used."
         } else if !cleanupActive {
             modelNote.stringValue = "AI cleanup is off. This model is not used."
-        } else {
-            let models = AICleanup.order(choosing: modelID, from: cleanupModels)
-            let backup = models.dropFirst().map { $0.name.components(separatedBy: " · ")[0] }.joined(separator: ", ")
+        } else if let modelID, modelID.hasSuffix(":free") || cleanupModels.contains(where: { $0.id == modelID && $0.trains }) {
+            modelNote.stringValue = "Cleanup paused. No verified training consent. Check privacy and cost before switching."
+            modelNote.toolTip = "A saved model ID is not permission to train on your text. This model will not receive cleanup requests. Local rules still apply."
+        } else if let modelID, !AICleanup.order(choosing: modelID, from: cleanupModels).isEmpty {
             modelNote.stringValue = (selected == 1 ? "For take-back phrases. " : "")
                 + "Cleanup sends the transcript, app name and dictionary terms."
-                + (models[0].trains ? " Free endpoint may train on this data." : "")
-            modelNote.toolTip = "If the selected model cannot provide usable text, cleanup may try \(backup). Each actual charge appears in dictation details. Prices in the model menu are catalogue rates in USD."
+            modelNote.toolTip = "Only the selected model is tried. If it fails, local rules still apply. A rejected edit can still cost money. Prices are in USD."
+        } else {
+            modelNote.stringValue = "Saved model unavailable. Choose a model to use AI cleanup."
         }
         modelNote.setAccessibilityHelp(modelNote.toolTip)
         let styleExplanation = cleanupStyle.indexOfSelectedItem == 1
