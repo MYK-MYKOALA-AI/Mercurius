@@ -49,3 +49,32 @@ import Testing
         }
     }
 }
+
+@MainActor @Test func liveThemesShareTheirStageAndKeepWordsClear() throws {
+    let pill = RecordingPill()
+    pill.orderPanel = { _ in }
+    pill.reduceMotion = { true }
+    pill.visibleAreas = { [CGRect(x: 0, y: 0, width: 1280, height: 800)] }
+    defer { pill.hide() }
+    pill.show(.listening, now: 0)
+    let initial = pill.panel.frame
+    let sample = PillAppearancePreview(frame: CGRect(x: 0, y: 0, width: 352, height: 100))
+    let shell = try #require(pill.panel.contentView?.subviews.first)
+    for theme in PillStyle.Theme.allCases {
+        let style = PillStyle(theme: theme.rawValue, motion: "still")
+        pill.applyAppearance(style)
+        sample.update(style: style)
+        pill.preview(settled: "One small", volatile: "step")
+        #expect(pill.panel.frame == initial)
+        #expect(pill.shownPreview == "One small step" && !pill.bubbleFrame.intersects(pill.mascotFrame))
+        for host in [shell, sample] {
+            host.layoutSubtreeIfNeeded()
+            let backdrop = try #require(host.subviews.first)
+            #expect(backdrop.identifier?.rawValue == "KoaStage")
+            #expect(backdrop.frame == host.bounds)
+            #expect(backdrop.layer?.animationKeys()?.isEmpty ?? true)
+            let wave = try #require(host.subviews.compactMap { $0 as? Waveform }.first)
+            #expect(wave.color == theme.color)
+        }
+    }
+}

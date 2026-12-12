@@ -57,7 +57,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     var thinking = false {
         didSet { if thinking != oldValue { time = 0; needsDisplay = true } }
     }
-    var color = RecordingPill.accent
+    var theme = PillStyle.Theme.amber { didSet { needsDisplay = true } }
+    var color: NSColor { theme.color }
     var motionReduced = false { didSet { needsDisplay = true } }
     var matrixHistory: [CGFloat] { shown } // ordinary rendering tests
     nonisolated static func level(_ rms: Float) -> CGFloat {
@@ -105,6 +106,17 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         let dx = bounds.width / 19, dy = bounds.height / 7
         let gap = min(1.3, dx * 0.28, dy * 0.28)
         for (column, values) in cells.enumerated() {
+            if theme != .mint && !motionReduced && !thinking {
+                let index = column - (Self.columns - shown.count)
+                let amplitude = shown.indices.contains(index) ? shown[index] : 0
+                let h = max(2, amplitude * bounds.height)
+                let width = theme == .amber ? dx * 0.69 : dx * 0.46
+                let bar = CGRect(x: (CGFloat(column) + 0.5) * dx - width / 2,
+                                 y: bounds.midY - h / 2, width: width, height: h)
+                color.withAlphaComponent(0.32 + 0.68 * amplitude).setFill()
+                NSBezierPath(roundedRect: bar, xRadius: width / 2, yRadius: width / 2).fill()
+                continue
+            }
             for (row, alpha) in values.enumerated() {
                 let rect = NSRect(x: CGFloat(column) * dx + gap / 2, y: CGFloat(row) * dy + gap / 2,
                                   width: max(0, dx - gap), height: max(0, dy - gap))
@@ -168,6 +180,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     let panel: PillPanel
     private let root = NSView()
     private let capsule = NSView()
+    private let stage = KoaStage(centreX: 45)
     private let bubble = NSView()
     private let koa = KoaView()
     private let wave = Waveform()
@@ -275,9 +288,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         capsule.layer?.shadowRadius = 10; capsule.layer?.shadowOffset = CGSize(width: 0, height: -3)
         result.font = Self.textFont; result.textColor = .white
         result.lineBreakMode = .byWordWrapping; result.maximumNumberOfLines = Self.maxLines
-        stateLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
+        stateLabel.font = .systemFont(ofSize: 12, weight: .bold)
         stateLabel.lineBreakMode = .byTruncatingTail
-        for view in [koa, wave, result, stateLabel] { capsule.addSubview(view) }
+        for view in [stage, koa, wave, result, stateLabel] { capsule.addSubview(view) }
         capsule.clipsToBounds = true
 
         // Bubble: near-opaque dark above the capsule, live words wrapping to three lines.
@@ -309,12 +322,13 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         style = selected
         Self.accent = style.theme.color
         capsule.layer?.backgroundColor = style.theme.surface.cgColor
-        capsule.layer?.borderColor = style.theme.color.withAlphaComponent(0.22).cgColor
+        stage.theme = style.theme
+        capsule.layer?.borderColor = style.theme.color.withAlphaComponent(0.43).cgColor
         result.textColor = style.theme.foreground
-        stateLabel.textColor = style.theme.foreground.withAlphaComponent(0.78)
+        stateLabel.textColor = style.theme.tentative
         wave.motionReduced = motionReduced
         stillMotion = style.motion == .still
-        wave.color = style.theme.color
+        wave.theme = style.theme
         cloud.color = style.theme.color
         koa.motionAmount = style.motion.amount
         koa.reduceMotion = { [weak self] in self?.motionReduced ?? true }
@@ -657,6 +671,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         let height = terminal ? min(Self.tallest, max(Self.capsuleHeight, 43 + Self.measure(fittedResult).height)) : Self.capsuleHeight
         if terminal { result.attributedStringValue = fittedResult }
         capsule.frame = NSRect(x: 0, y: 0, width: Self.listeningWidth, height: height)
+        stage.frame = capsule.bounds
         koa.frame = NSRect(x: 9, y: (height - Self.koaSize) / 2,
                            width: Self.koaSize, height: Self.koaSize)
         stateLabel.frame = NSRect(x: Self.koaBeside, y: height - 27,
