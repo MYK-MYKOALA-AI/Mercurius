@@ -225,13 +225,14 @@ import ServiceManagement
             case .failure(.noText): clipStatus(.failed("No text found in the selected area."))
             case .failure: clipStatus(.failed("Could not read the selected area. Nothing was copied or kept."))
             case .success(let text):
-                guard await ScreenOCR.regionIsCurrent(anchor, pick: pick) else { return }
+                // Merge existing pins before checking whether the new row survived the cap.
+                await clipboard.waitForIndex()
+                guard clipRun == run, !Task.isCancelled,
+                      await ScreenOCR.regionIsCurrent(anchor, pick: pick) else { return }
                 let status = delivery.commit(text, board: board, admitted: {
                     clipRun == run && origin.observation.permit.valid && !IsSecureEventInputEnabled()
                         && defaults.bool(forKey: "screenTextEnabled")
-                }, copy: { defaults.bool(forKey: "copyAfterCapture") }, keep: { kept in
-                    _ = clipboard.add(capture: kept, title: "Selected area", source: "On-device OCR", url: nil)
-                })
+                }, copy: { defaults.bool(forKey: "copyAfterCapture") }, keep: clipboard.keepRegion)
                 if let status { clipStatus(status) }
             }
         }

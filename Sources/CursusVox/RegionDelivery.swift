@@ -20,6 +20,15 @@ import CursusCore
     func write(_ item: NSPasteboardItem) -> Bool { NSPasteboard.general.writeObjects([item]) }
 }
 
+extension ClipboardStore {
+    // add returns an ID even when every older row is pinned and the new row is evicted.
+    func keepRegion(_ text: String) -> Bool {
+        let now = Date()
+        let id = add(capture: text, title: "Selected area", source: "On-device OCR", url: nil, now: now)
+        return retained(id, now: now)
+    }
+}
+
 @MainActor struct RegionDelivery {
     static let timeoutStatus = PillContent.failed("Region capture timed out. Press the shortcut and drag again.")
     let deadline: ContinuousClock.Instant
@@ -33,7 +42,7 @@ import CursusCore
     // No actor hop after the final source-window check. The deadline task may not
     // have run yet if OCR and its timeout both resumed on a busy main thread.
     func commit(_ text: String, board: any RegionPasteboard, admitted: () -> Bool, copy: () -> Bool,
-                keep: (String) -> Void, now: () -> ContinuousClock.Instant = { .now }) -> PillContent? {
+                keep: (String) -> Bool, now: () -> ContinuousClock.Instant = { .now }) -> PillContent? {
         guard !Task.isCancelled, admitted() else { return nil }
         guard now() < deadline else { return Self.timeoutStatus }
         let kept = ClipDraft.prefix(text, bytes: ClipboardStore.textLimit)
@@ -44,9 +53,14 @@ import CursusCore
         let item = wantsCopy ? board.prepare(text) : nil
         guard !Task.isCancelled, admitted() else { return nil }
         guard now() < deadline else { return Self.timeoutStatus }
-        keep(kept)
+        let retained = keep(kept)
         func status(copied: Bool = false, problem: String? = nil) -> PillContent {
-            Application.captureStatus(words: text.split(whereSeparator: \.isWhitespace).count,
+            if !retained {
+                if copied { return .done("Copied to the system clipboard. Not kept in Mercurius.") }
+                let warning = problem.map { "Not copied: \($0). " } ?? ""
+                return .failed(warning + "Not kept in Mercurius. Unpin a Clipboard item and retry.")
+            }
+            return Application.captureStatus(words: text.split(whereSeparator: \.isWhitespace).count,
                 from: "selected area (OCR)", copied: copied, copyProblem: problem,
                 kept: kept, whole: text, thin: false, leftBehind: nil)
         }
