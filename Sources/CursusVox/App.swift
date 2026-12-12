@@ -168,14 +168,19 @@ import ServiceManagement
         regionSelector = nil; clipPermit = nil; clipTask = nil; clipRun = nil; clipOwnsPill = false
     }
     private func startRegionCapture(pid: pid_t) {
+        guard !IsSecureEventInputEnabled(), defaults.bool(forKey: "screenTextEnabled") else {
+            clipOwnsPill = false; return
+        }
+        let board = SystemRegionPasteboard()
+        let delivery = RegionDelivery(board: board, copy: defaults.bool(forKey: "copyAfterCapture"), timeout: Self.clipDeadline)
         let run = UUID(), selector = TextRegionSelector()
         clipRun = run; regionSelector = selector
         clipTask = Task { @MainActor [weak self] in
             guard let self, clipRun == run, !Task.isCancelled else { return }
             let deadline = Task { @MainActor [weak self] in
-                do { try await Task.sleep(for: .seconds(Self.clipDeadline)) } catch { return }
+                do { try await Task.sleep(until: delivery.deadline, clock: .continuous) } catch { return }
                 guard let self, clipRun == run else { return }
-                interruptRegion(); clipStatus(.failed("Region capture timed out. Press the shortcut and drag again."))
+                interruptRegion(); clipStatus(RegionDelivery.timeoutStatus)
             }
             defer {
                 deadline.cancel(); selector.invalidate()
@@ -220,20 +225,14 @@ import ServiceManagement
             case .failure(.noText): clipStatus(.failed("No text found in the selected area."))
             case .failure: clipStatus(.failed("Could not read the selected area. Nothing was copied or kept."))
             case .success(let text):
-                let kept = ClipDraft.prefix(text, bytes: ClipboardStore.textLimit)
-                guard !kept.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    clipStatus(.failed("No text found in the selected area.")); return
-                }
-                guard await ScreenOCR.regionIsCurrent(anchor, pick: pick), clipRun == run,
-                      !Task.isCancelled, origin.observation.permit.valid,
-                      !IsSecureEventInputEnabled(), defaults.bool(forKey: "screenTextEnabled") else { return }
-                // One MainActor turn after admission. Never store a URL, screenshot or window title.
-                _ = clipboard.add(capture: kept, title: "Selected area", source: "On-device OCR", url: nil)
-                let copy = defaults.bool(forKey: "copyAfterCapture")
-                let problem = copy ? verifiedCopy(text) : nil
-                clipStatus(Self.captureStatus(words: text.split(whereSeparator: \.isWhitespace).count,
-                    from: "selected area (OCR)", copied: copy && problem == nil, copyProblem: problem,
-                    kept: kept, whole: text, thin: false, leftBehind: nil))
+                guard await ScreenOCR.regionIsCurrent(anchor, pick: pick) else { return }
+                let status = delivery.commit(text, board: board, admitted: {
+                    clipRun == run && origin.observation.permit.valid && !IsSecureEventInputEnabled()
+                        && defaults.bool(forKey: "screenTextEnabled")
+                }, copy: { defaults.bool(forKey: "copyAfterCapture") }, keep: { kept in
+                    _ = clipboard.add(capture: kept, title: "Selected area", source: "On-device OCR", url: nil)
+                })
+                if let status { clipStatus(status) }
             }
         }
     }
@@ -344,7 +343,7 @@ import ServiceManagement
             return true
         }
     }
-    // What the pill said after a legacy plain-text capture (tests still cover the wording).
+    // The pill distinguishes automatic copy from an in-app capture.
     static func captureStatus(words: Int, from name: String, copied: Bool, copyProblem: String?, kept: String, whole: String,
                               thin: Bool, leftBehind: String?, partial: Bool = false) -> PillContent {
         let truncated = !copied && kept.utf8.count < whole.utf8.count
