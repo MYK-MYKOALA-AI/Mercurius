@@ -110,6 +110,9 @@ struct HistoryEntry: Equatable {
     var todaysCosts: (() -> (total: String?, perModel: String?))?
     var pricesUpdated: (() -> Date?)?
     private let engineNote = NSTextField(wrappingLabelWithString: "")
+    private let providerTitle = NSTextField(labelWithString: "Voice input")
+    private let providerIcon = NSImageView()
+    private lazy var languages = ActionButton(title: "Speech languages…") { [weak self] in self?.chooseLanguages?() }
     private let modelNote = NSTextField(wrappingLabelWithString: "")
     private let costsTotal = NSTextField(labelWithString: "")
     private let costsModels = NSTextField(wrappingLabelWithString: "")
@@ -176,10 +179,29 @@ struct HistoryEntry: Equatable {
             for row in rows { stack.addArrangedSubview(row); row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
         }
         settingsDictation.toolTip = "Hold, talk, release to paste. For hands-free dictation, press \(name) + space again to stop."
+        func summary(_ title: String, _ keys: [String]) -> NSView {
+            let label = NSTextField(labelWithString: title)
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+            let row = NSStackView(views: [label, spacer])
+            row.spacing = 4; row.alignment = .centerY
+            for (index, key) in keys.enumerated() {
+                if index > 0 {
+                    let plus = NSTextField(labelWithString: "+")
+                    plus.textColor = .secondaryLabelColor
+                    row.addArrangedSubview(plus)
+                }
+                let cap = keyCap(key)
+                row.addArrangedSubview(cap)
+                if index == keys.count - 1 { cap.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true }
+            }
+            row.setAccessibilityElement(true)
+            row.setAccessibilityLabel(title + ": " + binding.displayName + (keys.last == "space" ? " + Space" : ""))
+            return padded(row, vertical: 5)
+        }
         fill(settingsDictation, [
-            padded(shortcutRow(key, "Hold to dictate"), vertical: 6),
-            rowDivider(inset: 0),
-            padded(shortcutRow(key + ["space"], "Hands-free"), vertical: 6)
+            summary("Hold to dictate", key),
+            summary("Hands-free", key + ["space"])
         ])
     }
     var closed: (() -> Void)?
@@ -196,7 +218,7 @@ struct HistoryEntry: Equatable {
 
     private let navigation = NSSegmentedControl(labels: ["Activity", "Clipboard", "Settings"], trackingMode: .selectOne, target: nil, action: nil)
     private let tabs = NSTabView()
-    private let settingsSections = NSSegmentedControl(labels: ["Dictation", "Capture", "General"], trackingMode: .selectOne, target: nil, action: nil)
+    private let settingsSections = NSPopUpButton(frame: .zero, pullsDown: false)
     private var settingsGroups: [NSView] = []
     private var heroDetails: NSView?
     private let usageDetails = NSStackView()
@@ -281,7 +303,7 @@ struct HistoryEntry: Equatable {
         endMenuTracking(menu)
     }
     func beginMenuTracking(_ menu: NSMenu) {
-        let owned = [engine, shortcut, cleanupModel, speechModel, scribeModel, cleanupStyle].compactMap(\.menu)
+        let owned = [settingsSections, engine, shortcut, cleanupModel, speechModel, scribeModel, cleanupStyle].compactMap(\.menu)
         var candidate: NSMenu? = menu
         while let current = candidate {
             if owned.contains(where: { $0 === current }) {
@@ -334,7 +356,12 @@ struct HistoryEntry: Equatable {
         if page == .settings { refreshPrices(); refreshStrictCount(); openedSettings?() }
     }
     // Readiness stays separate from configuration and historical usage.
-    func setStatus(_ text: String, ok: Bool) {
+    func setStatus(_ text: String, ok: Bool, cloudUnavailable: Bool = false) {
+        let provider = engine.indexOfSelectedItem == 4 ? "Scribe" : "OpenRouter"
+        providerTitle.stringValue = cloudUnavailable ? "\(provider) key unavailable" : "Voice input"
+        providerIcon.image = NSImage(systemSymbolName: cloudUnavailable ? "exclamationmark.triangle.fill" : "waveform",
+                                     accessibilityDescription: nil)
+        providerIcon.contentTintColor = cloudUnavailable ? .systemOrange : .secondaryLabelColor
         headline.stringValue = text
         statusDot.layer?.backgroundColor = (ok ? NSColor.systemGreen : NSColor.systemOrange).cgColor
     }
@@ -429,8 +456,10 @@ struct HistoryEntry: Equatable {
         select([Page.home, .clipboard, .settings][index])
     }
     @objc private func changeSettingsSection() {
-        let selected = min(2, max(0, settingsSections.selectedSegment))
+        let selected = max(0, settingsSections.indexOfSelectedItem)
+        languages.isHidden = selected != 0
         for (index, group) in settingsGroups.enumerated() { group.isHidden = index != selected }
+        settingsGroups[selected].enclosingScrollView?.documentView?.scroll(.zero)
     }
     private func rootView() -> NSView {
         tabs.tabViewType = .noTabsNoBorder; tabs.drawsBackground = false
@@ -438,7 +467,7 @@ struct HistoryEntry: Equatable {
             ("home", page(nil, homeView())),
             ("dictionary", page("Dictionary", dictionaryView())),
             ("takeBacks", page("Take-back phrases", takeBackView())),
-            ("settings", page(nil, settingsView())),
+            ("settings", settingsView()),
             ("clipboard", page(nil, clipboardView()))
         ]
         for (id, view) in pages {
@@ -510,6 +539,10 @@ struct HistoryEntry: Equatable {
         let back = SymbolButton("chevron.left", label: "Back to Settings", size: 14) { [weak self] in self?.select(.settings) }
         let name = NSTextField(labelWithString: title); name.font = .systemFont(ofSize: 14, weight: .semibold)
         let header = NSStackView(views: [back, name]); header.spacing = 8
+        return pageContainer(header: header, scroll: scroll)
+    }
+
+    private func pageContainer(header: NSView, scroll: NSView) -> NSView {
         // NSScrollView has no intrinsic height. Pin its remaining space instead
         // of letting an enclosing stack collapse it below the heading.
         let container = NSView()
@@ -748,18 +781,23 @@ struct HistoryEntry: Equatable {
         return scroll
     }
 
-    // Settings, in the style of Home: grouped cards of rows, each with an icon tile, a title,
-    // at most one short line, and its control. Prices and today's spend come from App.
-    private func settingsSection(_ name: String, _ content: NSView) -> NSView {
+    private func settingsHeader(_ leading: [NSView], _ action: NSView) -> NSStackView {
+        let space = NSView()
+        space.setContentHuggingPriority(.init(1), for: .horizontal)
+        let header = NSStackView(views: leading + [space, action])
+        header.alignment = .centerY; header.spacing = 7
+        return header
+    }
+
+    private func settingsSection(_ name: String, _ content: NSView, accessory: NSView? = nil) -> NSView {
         let heading = NSTextField(labelWithString: name)
-        heading.font = .systemFont(ofSize: 13, weight: .semibold)
-        heading.textColor = .labelColor; heading.setAccessibilityLabel(name)
-        let body = Card(content, inset: Self.rowInset, studio: true)
-        let section = NSStackView(views: [heading, body])
-        section.orientation = .vertical; section.alignment = .leading; section.spacing = 6
-        body.widthAnchor.constraint(equalTo: section.widthAnchor).isActive = true
+        heading.font = .systemFont(ofSize: 15, weight: .semibold)
+        let header: NSView = accessory.map { settingsHeader([heading], $0) } ?? heading
+        let section = rows([header, content])
+        section.spacing = 6
         return section
     }
+
     func updatePillAppearancePreview(_ selected: PillStyle = .current) { appearancePreview.update(style: selected) }
 
     private func settingsView() -> NSView {
@@ -779,21 +817,30 @@ struct HistoryEntry: Equatable {
         for popup in [engine, shortcut, cleanupModel, cleanupStyle, speechModel, scribeModel] { popup.controlSize = .small; popup.font = .systemFont(ofSize: 12) }
         for note in [engineNote, modelNote] { note.font = .systemFont(ofSize: 12); note.textColor = .secondaryLabelColor
             note.preferredMaxLayoutWidth = Self.contentWidth - 24 }
-        let speechRow = pickerRow("Speech model", speechModel), scribeRow = pickerRow("Speech model", scribeModel)
+        engineNote.preferredMaxLayoutWidth = Self.contentWidth
+        let speechRow = pickerRow("Model", speechModel), scribeRow = pickerRow("Model", scribeModel)
         speechModelRow = speechRow; scribeModelRow = scribeRow
         refreshPrices()
 
+        let providerKeys = ActionButton(title: "Provider keys…") { [weak self] in self?.manageCredentials?() }
+        providerKeys.image = NSImage(systemSymbolName: "key", accessibilityDescription: nil)
+        languages.image = NSImage(systemSymbolName: "globe", accessibilityDescription: nil)
+        for action in [providerKeys, languages] {
+            action.imagePosition = .imageLeading; action.imageHugsTitle = true
+            action.font = .systemFont(ofSize: 12, weight: .medium)
+            action.setAccessibilityLabel(action.title)
+        }
+        languages.isBordered = false
+        languages.contentTintColor = .secondaryLabelColor
+        providerIcon.symbolConfiguration = .init(pointSize: 15, weight: .medium)
+        providerTitle.font = .systemFont(ofSize: 15, weight: .semibold)
         let voice = rows([
-            pickerRow("Speech engine", engine, engineNote),
-            rowDivider(inset: 0),
-            speechRow,
-            scribeRow,
-            ActionButton(title: "Provider keys…") { [weak self] in self?.manageCredentials?() },
-            ActionButton(title: "Speech languages…") { [weak self] in self?.chooseLanguages?() },
-            rowDivider(inset: 0),
-            controlRow("keyboard", "Talk key", nil, shortcut),
-            padded(settingsDictation, vertical: 0),
-            rowDivider(inset: 0),
+            settingsHeader([providerIcon, providerTitle], providerKeys),
+            pickerRow("Preferred", engine), speechRow, scribeRow,
+            padded(engineNote, vertical: 4)
+        ])
+        let shortcuts = rows([
+            settingsDictation,
             toggleRow("text.bubble", "Show my words while I talk", nil, livePreview)
         ])
 
@@ -832,7 +879,7 @@ struct HistoryEntry: Equatable {
         customStack.orientation = .horizontal; customStack.spacing = 6; customStack.alignment = .centerY
         customModelField.setContentHuggingPriority(.defaultLow, for: .horizontal)
         customModelField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let customRow = padded(customStack, vertical: 6)
+        let customRow = padded(customStack, vertical: 11)
 
         let cleanup = rows([
             toggleRow("sparkles", "Clean up with AI", "Removes ums, repeats and words you take back.", aiCleanup),
@@ -900,29 +947,39 @@ struct HistoryEntry: Equatable {
 
         let inbox = ActionButton(title: "Vocabulary inbox…") { [weak self] in self?.hide(); self?.showVocabularyInbox?() }
         let vocabulary = rows([dictionaryRow, rowDivider(), takeBackRow, inbox])
-        let dictation = NSStackView(views: [settingsSection("Voice input", voice), settingsSection("Text cleanup", cleanup)])
+        let dictation = NSStackView(views: [
+            voice,
+            settingsSection("Shortcuts", shortcuts, accessory: shortcut),
+            settingsSection("Text cleanup", cleanup)
+        ])
         let captures = NSStackView(views: [settingsSection("Window capture", capture)])
         let learningNotice = NSTextField(wrappingLabelWithString: "New: your name fixes now join the dictionary by themselves. Undo them in Vocabulary inbox.")
         learningNotice.isHidden = !approvalFirstNotice
-        let general = NSStackView(views: [learningNotice, settingsSection("Popup appearance", appearance), settingsSection("Vocabulary", vocabulary), settingsSection("Panel and clipboard", clipboard), status, buttons])
+        let general = NSStackView(views: [
+            learningNotice, settingsSection("Popup appearance", appearance),
+            settingsSection("Vocabulary", vocabulary),
+            settingsSection("Panel and clipboard", clipboard), status, buttons
+        ])
         settingsGroups = [dictation, captures, general]
         for group in [dictation, captures, general] {
-            group.orientation = .vertical; group.alignment = .leading; group.spacing = 12
+            group.orientation = .vertical; group.alignment = .leading; group.spacing = 20
             for view in group.arrangedSubviews { view.widthAnchor.constraint(equalTo: group.widthAnchor).isActive = true }
         }
+        settingsSections.addItems(withTitles: ["Dictation", "Capture", "General"])
         settingsSections.target = self; settingsSections.action = #selector(changeSettingsSection)
-        settingsSections.selectedSegment = 0; settingsSections.segmentDistribution = .fillEqually
         settingsSections.setAccessibilityLabel("Settings category")
-        settingsSections.font = .systemFont(ofSize: 13, weight: .medium)
-        settingsSections.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        let stack = NSStackView(views: [settingsSections, dictation, captures, general])
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
-        for view in stack.arrangedSubviews { view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        settingsSections.setAccessibilityHelp("Choose Dictation, Capture or General.")
+        settingsSections.isBordered = false
+        settingsSections.controlSize = .large
+        settingsSections.font = .systemFont(ofSize: 19, weight: .semibold)
+        // Keep category selection reachable without stacking another bar under the app tabs.
+        let header = settingsHeader([settingsSections], languages)
+        let content = rows([dictation, captures, general])
+        let container = pageContainer(header: header, scroll: page(nil, content))
         changeSettingsSection()
-        return stack
+        return container
     }
     static let koaOrange = NSColor(srgbRed: 1, green: 0x5B / 255.0, blue: 0x18 / 255.0, alpha: 1)
-    private static let rowInset = NSEdgeInsets(top: 2, left: 12, bottom: 2, right: 12)
     static let engineNames = ["OpenRouter speech", "Gemini one-step", "On-device", "On-device + AI cleanup", "ElevenLabs Scribe · your credits"]
     private static let engineModels: [String?] = [CloudSpeech.model, CloudSpeech.oneStepModel, nil, nil, nil]
 
@@ -965,7 +1022,7 @@ struct HistoryEntry: Equatable {
         let selected = scribeModel.selectedItem?.representedObject as? String ?? ScribeSpeech.defaultModel
         scribeModel.removeAllItems()
         for model in ScribeSpeech.catalog {
-            scribeModel.addItem(withTitle: ScribeSpeech.displayName(model) + (model == ScribeSpeech.defaultModel ? " · newest" : "") + " · your credits")
+            scribeModel.addItem(withTitle: ScribeSpeech.displayName(model) + (model == ScribeSpeech.defaultModel ? " · default" : ""))
             scribeModel.lastItem?.representedObject = model
             scribeModel.lastItem?.toolTip = model
         }
@@ -1036,20 +1093,18 @@ struct HistoryEntry: Equatable {
         // The speech model only drives the Grok (transcription) engine; Scribe has its own picker.
         speechModel.isEnabled = engine.indexOfSelectedItem == 0
         let selected = max(0, engine.indexOfSelectedItem)
-        speechModelRow?.isHidden = selected == 4
+        speechModelRow?.isHidden = selected != 0
         scribeModelRow?.isHidden = selected != 4
-        let scribeName = ScribeSpeech.displayName(scribeModel.selectedItem?.representedObject as? String ?? ScribeSpeech.defaultModel)
+        // Explain the selected route, not a claim that the key or network works.
+        let hints = (chosenSpeech ?? CloudSpeech.model).hasPrefix("x-ai/")
+            ? "Grok can receive dictionary terms." : "This model gets no dictionary terms. A Grok fallback may receive them."
         engineNote.stringValue = [
-            "\(ModelCosts.shortName(CloudSpeech.model)) transcribes; the cleanup model below tidies the text.",
-            "\(ModelCosts.shortName(CloudSpeech.oneStepModel)) transcribes and cleans in one call.",
-            "Audio never leaves this Mac, and nothing is cleaned online.",
-            "Audio stays on this Mac. Online text cleanup is billed separately.",
-            "Audio goes directly to ElevenLabs \(scribeName) and uses your credits. Standard provider retention applies. Dictionary keyterms are sent to ElevenLabs to help recognition. Optional text cleanup uses OpenRouter."
+            "OpenRouter transcribes audio at the model’s rate. " + hints + " With a saved key, ElevenLabs may receive audio and dictionary terms as a backup. Standard retention and credits apply.",
+            "Gemini via OpenRouter receives audio, dictionary terms and replacements. It can clean text in the same paid request.",
+            "Audio stays on this Mac. No online text cleanup.",
+            "Audio stays on this Mac. Optional OpenRouter text cleanup is billed separately.",
+            "With Scribe, ElevenLabs receives audio and dictionary terms. Standard retention applies. Scribe uses your credits. Optional cleanup uses OpenRouter."
         ][min(selected, 4)]
-        // Only Grok takes dictionary terms through this model selector.
-        if selected == 0, let id = speechModel.selectedItem?.representedObject as? String, !id.hasPrefix("x-ai/") {
-            engineNote.stringValue = "\(ModelCosts.shortName(id)) transcribes; the cleanup model below tidies the text. Dictionary words are not sent to this speech model."
-        }
         let modelID = cleanupModel.selectedItem?.representedObject as? String ?? AICleanup.catalog[0].id
         let cleanupActive = selected != 2 && aiCleanup.state == .on
         cleanupModel.isEnabled = cleanupActive
@@ -1132,13 +1187,14 @@ struct HistoryEntry: Equatable {
     // Picker labels share a row with their control; data-sharing notes stay visible.
     private func pickerRow(_ title: String, _ popup: NSPopUpButton, _ note: NSTextField? = nil) -> NSView {
         let name = NSTextField(labelWithString: title); name.font = .systemFont(ofSize: 12, weight: .medium)
-        name.widthAnchor.constraint(equalToConstant: 90).isActive = true
+        name.widthAnchor.constraint(equalToConstant: 70).isActive = true
         popup.setContentHuggingPriority(.defaultLow, for: .horizontal)
         popup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let row = NSStackView(views: [name, popup]); row.alignment = .centerY; row.spacing = 8
+        popup.trailingAnchor.constraint(equalTo: row.trailingAnchor).isActive = true
         let stack = NSStackView(views: [row] + (note.map { [$0] } ?? [])); stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 4
         row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        return padded(stack, vertical: 8)
+        return padded(stack, vertical: 5)
     }
 
     // Clipboard: everything CursusVox made, newest first, each with Copy, Pin and a menu.
