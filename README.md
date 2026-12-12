@@ -54,6 +54,14 @@ sh scripts/install.sh
 
 On first launch, follow setup: allow the microphone and Accessibility, then add your own OpenRouter or ElevenLabs key, or use on-device speech with no key.
 
+### Binary installs (not published yet)
+
+There is no consumer install command to run yet. The source instructions above are for developers. A release must first pass Apple signing, notarization and clean-Mac checks.
+
+For maintainers only: in a private output directory, run `python3 /path/to/scripts/make-release-installer.py Mercurius-X.Y.Z-arm64.zip TEAMID` with the final ZIP of the stapled app and the independently verified ten-character Developer ID team. Use the actual version in the file name. The ZIP must contain only `Mercurius.app`, without links. The generator verifies the extracted app and prints a candidate command. It never uploads anything. After approval, release the ZIP and the generated script together under tag `vX.Y.Z`. Verify both live downloads and test the command on a clean supported Mac before publishing it.
+
+The generated command pins the installer and the ZIP separately. It needs no Xcode, certificate, administrator privileges or provider key. The installer checks the developer, bundle identity, version, architecture and macOS distribution policy before placing the app in `~/Applications/Mercurius.app`. This is a first install in your own Applications folder only. It refuses to overwrite anything at that path. It does not check other locations or open the app. Once you open it, choose on-device speech or add your own cloud key.
+
 ## Build from source
 
 Requirements: an Apple Silicon Mac, macOS 26 or later, a toolchain supporting the Swift 6.2 package manifest, and your own Apple Development or Developer ID Application signing identity for a bundled app. There are no Swift package dependencies.
@@ -64,6 +72,7 @@ cd Mercurius
 swift test --jobs 2 --no-parallel
 python3 Tests/ScriptTests/public_export.test.py
 python3 Tests/ScriptTests/build.test.py
+python3 Tests/ScriptTests/release_install.test.py
 python3 Tests/ScriptTests/site.test.py
 python3 scripts/check-public.py
 ```

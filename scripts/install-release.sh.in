@@ -1,0 +1,76 @@
+#!/bin/sh
+# First installation only. A maintainer renders the three pins from a verified release.
+set -eu
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+umask 077
+version='@VERSION@'
+team='@TEAM@'
+sha='@SHA256@'
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' &&
+    printf '%s\n' "$team" | grep -Eq '^[A-Z0-9]{10}$' &&
+    printf '%s\n' "$sha" | grep -Eq '^[0-9a-f]{64}$' ||
+    fail 'No verified release is pinned in this template. Nothing was installed.'
+[ "$(id -u)" != 0 ] || fail 'Run as yourself, not with sudo.'
+[ "$(uname -m)" = arm64 ] || fail 'An Apple Silicon Mac running natively is required.'
+os=$(sw_vers -productVersion)
+[ "${os%%.*}" -ge 26 ] 2>/dev/null || fail 'Mercurius needs macOS 26 or later.'
+case "$HOME" in /|''|[!/]*) fail 'A user home folder is required.' ;; esac
+apps="$HOME/Applications"
+dest="$apps/Mercurius.app"
+lock="$apps/.Mercurius-install.lock"
+[ -d "$HOME" ] && [ ! -L "$apps" ] || fail 'Check your Applications folder.'
+mkdir -p "$apps"
+mkdir "$lock" || fail 'Another installation may be running. Wait for it to finish.'
+stage=
+cleanup() {
+    [ -z "$stage" ] || rm -rf "$stage"
+    rmdir "$lock" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+check_empty() {
+    [ ! -e "$dest" ] && [ ! -L "$dest" ] ||
+        fail 'Something already exists at ~/Applications/Mercurius.app. It was left untouched.'
+}
+check_empty
+stage=$(mktemp -d "$apps/.Mercurius-install.XXXXXXXX")
+url="https://github.com/MYK-MYKOALA-AI/Mercurius/releases/download/v$version/Mercurius-$version-arm64.zip"
+zip="$stage/release.zip"
+curl -q --proto '=https' --proto-redir '=https' --fail --show-error --silent --location \
+    --connect-timeout 15 --max-time 300 --max-filesize 268435456 -o "$zip" "$url" ||
+    fail 'Download failed. Nothing was installed.'
+# Begin distribution checks
+actual=$(shasum -a 256 < "$zip")
+[ "${actual%% *}" = "$sha" ] || fail 'The download does not match the pinned release.'
+ditto -x -k --qtn "$zip" "$stage"
+app="$stage/Mercurius.app"
+info="$app/Contents/Info.plist"
+binary="$app/Contents/MacOS/CursusVox"
+links=$(find "$app" -type l -print)
+[ -d "$app" ] && [ -z "$links" ] &&
+    [ -f "$info" ] && [ -f "$binary" ] && [ -x "$binary" ] ||
+    fail 'Unexpected app layout.'
+[ "$(plutil -extract CFBundleIdentifier raw -o - "$info")" = au.com.mykoala.mercurius ] &&
+    [ "$(plutil -extract CFBundleExecutable raw -o - "$info")" = CursusVox ] &&
+    [ "$(plutil -extract CFBundlePackageType raw -o - "$info")" = APPL ] &&
+    [ "$(plutil -extract CFBundleShortVersionString raw -o - "$info")" = "$version" ] ||
+    fail 'The app identity or version does not match.'
+file -b "$binary" | grep -qw arm64 || fail 'Wrong architecture.'
+requirement="anchor apple generic and identifier \"au.com.mykoala.mercurius\" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\""
+codesign --verify --deep --strict -R="$requirement" "$app" || fail 'The developer signature does not match.'
+syspolicy_check distribution "$app" || fail 'macOS did not approve this distribution.'
+assessment=$(spctl --assess --type execute --verbose=4 "$app" 2>&1) ||
+    fail 'Gatekeeper did not approve this app.'
+printf '%s\n' "$assessment" | grep -Fxq 'source=Notarized Developer ID' ||
+    fail 'Notarization could not be verified.'
+# End distribution checks
+# The stage is on the destination volume. Commit only after every check.
+# Target the parent, not a possibly raced directory of the same name.
+check_empty
+mv -hn "$app" "$apps/" || fail 'The verified app could not be moved into Applications.'
+[ ! -e "$app" ] && [ -d "$dest" ] || fail 'An existing copy was left untouched.'
+printf 'Installed Mercurius %s in %s. Open it when ready.\n' "$version" "$apps"
+printf 'Choose on-device speech without a key, or add your own cloud key in the app.\n'
