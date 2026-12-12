@@ -99,6 +99,12 @@ import AppKit
         super.viewDidMoveToWindow()
         if window == nil { stop() }
     }
+    override func viewDidHide() {
+        super.viewDidHide()
+        // Stop synchronously when settings hides this sample; a delayed run-loop timer
+        // must not be the only path that tears down animations for an offscreen preview.
+        if playing { stop() }
+    }
 
     func play() {
         stop()

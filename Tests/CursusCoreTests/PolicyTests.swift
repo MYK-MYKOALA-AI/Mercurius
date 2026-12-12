@@ -934,3 +934,50 @@ private actor DeliveryGate {
     #expect(!h.policy.drainActions().contains { if case .outcome(_, .pasteConfirmed) = $0 { true } else { false } })
     #expect(h.policy.lastOutcomes.last != .pasteConfirmed)
 }
+
+@MainActor @Test func busyStudioBlocksHeldAndToggleUntilFnActuallyReleases() {
+    let h = Harness()
+    let down = KeyEvent.flags(fn: true, control: false, option: false)
+    h.policy.key(down, context: h.context, allowStart: false)
+    #expect(!h.policy.isActive)
+    #expect(!h.policy.key(.spaceDown(repeated: false), context: h.context, allowStart: false))
+    h.policy.key(down, context: h.context, allowStart: true)
+    #expect(!h.policy.key(.spaceDown(repeated: false), context: h.context))
+    #expect(!h.policy.isActive)
+    h.policy.key(.flags(fn: false, control: false, option: false), context: h.context, allowStart: false)
+    h.policy.key(down, context: h.context)
+    #expect(h.policy.state == .startingHeld)
+}
+
+@MainActor @Test func busyStudioControlOptionRequiresFullReleaseBeforeRearm() {
+    let h = Harness()
+    h.policy.setBinding(.controlOption)
+    // Changing the binding intentionally disables the listener until the app re-enables it.
+    h.policy.setListener(Listener(shortcutsEnabled: true, suppressingTapActive: true,
+                                  competingBindingsAcknowledged: true))
+    let down = KeyEvent.flags(fn: false, control: true, option: true)
+    let half = KeyEvent.flags(fn: false, control: true, option: false)
+    h.policy.key(down, context: h.context, allowStart: false)
+    h.policy.key(half, context: h.context)
+    h.policy.key(down, context: h.context)
+    #expect(!h.policy.isActive)
+    h.policy.key(.flags(fn: false, control: false, option: false), context: h.context)
+    h.policy.key(down, context: h.context)
+    #expect(h.policy.state == .startingHeld)
+}
+
+@MainActor @Test func setupChordMayCancelPendingGestureButPreservesLiveAndFinalizingDictation() throws {
+    let h = Harness()
+    h.policy.key(.flags(fn: true, control: false, option: false), context: h.context)
+    let pending = try #require(h.policy.activeGeneration)
+    #expect(h.policy.admitSetupChord(context: h.context))
+    #expect(!h.policy.isActive)
+    h.policy.send(.startupCompleted(pending, h.ready, acquiredAdapter: true))
+    #expect(captures(h.policy.drainActions()) == 0)
+    let id = h.begin()
+    #expect(!h.policy.admitSetupChord(context: h.context))
+    #expect(h.policy.state == .recordingToggle && h.policy.activeGeneration == id)
+    h.policy.stop()
+    #expect(!h.policy.admitSetupChord(context: h.context))
+    #expect(h.policy.state == .finalizing && h.policy.activeGeneration == id)
+}

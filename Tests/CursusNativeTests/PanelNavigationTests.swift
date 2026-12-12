@@ -52,21 +52,44 @@ import Testing
         #expect(try button("Play sample", in: view).isHiddenOrHasHiddenAncestor == false)
     }
 
-    @Test func syntheticAppearanceSampleStartsExplicitlyAndStopsWhenHidden() async throws {
+    @Test(arguments: [false,true]) func syntheticAppearanceSampleStartsExplicitlyAndStopsWhenHidden(ancestor: Bool) {
         let preview = PillAppearancePreview(frame: NSRect(x: 0, y: 0, width: 380, height: 100))
         preview.play()
         #expect(!preview.isPlaying) // no visible window
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 380, height: 100),
                               styleMask: [.borderless], backing: .buffered, defer: false)
-        window.alphaValue = 0; window.contentView = preview
+        let host = NSView(frame: preview.frame)
+        host.addSubview(preview)
+        window.alphaValue = 0; window.contentView = host
         window.orderFrontRegardless()
         defer { preview.stop(); window.orderOut(nil); window.contentView = nil }
         #expect(!preview.isPlaying)
         preview.play()
         #expect(preview.isPlaying)
-        preview.isHidden = true
-        try await Task.sleep(for: .milliseconds(150))
+        if ancestor { host.isHidden = true } else { preview.isHidden = true }
         #expect(!preview.isPlaying)
+        host.isHidden = false; preview.isHidden = false
+        #expect(!preview.isPlaying) // showing it again cannot start audio or a sample
+        preview.play()
+        #expect(preview.isPlaying)
+    }
+
+    @Test func captureSettingsOfferSeparateStudioAndComposerActions() throws {
+        let panel = HomePanel(), view = try root(panel)
+        var opened: [String] = []
+        panel.openStudio = { opened.append("studio") }
+        panel.openComposer = { opened.append("composer") }
+        panel.select(.settings)
+        choose(1, try segment("Settings category", in: view))
+        let studio = try button("Open Screen Studio…", in: view)
+        let composer = try button("Screen Studio Composer (Preview)…", in: view)
+        #expect(!studio.isHiddenOrHasHiddenAncestor && studio.isEnabled)
+        #expect(!composer.isHiddenOrHasHiddenAncestor && composer.isEnabled)
+        #expect(opened.isEmpty)
+        composer.performClick(nil)
+        #expect(opened == ["composer"])
+        studio.performClick(nil)
+        #expect(opened == ["composer", "studio"])
     }
 
     @Test func captureHelpTracksTheSelectedBinding() throws {

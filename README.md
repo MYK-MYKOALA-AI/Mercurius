@@ -78,7 +78,7 @@ sh scripts/build-app.sh
 
 The script prints a new `dist/Mercurius.XXXXXXXX/Mercurius.app` path. It does not install or launch the app, read API keys, unlock a Keychain or overwrite an existing installation. If your signing identity is in a separate unlocked Keychain, set `MERCURIUS_SIGNING_KEYCHAIN` to its path. Ad-hoc signing is not supported. It bundles the code, artwork and third-party licence notices in `Contents/Resources/Licences.txt`. This contributor build is not a notarised public release.
 
-Open that built app yourself, then follow setup. Microphone is needed for recording. Accessibility supports shortcuts and insertion; speech recognition supports Apple speech/live preview. Browser automation and Screen Recording are only for the associated capture tools. Permissions after a rebuild can depend on your signing identity.
+Open that built app yourself, then follow setup. Dictation needs the microphone; a screen-only take does not. Accessibility supports shortcuts and insertion; speech recognition supports Apple speech/live preview. Browser automation and Screen Recording are only for the associated capture tools. Permissions after a rebuild can depend on your signing identity.
 
 Some Command Line Tools installations fail to find Swift's TestingMacros plugin. Prefer a compatible full Xcode toolchain. If your installed toolchain already contains the plugin, its explicit `-Xswiftc -load-plugin-library -Xswiftc /path/to/libTestingMacros.dylib` flags can resolve discovery. Do not download a random plugin binary.
 
@@ -109,3 +109,12 @@ Code and render scripts use MIT. Original Koa/Mercurius artwork is CC BY 4.0; tr
 Please submit small, reproducible issues and pull requests. Strip private transcripts, recordings, credentials and screenshots before sharing. For confidential reports, follow [SECURITY.md](SECURITY.md).
 
 Mercurius is free software; external APIs can cost money. This project is independent of Wispr, Superwhisper, OpenRouter, ElevenLabs and Apple. No third party endorses it.
+
+
+### Screen Studio (local recording)
+
+**Fn+R:** Opens the screen-only recorder. Pick a screen or window with the macOS picker, choose a new local MP4 and press Record. It does not capture the microphone, camera or system audio. The recording has limits for time, size and available storage. Stop waits for the writer and a decodable result before showing Saved. If saving fails, the app may point you to a private partial recording.
+
+**Settings › Capture › Screen Studio Composer (Preview)…:** Opens a separate preview. Select a screen or window and optionally a camera and microphone before starting. With a camera selected, you can switch the recorded view between Just me, Screen + me, and Just screen. Changing the view does not disable an input you already allowed. The preview saves local MP4s; it does not stream or capture system audio. Live recording and physical camera/device behavior are still awaiting verification for this build.
+
+Use a local, non-synced destination if you want recordings to stay on this Mac. A Desktop folder may sync via iCloud.
