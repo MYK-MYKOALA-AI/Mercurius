@@ -130,7 +130,8 @@ private final class StudioScreenRelay: NSObject, SCStreamDelegate, SCStreamOutpu
         var inbox:StudioScreenInbox!, control:(any StudioScreenStreamControl)?, gate=StudioStopDriver()
         var ack:Bool?, origin:CMTime?, closing=false, ended=false, failed=false, stoppingFailed=false, activated=false
         let hasMic:Bool
-        var microphoneStopPending = false, nativeTerminalBeforeAck = false
+        var microphoneStop: (id: UUID, deadline: ContinuousClock.Instant)?
+        var nativeTerminalBeforeAck = false
         var sentSpeculativeStop=false
         var pump:Task<Void,Never>?
         init(_ i:StudioCompositeInputs, send:@escaping SendFrame, revoke:@escaping @MainActor (UUID)->Void){
@@ -253,13 +254,16 @@ private final class StudioScreenRelay: NSObject, SCStreamDelegate, SCStreamOutpu
             guard !r.sentSpeculativeStop else{return}
             r.sentSpeculativeStop=true;control.stop { _ in };return
         }
-        guard !r.microphoneStopPending else{return}
-        r.microphoneStopPending=true;r.stoppingFailed=false
-        control.stop { [weak self,weak r] ok in
+        guard r.microphoneStop == nil else { return }
+        let id = UUID()
+        r.microphoneStop = (id, ContinuousClock.now + stopBudget)
+        r.stoppingFailed = false
+        control.stop { [weak self, weak r] ok in
             Task { @MainActor in
-                guard let self,let r,self.run===r,!r.ended else{return}
-                r.microphoneStopPending=false
-                if ok {self.confirmEnded(r)} else {r.stoppingFailed=true}
+                guard let self, let r, self.run === r, !r.ended,
+                      r.microphoneStop?.id == id else { return }
+                r.microphoneStop = nil
+                if ok { self.confirmEnded(r) } else { r.stoppingFailed = true }
             }
         }
     }
@@ -284,11 +288,18 @@ private final class StudioScreenRelay: NSObject, SCStreamDelegate, SCStreamOutpu
         guard let r=run,r.id==sessionID else{
             if lastSafe==sessionID {return};throw StudioScreenInputError.stale
         }
-        r.closing=true;r.inbox.close();r.pump?.cancel();askStop(r)
+        r.closing=true;r.inbox.close();r.pump?.cancel()
+        // Keep a late acknowledgement valid until a deliberate retry supersedes it.
+        // A second waiter cannot clear a newer attempt when its own budget expires.
+        if let pending = r.microphoneStop, ContinuousClock.now >= pending.deadline {
+            r.microphoneStop = nil
+        }
+        askStop(r)
         let end=ContinuousClock.now + stopBudget
         while !r.ended {
             if r.stoppingFailed || ContinuousClock.now>=end {
-                r.gate.timedOut();throw StudioScreenInputError.unconfirmed
+                if !r.hasMic { r.gate.timedOut() }
+                throw StudioScreenInputError.unconfirmed
             }
             try await Task.sleep(for:.milliseconds(8))
         }

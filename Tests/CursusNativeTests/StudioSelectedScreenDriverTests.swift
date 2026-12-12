@@ -159,6 +159,101 @@ import CursusCore
 }
 
 @Suite @MainActor struct StudioSelectedMicrophoneHandoffTests {
+    // No microphone is opened. The screen fake owns the only simulated stop callback.
+    private final class AudioFixture: StudioSessionInputDriver {
+        func start(inputs: StudioCompositeInputs, sink: StudioCompositeSessionCoordinator) async throws {}
+        func activate(sessionID: UUID, hostOrigin: CMTime) throws {}
+        func stop(sessionID: UUID) async throws {}
+    }
+
+    @Test func coordinatorKeepsCaptureUnconfirmedUntilNativeRetrySucceeds() async throws {
+        let p = ScreenProbe()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(p.id.uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                               attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("fixture.mp4")
+        let driver = StudioSelectedScreenDriver(source: .window(23), width: 64, height: 64,
+            stopBudget: .milliseconds(120), allowsMicrophone: true,
+            make: { _, box in p.box = box; return p.control })
+        let coordinator = StudioCompositeSessionCoordinator(screen: driver, mixedAudio: AudioFixture(),
+            availability: { .init(sources: [.window(23)], microphones: ["fixture-mic"]) }, visibleStop: { true })
+        var plan = StudioCompositePlan(sessionID: p.id)
+        _ = plan.chooseSource(.window(23))
+        _ = plan.chooseMicrophone("fixture-mic")
+        let start = Task { @MainActor in
+            try await coordinator.start(plan: plan, destination: file, sourceWidth: 64, sourceHeight: 64)
+        }
+        try await p.until { p.control.launch != nil }
+        var buffer: CVPixelBuffer?
+        try #require(CVPixelBufferCreate(nil, 64, 64, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess)
+        let pixel = try #require(buffer)
+        CVPixelBufferLockBaseAddress(pixel, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(pixel))
+        memset(base, 0, CVPixelBufferGetBytesPerRow(pixel) * 64)
+        CVPixelBufferUnlockBaseAddress(pixel, [])
+        p.box.receive(buffer: pixel, hostPTS: p.now, now: p.now, idle: false)
+        p.control.launch?(true)
+        try await start.value
+        coordinator.cancel()
+        try await p.until { coordinator.status == .stopUnconfirmed }
+        #expect(coordinator.mayBeCapturing && p.control.proofs.isEmpty)
+        try #require(p.control.stops.count == 1)
+        coordinator.retryStop()
+        try await p.until { p.control.stops.count == 2 }
+        #expect(coordinator.mayBeCapturing && p.control.proofs.isEmpty)
+        p.control.stops[1](true)
+        try await p.until { coordinator.status == .cancelled }
+        #expect(!coordinator.mayBeCapturing)
+        #expect(p.control.proofs == [.nativeStopped])
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test(arguments: [true, false])
+    func timedOutMicrophoneStopRetriesAndFencesSupersededReplies(lateSuccess: Bool) async throws {
+        let p = ScreenProbe()
+        p.microphoneID = "fixture-mic"
+        _ = try await p.ready()
+        let first = Task { @MainActor in try await p.d.stop(sessionID: p.id) }
+        try await p.until { p.control.stops.count == 1 }
+        // A second Stop while the native request is live must join it, not issue another.
+        await #expect(throws: StudioScreenInputError.unconfirmed) { try await p.d.stop(sessionID: p.id) }
+        await #expect(throws: StudioScreenInputError.unconfirmed) { try await first.value }
+        try #require(p.control.stops.count == 1)
+        #expect(p.control.proofs.isEmpty)
+        var retrySettled = false
+        let retry = Task { @MainActor in
+            defer { retrySettled = true }
+            try await p.d.stop(sessionID: p.id)
+        }
+        defer { retry.cancel() }
+        try await p.until { p.control.stops.count == 2 || retrySettled }
+        try #require(p.control.stops.count == 2)
+        p.control.stops[0](lateSuccess)
+        // Give the driver a chance to observe an incorrectly accepted stale failure.
+        try await Task.sleep(for: .milliseconds(20))
+        #expect(!retrySettled && p.control.proofs.isEmpty)
+        p.control.stops[1](true)
+        try await retry.value
+        #expect(p.control.proofs == [.nativeStopped])
+        try await p.d.stop(sessionID: p.id)
+        #expect(p.control.stops.count == 2)
+    }
+
+    @Test func lateMicrophoneStopSuccessBeforeRetryStillProvesCessation() async throws {
+        let p = ScreenProbe()
+        p.microphoneID = "fixture-mic"
+        _ = try await p.ready()
+        await #expect(throws: StudioScreenInputError.unconfirmed) { try await p.d.stop(sessionID: p.id) }
+        try #require(p.control.stops.count == 1)
+        #expect(p.control.proofs.isEmpty)
+        p.control.stops[0](true)
+        try await p.until { !p.control.proofs.isEmpty }
+        try await p.d.stop(sessionID: p.id)
+        #expect(p.control.proofs == [.nativeStopped])
+        #expect(p.control.stops.count == 1)
+    }
+
     @Test func speculativeStopCannotConfirmMicEvenIfItCompletesAfterStart() async throws {
         let p=ScreenProbe();p.microphoneID="fixture-mic"
         let arm=p.start();try await p.until{p.control.launch != nil}
