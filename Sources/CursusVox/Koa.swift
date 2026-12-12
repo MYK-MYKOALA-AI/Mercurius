@@ -157,6 +157,14 @@ final class KoaFrames: @unchecked Sendable {
     private let sprite = CALayer()
     private let ground = CALayer()
     var motionAmount: CGFloat = 0.55
+    var themeID: String? { didSet { if oldValue != themeID { themeShelf.reset() } } }
+    private let themeShelf = KoaThemeShelf()
+    func discardThemeFrames() {
+        themeShelf.reset()
+        // A CGImage crop can retain its complete backing strip. Keep only the legacy still
+        // through the existing panel fade, or clear the layer if it hasn't decoded yet.
+        sprite.contents = frames.images(.listenCalm).first
+    }
     private var director = KoaDirector()
     private var motionStartedAt: TimeInterval = 0
     private(set) var pose = KoaMotion()
@@ -211,9 +219,20 @@ final class KoaFrames: @unchecked Sendable {
         } else {
             shown = director.frame(now: now) { [frames] in frames.images($0).count }
         }
-        if let shown, let image = frames.images(shown.clip).dropFirst(shown.index).first { sprite.contents = image }
-        pose = still ? KoaMotion() : KoaMotion.pose(mood: director.mood,
-            elapsed: now - motionStartedAt, amount: motionAmount)
+        let cue = KoaThemeCue.select(mood: director.mood, expressive: motionAmount > 0.75,
+                                     reduced: still, elapsed: now - motionStartedAt)
+        let themed = window?.isVisible == true ? themeID.flatMap { themeShelf.image(theme: $0, cue: cue) } : nil
+        if let themed {
+            sprite.contents = themed
+            pose = KoaMotion()
+            if !still && director.mood == .listening && cue.art == .still {
+                pose.y = min(1, max(0, director.voice))
+            }
+        } else {
+            sprite.contents = shown.flatMap { frames.images($0.clip).dropFirst($0.index).first }
+            pose = still ? KoaMotion() : KoaMotion.pose(mood: director.mood,
+                elapsed: now - motionStartedAt, amount: motionAmount)
+        }
         let translation = CATransform3DMakeTranslation(pose.x, pose.y, 0)
         sprite.transform = CATransform3DRotate(translation, pose.turn, 0, 0, 1)
     }

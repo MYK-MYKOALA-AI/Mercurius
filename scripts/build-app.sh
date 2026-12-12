@@ -34,6 +34,7 @@ fi
 for TASK_RESOURCE in PrivacyInfo.xcprivacy AppIcon.icns Licences.txt cursus-clip.js Koa/pop_in.mov Koa/listen_calm.mov Koa/listen_loud.mov Koa/think.mov Koa/happy.mov Koa/oops.mov Koa/shrug.mov; do
     cp "Resources/$TASK_RESOURCE" "$TASK_APP/Contents/Resources/$TASK_RESOURCE"
 done
+sh scripts/copy-koa-theme-sets.sh Resources/Koa/ThemeSets "$TASK_APP/Contents/Resources/Koa/ThemeSets"
 plutil -lint "$TASK_APP/Contents/Info.plist" "$TASK_APP/Contents/Resources/PrivacyInfo.xcprivacy"
 if [ -n "${MERCURIUS_SIGNING_KEYCHAIN:-}" ]; then
     codesign --force --sign "$MERCURIUS_SIGNING_IDENTITY" --keychain "$MERCURIUS_SIGNING_KEYCHAIN" "$TASK_APP"
