@@ -120,8 +120,18 @@ struct StudioStopDecision {
     var intent: Intent = .none
     var stopped = false, finished = false, writerFailed = false
     var issue: String?
-    mutating func request(starting: Bool) {
-        if intent == .none { intent = starting ? .cancel : .save }
+    private var firstStop: ContinuousClock.Instant?
+    mutating func request(starting: Bool, at time: ContinuousClock.Instant = .now) {
+        guard intent == .none else { return }
+        intent = starting ? .cancel : .save
+        // Retrying a stalled native Stop never extends permission to publish footage.
+        if !starting { firstStop = time }
+    }
+    func interval(since began: ContinuousClock.Instant?) -> Double? {
+        guard let began, let firstStop else { return nil }
+        let c = began.duration(to: firstStop).components
+        let elapsed = Double(c.seconds) + Double(c.attoseconds) / 1e18
+        return elapsed.isFinite && elapsed > 0 ? elapsed : nil
     }
     var canPublish: Bool { intent == .save && stopped && finished && !writerFailed && issue == nil }
     var deadline: Deadline { stopped ? .leavePartial : .stillCapturing }
@@ -197,7 +207,7 @@ private final class StudioScreenClock: NSObject, SCStreamOutput, @unchecked Send
 
 struct StudioRecordingDiagnostic: Sendable {
     enum Phase: String { case preparing, recording, stopping, finalizing, writerMetrics, fileIdentity, checkingMedia,
-        streamEvidence, mediaStructure, shortTrack, missingSamples, firstFrame, verified, publishing, saved, publishFailed,
+        streamEvidence, mediaStructure, shortTrack, pastStop, missingSamples, firstFrame, verified, publishing, saved, publishFailed,
         writerFailed, interrupted }
     var phase: Phase = .preparing
     var elapsed: Double?, writerSeconds: Double?, writerBytes: Int?, trackSeconds: Double?, lastEncodedEnd: Double?
@@ -208,12 +218,18 @@ struct StudioFileAssessment: Sendable {
     let phase: StudioRecordingDiagnostic.Phase
     var seconds: Double?, sampleEnd: Double?
 }
-/// Refuse a playable but truncated movie. The asset's nominal duration alone is insufficient.
+/// Reject both truncation and extra footage. Movie metadata alone cannot prove coverage.
 enum StudioMediaCoverage {
+    // Allow at most three 30 fps frames for output rounding, independent of recording length.
+    static func withinStop(elapsed: Double, end: Double) -> Bool {
+        elapsed.isFinite && elapsed > 0 && end.isFinite && end <= elapsed + 0.1
+    }
     static func covers(elapsed: Double, start: Double, duration: Double) -> Bool {
         guard elapsed.isFinite, elapsed > 0, start.isFinite, duration.isFinite, duration > 0 else { return false }
         let tolerance = min(0.75, max(0.1, elapsed * 0.1))
-        return abs(start) <= tolerance && start + duration >= max(0, elapsed - tolerance)
+        let end = start + duration
+        return abs(start) <= tolerance && end >= max(0, elapsed - tolerance)
+            && withinStop(elapsed: elapsed, end: end) && withinStop(elapsed: elapsed, end: duration)
     }
 }
 
@@ -271,13 +287,8 @@ final class StudioScreenEngine {
         var decision = StudioStopDecision()
         var requestedStop: Bool { decision.intent != .none }
         var recordedBytes = 0, recordedSeconds = 0.0
-        var recordingBegan: ContinuousClock.Instant?, stopRequested: ContinuousClock.Instant?
-        var verifiedInterval: Double? {
-            guard let recordingBegan, let stopRequested else { return nil }
-            let c = recordingBegan.duration(to: stopRequested).components
-            let elapsed = Double(c.seconds) + Double(c.attoseconds) / 1e18
-            return elapsed.isFinite && elapsed > 0 ? elapsed : nil
-        }
+        var recordingBegan: ContinuousClock.Instant?
+        var verifiedInterval: Double? { decision.interval(since: recordingBegan) }
         var verifying = false
         init(id: UUID, destination: URL, storage: StudioStaging,
              delegate: StudioRunRelay, stream: SCStream, output: SCRecordingOutput) {
@@ -466,7 +477,7 @@ final class StudioScreenEngine {
         guard let r = run else { return }
         if status == .starting { cancelStart(); return }
         guard !r.decision.stopped else { return }
-        if r.stopRequested == nil { r.stopRequested = .now }; diagnostic.phase = .stopping
+        diagnostic.phase = .stopping
         r.decision.request(starting: false) // cannot promote a cancelled start to Save
         status = .stopping; requestStop(r)
     }
@@ -561,6 +572,10 @@ final class StudioScreenEngine {
         guard let elapsed = diagnostic.elapsed, r.recordedBytes > 0, r.recordedSeconds.isFinite, r.recordedSeconds > 0 else {
             abandon(r, "The writer did not confirm complete media."); return
         }
+        guard StudioMediaCoverage.withinStop(elapsed: elapsed, end: r.recordedSeconds) else {
+            diagnostic.phase = .pastStop
+            abandon(r, "The writer continued past Stop. Nothing was published."); return
+        }
         diagnostic.phase = .fileIdentity
         guard let (movie, version) = try? r.storage.verificationInput() else {
             abandon(r, "The recording file identity could not be verified."); return
@@ -604,6 +619,11 @@ final class StudioScreenEngine {
             return .init(phase: .mediaStructure)
         }
         let range = try await track.load(.timeRange)
+        guard StudioMediaCoverage.withinStop(elapsed: elapsed, end: seconds),
+              StudioMediaCoverage.withinStop(elapsed: elapsed, end: range.end.seconds),
+              StudioMediaCoverage.withinStop(elapsed: elapsed, end: range.duration.seconds) else {
+            return .init(phase: .pastStop, seconds: seconds)
+        }
         guard StudioMediaCoverage.covers(elapsed: elapsed, start: range.start.seconds, duration: range.duration.seconds) else {
             return .init(phase: .shortTrack, seconds: seconds)
         }
@@ -634,8 +654,13 @@ final class StudioScreenEngine {
                 try Task.checkCancellation(); count += 1
                 guard count <= 600 else { return .init(phase: .missingSamples, seconds: seconds, sampleEnd: lastEnd) }
                 let start = sample.outputPresentationTimeStamp.seconds, dur = sample.outputDuration.seconds
-                guard sample.numSamples > 0, sample.totalSampleSize > 0,
-                      start.isFinite, dur.isFinite, dur >= 0 else { continue }
+                guard sample.numSamples > 0, sample.totalSampleSize > 0 else { continue }
+                guard start.isFinite, dur.isFinite, dur >= 0 else {
+                    return .init(phase: .missingSamples, seconds: seconds, sampleEnd: lastEnd)
+                }
+                guard StudioMediaCoverage.withinStop(elapsed: elapsed, end: start + dur) else {
+                    return .init(phase: .pastStop, seconds: seconds, sampleEnd: start + dur)
+                }
                 if index == 0 {
                     lastEnd = max(lastEnd ?? 0, start + dur)
                     // Backed by actual encoded data, either a repeated frame or a legitimate dwell.
