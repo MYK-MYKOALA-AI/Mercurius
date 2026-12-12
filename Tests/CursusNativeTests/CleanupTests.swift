@@ -8,6 +8,8 @@ private final class ChatFixture: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var replies: [String] = []
     nonisolated(unsafe) static var delay: TimeInterval = 0
     nonisolated(unsafe) static var requests = 0
+    nonisolated(unsafe) static var status = 200
+    nonisolated(unsafe) static var broken = false
     nonisolated(unsafe) static var finish = "stop"
     nonisolated(unsafe) static var costs: [Double?] = []   // usage.cost per reply; none when nil or absent
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -17,9 +19,14 @@ private final class ChatFixture: URLProtocol, @unchecked Sendable {
         let content = index < Self.replies.count ? Self.replies[index] : ""
         var reply: [String: Any] = ["choices": [["message": ["content": content], "finish_reason": Self.finish]]]
         if index < Self.costs.count, let cost = Self.costs[index] { reply["usage"] = ["cost": cost] }
-        let body = try! JSONSerialization.data(withJSONObject: reply)
+        if Self.status < 0 {
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        let status = Self.status
+        let body = Self.broken ? Data("not JSON".utf8) : try! JSONSerialization.data(withJSONObject: reply)
         DispatchQueue.global().asyncAfter(deadline: .now() + Self.delay) { [self] in
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status,
                 httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: body)
             client?.urlProtocolDidFinishLoading(self)
@@ -42,7 +49,7 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
             context: CleanupContext(style: .smart), vocabulary: Vocabulary(terms: []), key: "fixture", smart: true)
         #expect(outcome.text == spoken)
         #expect(outcome.model == nil)
-        #expect(ChatFixture.requests == 2)
+        #expect(ChatFixture.requests == 1)
         #expect(outcome.note?.contains("dropped words") == true)
     }
     @Test func explicitStrictStyleRejectsAMergeDespiteSmartGlobalDefault() async {
@@ -54,38 +61,52 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
             vocabulary: Vocabulary(terms: [], takeBacks: TakeBack.defaults), key: "fixture", smart: false)
         #expect(outcome.text == spoken)
         #expect(outcome.model == nil)
-        #expect(ChatFixture.requests == 2)
+        #expect(ChatFixture.requests == 1)
         #expect(cleanup.smart)
     }
-    // A rejected answer is billed to its own model; the accepted one to its model.
-    @Test func eachCleanupModelKeepsItsOwnCharge() async {
+    @Test func refusedOrBrokenReplyNeverTriesAnotherCleanupModel() async {
+        defer { ChatFixture.status = 200; ChatFixture.broken = false; ChatFixture.costs = [] }
+        let selected = AICleanup.catalog[1]
+        for code in [401, 402, 404, 429, 503, -1, 200] {
+            ChatFixture.replies = [rules]; ChatFixture.finish = "stop"
+            ChatFixture.status = code; ChatFixture.broken = code == 200
+            ChatFixture.requests = 0; ChatFixture.delay = 0
+            let cleaner = AICleanup(protocolClasses: [ChatFixture.self])
+            // Even an old two-model preference cannot trigger another upload.
+            cleaner.order = [selected, AICleanup.catalog[0]]
+            var admitted: [String] = []
+            cleaner.usageAdmission = { admitted.append($0.model); return true }
+            let outcome = await cleaner.clean(raw, rules: rules, context: CleanupContext(), vocabulary: vocabulary, key: "fixture")
+            #expect(admitted == [selected.id] && ChatFixture.requests == 1)
+            #expect(outcome.text == rules && outcome.model == nil)
+            #expect(outcome.charges.map(\.model) == [selected.id])
+            if code >= 400 { #expect(outcome.note?.contains("HTTP \(code)") == true) }
+        }
+    }
+    @Test func rejectedRewriteKeepsOnlyItsOwnCharge() async {
         ChatFixture.replies = ["Something else entirely, nothing like what was said.", rules]
         ChatFixture.costs = [0.0002, 0.0001]
         ChatFixture.delay = 0; ChatFixture.requests = 0; ChatFixture.finish = "stop"
         defer { ChatFixture.costs = [] }
         let outcome = await AICleanup(protocolClasses: [ChatFixture.self])
             .clean(raw, rules: rules, context: CleanupContext(app: "Slack"), vocabulary: vocabulary, key: "fixture")
-        let first = AICleanup.models[0].id, second = AICleanup.models[1].id
-        #expect(outcome.model == second)
-        #expect(outcome.charges == [.init(model: first, usd: 0.0002), .init(model: second, usd: 0.0001)])
-        #expect(abs((outcome.cost ?? 0) - 0.0003) < 1e-12)
-        let facts = LocalSpeech.Facts(generation: 1, raw: raw, engine: .cloud, speechMillis: 1000, fallback: nil,
+        let first = AICleanup.models[0].id
+        #expect(outcome.model == nil && outcome.text == rules && ChatFixture.requests == 1)
+        #expect(outcome.charges == [.init(model: first, usd: 0.0002)])
+        #expect(abs((outcome.cost ?? 0) - 0.0002) < 1e-12)
+        let facts = LocalSpeech.Facts(generation: 1, raw: "heard", engine: .cloud, speechMillis: 1000, fallback: nil,
                                       cleanup: outcome, at: 0, speechCost: 0.001, speechModel: CloudSpeech.model)
-        #expect(Application.spends(facts).map(\.model) == [CloudSpeech.model, first, second])
-        let badge = Application.costLine(facts)
-        #expect(badge.contains("\(ModelCosts.shortName(first)) $0.00020") && badge.contains("\(ModelCosts.shortName(second)) $0.00010"))
+        #expect(Application.spends(facts).map(\.model) == [CloudSpeech.model, first])
+        #expect(Application.costLine(facts).contains("\(ModelCosts.shortName(first)) $0.00020"))
     }
-    // When every answer is rejected, each model still shows what it charged (or that it's unknown).
-    @Test func rejectedCleanupStillNamesEveryModel() async {
-        ChatFixture.replies = ["Something else entirely.", "Also something else entirely."]
-        ChatFixture.costs = [0.0002, nil]
-        ChatFixture.delay = 0; ChatFixture.requests = 0; ChatFixture.finish = "stop"
-        defer { ChatFixture.costs = [] }
-        let outcome = await AICleanup(protocolClasses: [ChatFixture.self])
-            .clean(raw, rules: rules, context: CleanupContext(app: "Slack"), vocabulary: vocabulary, key: "fixture")
-        #expect(outcome.model == nil)
-        #expect(outcome.charges == [.init(model: AICleanup.models[0].id, usd: 0.0002), .init(model: AICleanup.models[1].id, usd: nil)])
-        #expect(ModelCosts.describe(outcome.charges)?.contains("cost unknown") == true)
+    @Test func historicalMultipleChargesRemainVisible() {
+        let first = AICleanup.catalog[0].id, second = AICleanup.catalog[1].id
+        let history = CleanupOutcome(text: rules, model: nil, millis: 0, note: "rejected",
+            charges: [.init(model: first, usd: 0.0002), .init(model: second, usd: nil)])
+        let facts = LocalSpeech.Facts(generation: 1, raw: "heard", engine: .apple, speechMillis: 100,
+                                      fallback: nil, cleanup: history, at: 0)
+        #expect(Application.spends(facts).map(\.model) == [first, second])
+        #expect(Application.costLine(facts).contains("cost unknown"))
     }
     // A reply cut off by the token limit is unusable but billed: the charge stays with its model.
     @Test func cutOffReplyKeepsItsCharge() async {
@@ -96,9 +117,9 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
             .clean(raw, rules: rules, context: CleanupContext(app: "Slack"), vocabulary: vocabulary, key: "fixture")
         #expect(outcome.model == nil)
         // JSON can round 0.0003 to 0.00029999…, so costs compare within a hair.
-        #expect(outcome.charges.map(\.model) == [AICleanup.models[0].id, AICleanup.models[1].id])
-        #expect(zip(outcome.charges.compactMap(\.usd), [0.0003, 0.0001]).allSatisfy { abs($0 - $1) < 1e-12 })
-        #expect(abs((outcome.cost ?? 0) - 0.0004) < 1e-12)
+        #expect(outcome.charges.map(\.model) == [AICleanup.models[0].id])
+        #expect(zip(outcome.charges.compactMap(\.usd), [0.0003]).allSatisfy { abs($0 - $1) < 1e-12 })
+        #expect(abs((outcome.cost ?? 0) - 0.0003) < 1e-12)
         #expect(outcome.note?.contains("cut off") == true)
     }
     // A reply larger than the usable limit is refused, but the charge OpenRouter reported for it
@@ -111,10 +132,10 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
         let outcome = await AICleanup(protocolClasses: [ChatFixture.self])
             .clean(raw, rules: rules, context: CleanupContext(app: "Slack"), vocabulary: vocabulary, key: "fixture")
         #expect(outcome.model == nil)
-        #expect(outcome.charges.map(\.model) == [AICleanup.models[0].id, AICleanup.models[1].id])
+        #expect(outcome.charges.map(\.model) == [AICleanup.models[0].id])
         // Every charge must be present (not dropped to "unknown") and match what the reply reported.
         #expect(outcome.charges.allSatisfy { $0.usd != nil })
-        #expect(zip(outcome.charges.compactMap(\.usd), [0.0003, 0.0001]).allSatisfy { abs($0 - $1) < 1e-12 })
+        #expect(zip(outcome.charges.compactMap(\.usd), [0.0003]).allSatisfy { abs($0 - $1) < 1e-12 })
     }
     @Test func replyReaderKeepsItsMemoryCeiling() async throws {
         ChatFixture.replies = [String(repeating: "x", count: AICleanup.readCeiling)]
@@ -144,7 +165,7 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
             .clean(raw, rules: rules, context: CleanupContext(), vocabulary: vocabulary, key: "fixture")
         ChatFixture.finish = "stop"
         #expect(outcome.model == nil)
-        #expect(ChatFixture.requests == 2)
+        #expect(ChatFixture.requests == 1)
     }
     @Test func modelChangingAnIdentifiersCaseIsNotUsed() async {
         let spoken = "So, fooBar runs on iOS."
@@ -162,13 +183,13 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
         #expect(outcome.model == nil)
         #expect(ChatFixture.requests == 0)
     }
-    @Test func rejectedRewriteTriesBackupThenFallsBackToRules() async {
+    @Test func rejectedRewriteReturnsRulesWithoutRetry() async {
         ChatFixture.replies = ["Sure! I opened it for you.", "Yes."]; ChatFixture.delay = 0; ChatFixture.requests = 0; ChatFixture.finish = "stop"
         let outcome = await AICleanup(protocolClasses: [ChatFixture.self])
             .clean(raw, rules: rules, context: CleanupContext(), vocabulary: vocabulary, key: "fixture")
         #expect(outcome.text == rules)
         #expect(outcome.model == nil)
-        #expect(ChatFixture.requests == 2)
+        #expect(ChatFixture.requests == 1)
         #expect(outcome.note?.contains("rejected") == true)
     }
     @Test func slowModelFallsBackToRulesWithinBudget() async {
@@ -179,6 +200,7 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
         #expect(outcome.model == nil)
         #expect(outcome.text == rules)
         #expect(Date().timeIntervalSince(began) < AICleanup.budget + 0.5)
+        #expect(ChatFixture.requests == 1)
     }
     @Test func modelDroppingAMinusIsNotUsed() async {
         let spoken = "Calculate x - y."
@@ -215,7 +237,9 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
                                          vocabulary: vocabulary)
         let provider = try #require(body["provider"] as? [String: Any])
         #expect(provider["data_collection"] as? String == "deny")
-        #expect(provider["order"] as? [String] == ["Groq", "Cerebras"])
+        #expect(provider["order"] as? [String] == ["Groq"])
+        #expect(provider["allow_fallbacks"] as? Bool == false)
+        #expect(provider["sort"] == nil)
         let messages = try #require(body["messages"] as? [[String: String]])
         let user = try #require(messages.last?["content"])
         #expect(user.contains("App: Mail"))
@@ -310,19 +334,29 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
     }
 }
 
-@Test func chosenCleanupModelGoesFirstWithTheRecommendedBackup() {
+@Test func onlyChosenCleanupModelIsAdmitted() {
     #expect(AICleanup.order(choosing: nil) == AICleanup.models)
     #expect(AICleanup.order(choosing: "openai/gpt-oss-120b") == AICleanup.models)
     let free = AICleanup.freeModels[0]
-    #expect(AICleanup.order(choosing: free.id) == [free, AICleanup.catalog[0]])
-    // Only a model whose sole endpoints train on prompts may send text to them, and the picker says so.
+    #expect(AICleanup.order(choosing: free.id).isEmpty)
+    #expect(AICleanup.models == [AICleanup.catalog[0]])
+    for model in AICleanup.catalog {
+        #expect(AICleanup.order(choosing: model.id) == (model.id.hasSuffix(":free") ? [] : [model]))
+        let payload = AICleanup.requestBody(model, raw: "hi", context: CleanupContext(), vocabulary: Vocabulary(terms: []))
+        #expect(payload["model"] as? String == model.id && payload["models"] == nil)
+        let provider = payload["provider"] as? [String: Any]
+        #expect(provider?["allow_fallbacks"] as? Bool == false)
+        #expect((provider?["order"] as? [String] ?? []).count <= 1)
+    }
+    #expect(AICleanup.order(choosing: "test/unlisted:free", from: []).isEmpty)
+    // No previous model ID carries proof of consent to data collection.
     let body = AICleanup.requestBody(free, raw: "hi", context: CleanupContext(app: nil), vocabulary: Vocabulary(terms: []))
-    #expect((body["provider"] as? [String: Any])?["data_collection"] as? String == "allow")
-    #expect(free.name.contains("trains"))
+    #expect((body["provider"] as? [String: Any])?["data_collection"] as? String == "deny")
+    #expect(free.name.contains("training"))
     let paid = AICleanup.requestBody(AICleanup.catalog[0], raw: "hi", context: CleanupContext(app: nil),
                                      vocabulary: Vocabulary(terms: []))
     #expect((paid["provider"] as? [String: Any])?["data_collection"] as? String == "deny")
-    #expect(AICleanup.catalog.filter { !$0.trains }.allSatisfy { !$0.name.contains("trains") })
+    #expect(AICleanup.catalog.filter { !$0.trains }.allSatisfy { !$0.name.contains("training") })
 }
 
 @Test func miniMaxFlashIsAvailableAndCustomModelsJoinTheCatalog() {
@@ -330,12 +364,14 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
     #expect(minimax.id == "minimax/minimax-m3.1-flash:free")
     #expect(minimax.reasoning == "low")
     #expect(minimax.trains)
-    #expect(AICleanup.customModel("minimax/minimax-m3.1-flash") == minimax)
-    let custom = AICleanup.customModel("openrouter/custom-fast:free")
-    #expect(custom?.id == "openrouter/custom-fast:free")
+    #expect(AICleanup.pickerTitle(minimax).contains(minimax.id))
+    #expect(AICleanup.pickerTitle(minimax).contains("training"))
+    #expect(AICleanup.customModel("minimax/minimax-m3.1-flash")?.id == "minimax/minimax-m3.1-flash")
+    let custom = AICleanup.customModel("some/custom-fast:free")
+    #expect(custom?.id == "some/custom-fast:free")
     #expect(custom?.trains == true)
-    let ordered = AICleanup.order(choosing: "openrouter/custom-fast:free", custom: "openrouter/custom-fast:free")
-    #expect(ordered.map(\.id) == ["openrouter/custom-fast:free", AICleanup.catalog[0].id])
+    let ordered = AICleanup.order(choosing: "some/custom-fast:free", custom: "some/custom-fast:free")
+    #expect(ordered.isEmpty)
 }
 
 @Test func captureGateRecoversAfterStaleLeaseExpiry() {
@@ -379,4 +415,56 @@ private let rules = "Can you open CursusVox and check the Grok transcription acc
     let fourth = try #require(gate.begin(now: 9))
     #expect(gate.begin(now: 12) == nil)
     gate.end(second); gate.end(third); gate.end(fourth)
+}
+
+@MainActor @Test func exactCustomCleanupIDSurvivesSaveReloadAndRefresh() throws {
+    let id = "minimax/minimax-m3.1-flash"
+    let panel = HomePanel()
+    var saved: [String] = []
+    panel.saveCustomCleanupModel = { saved.append($0) }
+    panel.customModelField.stringValue = id
+    panel.applyCustomModel()
+    #expect(saved == [id])
+    let restricted = id + ":free"
+    let legacy = HomePanel()
+    legacy.customModelField.stringValue = restricted
+    legacy.populateCleanupModels(custom: restricted, selected: restricted)
+    legacy.updateCatalogue(cleanup: AICleanup.pickerModels(from: [
+        CatalogModel(id: id, price: nil, outputsText: true, transcription: false)]), speech: [])
+    #expect(legacy.cleanupModel.selectedItem?.representedObject as? String == restricted)
+    #expect(legacy.cleanupModel.selectedItem?.title.contains("paused") == true)
+    #expect(AICleanup.order(choosing: restricted, from: legacy.cleanupModels).isEmpty)
+    let cold = HomePanel()
+    cold.customModelField.stringValue = id
+    cold.populateCleanupModels(custom: saved.first, selected: saved.first)
+    for list in [[], [CatalogModel(id: id, price: nil, outputsText: true, transcription: false)]] {
+        cold.updateCatalogue(cleanup: AICleanup.pickerModels(from: list), speech: [])
+        #expect(cold.cleanupModel.selectedItem?.representedObject as? String == id)
+        let model = try #require(AICleanup.order(choosing: saved.first, from: cold.cleanupModels).first)
+        let body = AICleanup.requestBody(model, raw: "hello", context: CleanupContext(), vocabulary: Vocabulary(terms: []))
+        #expect(body["model"] as? String == id && !model.trains)
+        let provider = body["provider"] as? [String: Any]
+        #expect(provider?["data_collection"] as? String == "deny")
+        #expect(provider?["allow_fallbacks"] as? Bool == false)
+    }
+    for invalid in [id + ":free", "x/y:batch", "x/y:free:fast", "x/y?route=z", "x//y", "openrouter/auto", "openrouter/free"] {
+        panel.customModelField.stringValue = invalid
+        panel.applyCustomModel()
+        #expect(saved == [id])
+        let list = AICleanup.pickerModels(from: [.init(id: invalid, price: nil, outputsText: true, transcription: false)])
+        #expect(AICleanup.order(choosing: invalid, from: list).isEmpty)
+    }
+}
+
+@MainActor @Test func legacyFreeCleanupNeverAdmitsUsageOrDispatches() async {
+    let cleaner = AICleanup(protocolClasses: [ChatFixture.self])
+    var admitted = 0
+    cleaner.usageAdmission = { _ in admitted += 1; return false }
+    for model in AICleanup.freeModels + [AICleanup.Model(id: "some/vendor", providers: [], reasoning: nil, trains: true)] {
+        cleaner.order = [model, AICleanup.catalog[0]]
+        let outcome = await cleaner.clean("Hello there", rules: "Hello there.", context: CleanupContext(),
+                                           vocabulary: Vocabulary(terms: []), key: "fixture")
+        #expect(outcome.model == nil && outcome.text == "Hello there.")
+        #expect(admitted == 0)
+    }
 }

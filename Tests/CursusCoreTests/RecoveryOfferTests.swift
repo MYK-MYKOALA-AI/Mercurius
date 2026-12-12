@@ -190,3 +190,30 @@ private actor RecoveryFailureGate {
     #expect(RecoveryConfiguration.retryConfiguration(stored: stored, current: cloud, useCurrent: false) == stored)
     #expect(RecoveryConfiguration.retryConfiguration(stored: nil, current: cloud, useCurrent: true) == cloud)
 }
+
+@Test func legacyLocalRetryNeverInheritsOnlineCleanupFromAnOldSavedBit() {
+    let saved = RecoveryConfiguration(engine: .local, speechModel: "apple", cleanupModel: "old/model", cleanupEnabled: true)
+    for engine in [RecoveryConfiguration.Engine.local, .cloud, .oneStep, .elevenLabs] {
+        for enabled in [false, true] {
+            let current = RecoveryConfiguration(engine: engine, speechModel: "new", cleanupModel: "chosen/model", cleanupEnabled: enabled)
+            let ordinary = RecoveryConfiguration.retryConfiguration(stored: saved, current: current, useCurrent: false)
+            #expect(ordinary.engine == .local && !ordinary.cleanupEnabled)
+            let requested = RecoveryConfiguration.retryConfiguration(stored: saved, current: current, useCurrent: true)
+            #expect(requested.engine == .local)
+            if engine == .local && enabled {
+                #expect(requested == current)
+            } else {
+                #expect(!requested.cleanupEnabled)
+            }
+        }
+    }
+}
+
+@Test func legacyLocalRetryHonorsStrictAndMissingModel() {
+    var saved = RecoveryConfiguration(engine: .local, speechModel: "apple", cleanupModel: "old/model", cleanupEnabled: true)
+    let missing = RecoveryConfiguration(engine: .local, speechModel: "apple", cleanupEnabled: true)
+    #expect(!RecoveryConfiguration.retryConfiguration(stored: saved, current: missing, useCurrent: true).cleanupEnabled)
+    let current = saved
+    saved.writingStyle = "strict"
+    #expect(!RecoveryConfiguration.retryConfiguration(stored: saved, current: current, useCurrent: true).cleanupEnabled)
+}

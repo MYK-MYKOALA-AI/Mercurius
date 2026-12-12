@@ -20,7 +20,7 @@ enum PillContent: Equatable {
 // What the recording pill shows. Active states follow the controller; the
 // result is shown briefly after delivery finishes.
 enum PillDisplay {
-    static let blockedMessage = "Couldn't paste. Click to copy this transcript, or open Clipboard."
+    static let blockedMessage = "Couldn’t paste. Review the latest dictation in Activity."
     static func active(_ state: State) -> PillContent? {
         switch state {
         case .startingHeld, .startingToggle: .starting

@@ -14,6 +14,15 @@ struct CleanupContext: Sendable {
     var oneStep = false
     var savedConfiguration: RecoveryConfiguration? = nil
     var vocabulary: Vocabulary? = nil
+    // Set only for an explicit retry with current settings. The current
+    // selection and recording generation must still match after a key read.
+    var localRetryGeneration: UInt64? = nil
+    func permitsLocalRetry(current: RecoveryConfiguration, generation: UInt64, active: Bool, cancelled: Bool) -> Bool {
+        guard !cancelled else { return false }
+        guard let saved = savedConfiguration, saved.engine == .local else { return true }
+        return !active && localRetryGeneration == generation && saved == current &&
+            saved.cleanupEnabled && saved.cleanupModel?.isEmpty == false
+    }
     func cleansOneStep(enabled: Bool) -> Bool { enabled && style == .smart }
     var oneStepSkipNote: String? {
         guard oneStep else { return nil }
@@ -53,10 +62,9 @@ struct CleanupOutcome: Equatable, Sendable {
     // Measured 2026-10-12 on 25 cases:
     // gpt-oss-120b on Groq (0.25 s a call), then Cerebras, then whichever host is
     // fastest; unpinned, OpenRouter sent it to Nebius at 0.85-1.6 s and every case
-    // missed the budget. Gemini 3.1 Flash Lite is the backup. Free endpoints were unusable.
-    // name: what the Settings picker shows. trains: the only endpoints are ones that may
-    // train on prompts, so the request allows it; the picker says so. budget: how long
-    // this model may take before the next one (or the rules text) is used.
+    // missed the budget. These measurements are not a guarantee of availability.
+    // A saved ID is not consent to training. Keep restricted choices visible
+    // for existing users, but never send text or enable collection for them.
     struct Model: Sendable, Equatable {
         let id: String; let providers: [String]; let reasoning: String?
         var name: String = ""; var trains = false; var budget: TimeInterval = AICleanup.budget
@@ -89,40 +97,47 @@ struct CleanupOutcome: Equatable, Sendable {
     // MiniMax and DeepSeek V4 Flash measured 2026-10-22.
     nonisolated static let freeModels: [Model] = [
         Model(id: "minimax/minimax-m3.1-flash:free", providers: [], reasoning: "low",
-              name: "MiniMax M3.1 Flash · free · trains on your text", trains: true, budget: 4),
+              name: "MiniMax M3.1 Flash · free · training policy unverified", trains: true, budget: 4),
         Model(id: "nvidia/nemotron-3-super-120b-a12b:free", providers: [], reasoning: nil,
-              name: "Nemotron 3 Super · free · 2.5 s · trains on your text", trains: true, budget: 4),
+              name: "Nemotron 3 Super · free · 2.5 s · training policy unverified", trains: true, budget: 4),
         Model(id: "cohere/north-mini-code:free", providers: [], reasoning: nil,
               name: "Cohere North Mini · free · 2.6 s", budget: 4)
     ]
     // A :batch endpoint answers in hours, so it can never clean a dictation.
     nonisolated static func isBatch(_ id: String) -> Bool { id.lowercased().hasSuffix(":batch") }
-    // A saved id without :batch: the same model if the app knows it, otherwise nil so the default applies.
-    nonisolated static func withoutBatch(_ id: String) -> String? {
-        guard isBatch(id) else { return id }
-        let base = String(id.dropLast(":batch".count))
-        return catalog.contains { $0.id == base } ? base : nil
-    }
     // The list earlier builds seeded, before chat apps moved to remove-only cleanup. An edited list is left alone.
     nonisolated static func migratedStrictList(_ saved: [String]) -> [String]? {
         Set(saved) == terminals.union(literalApps) ? terminals.sorted() : nil
     }
-    // Parses a user-supplied OpenRouter slug ("provider/model" or "provider/model:free").
+    // Plain slugs only. Reject routing aliases, injected parameters and all
+    // other variants; :free can be displayed but is not an authorization.
+    nonisolated static func validID(_ id: String) -> Bool {
+        guard id.utf8.count <= 120 else { return false }
+        let slug = id.hasSuffix(":free") ? String(id.dropLast(5)) : id
+        let parts = slug.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, parts[0].lowercased() != "openrouter" else { return false }
+        return parts.allSatisfy { part in
+            guard let first = part.first, first.isLetter || first.isNumber else { return false }
+            return part.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || "-_.".contains($0)) }
+        }
+    }
+    nonisolated static func permitted(_ model: Model) -> Bool {
+        validID(model.id) && !model.trains && !model.id.hasSuffix(":free")
+    }
+    nonisolated static func pickerTitle(_ model: Model) -> String {
+        if model.trains || model.id.hasSuffix(":free") {
+            return model.id + " · paused: training policy unverified"
+        }
+        return model.id
+    }
+    // Never normalize a typed model into another endpoint.
     nonisolated static func customModel(_ raw: String) -> Model? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isBatch(trimmed) else { return nil }
-        let parts = trimmed.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 2, !parts[0].isEmpty, !parts[1].isEmpty,
-              trimmed.count <= 120, !trimmed.contains(where: \.isWhitespace) else { return nil }
-        if trimmed.caseInsensitiveCompare("minimax/minimax-m3.1-flash") == .orderedSame {
-            return freeModels[0]
-        }
-        if let existing = catalog.first(where: { $0.id.caseInsensitiveCompare(trimmed) == .orderedSame }) {
-            return existing
-        }
+        guard validID(trimmed) else { return nil }
+        if let existing = catalog.first(where: { $0.id == trimmed }) { return existing }
         let isFree = trimmed.lowercased().hasSuffix(":free")
         let isMiniMax = trimmed.lowercased().hasPrefix("minimax/")
-        let label = isFree ? "\(trimmed) · custom · trains on your text" : "\(trimmed) · custom"
+        let label = isFree ? "\(trimmed) · custom · training policy unverified" : "\(trimmed) · custom"
         return Model(id: trimmed, providers: [], reasoning: isMiniMax ? "low" : nil,
                      name: label, trains: isFree, budget: isFree ? 4.0 : 2.5)
     }
@@ -139,19 +154,14 @@ struct CleanupOutcome: Equatable, Sendable {
     nonisolated static func allModels(custom: String?) -> [Model] {
         allModels(custom: custom.map { [$0] } ?? [])
     }
-    // The order used when nothing is chosen: the fastest model, then a backup.
-    nonisolated static let models = [catalog[0], catalog[1]]
-    // The chosen model first, then the recommended one as a backup.
+    // A nil choice uses the first-run default. A saved model that is not in
+    // the current picker cannot authorize a different model.
+    nonisolated static let models = [catalog[0]]
     nonisolated static func order(choosing id: String?) -> [Model] { order(choosing: id, from: catalog) }
     nonisolated static func order(choosing id: String?, from list: [Model]) -> [Model] {
-        guard let id, !id.isEmpty, !isBatch(id) else { return models }
-        if let chosen = list.first(where: { $0.id == id }) {
-            return chosen == catalog[0] ? models : [chosen, catalog[0]]
-        }
-        // A saved catalogue model while the catalogue has not arrived (cold or
-        // offline launch): keep the user's choice rather than silently swapping
-        // it for the default for the whole session.
-        return [Model(id: id, providers: [], reasoning: nil, name: ModelCosts.shortName(id), budget: 2.5), catalog[0]]
+        guard let id else { return models }
+        guard let chosen = list.first(where: { $0.id == id }), permitted(chosen) else { return [] }
+        return [chosen]
     }
     // The full picker: the measured catalog first, then every other text model in the
     // live OpenRouter catalogue (free first, then cheapest), so a new model can be
@@ -160,7 +170,7 @@ struct CleanupOutcome: Equatable, Sendable {
     // place in the catalog above only by passing the bench.
     nonisolated static func pickerModels(from catalogue: [CatalogModel]) -> [Model] {
         let known = Set(catalog.map(\.id))
-        let extras = catalogue.filter { $0.outputsText && !$0.transcription && !known.contains($0.id) && !isBatch($0.id) }
+        let extras = catalogue.filter { $0.outputsText && !$0.transcription && !known.contains($0.id) && validID($0.id) }
             .sorted { a, b in
                 if a.free != b.free { return a.free }
                 let pa = a.price?.prompt ?? .infinity, pb = b.price?.prompt ?? .infinity
@@ -168,7 +178,7 @@ struct CleanupOutcome: Equatable, Sendable {
             }
             .map { entry in
                 Model(id: entry.id, providers: [], reasoning: nil,
-                      name: ModelCosts.shortName(entry.id) + (entry.free ? " · free · trains on your text" : ""),
+                      name: ModelCosts.shortName(entry.id) + (entry.free ? " · free · training policy unverified" : ""),
                       trains: entry.free, budget: entry.free ? 4 : 2.5)
             }
         return catalog + extras
@@ -230,6 +240,7 @@ struct CleanupOutcome: Equatable, Sendable {
     // Why this dictation doesn't reach the AI pass, or nil when it does.
     nonisolated static func skipReason(raw: String, rules: String, enabled: Bool, fellBack: Bool,
                                        context: CleanupContext, vocabulary: Vocabulary) -> String? {
+        if context.preset?.cleanupUnavailable == true { return "cleanup model unavailable" }
         if !enabled { return "AI cleanup off" }
         if context.style == .smart ? TranscriptCleanup.isTechnical(raw) : TranscriptCleanup.isCodeShaped(raw) { return "technical text" }
         if rules.isEmpty { return "nothing to clean" }
@@ -271,8 +282,8 @@ struct CleanupOutcome: Equatable, Sendable {
             body["messages"] = [["role":"system","content": (smart ? smartInstructions(takeBacks: vocabulary.takeBacks) : instructions(takeBacks: vocabulary.takeBacks)) + " " + styleInstruction],
                                 ["role":"user","content":message(raw,context: context,vocabulary: vocabulary)]]
         }
-        var provider: [String: Any] = ["data_collection": model.trains ? "allow" : "deny"]
-        if !model.providers.isEmpty { provider["order"] = model.providers; provider["sort"] = "latency" }
+        var provider: [String: Any] = ["data_collection": "deny", "allow_fallbacks": false]
+        if let preferred = model.providers.first { provider["order"] = [preferred] }
         body["provider"] = provider
         body["reasoning"] = model.reasoning == Model.thinkingOff ? ["enabled": false]
             : model.reasoning.map { ["effort": $0, "exclude": true] } ?? ["exclude": true]
@@ -282,67 +293,63 @@ struct CleanupOutcome: Equatable, Sendable {
     func clean(_ raw: String, rules: String, context: CleanupContext, vocabulary: Vocabulary,
                key: String, budget: TimeInterval = AICleanup.budget, smart selectedSmart: Bool? = nil) async -> CleanupOutcome {
         let smart = selectedSmart ?? self.smart
-        // A slow model the user chose gets its own wait, plus the backup's.
-        let allowed = (order.first?.budget ?? Self.budget) + (order.count > 1 && order[0].budget > Self.budget ? Self.budget : 0)
-        let budget = min(budget, allowed)
         let began = ProcessInfo.processInfo.systemUptime
         func elapsed() -> Int { Int((ProcessInfo.processInfo.systemUptime - began) * 1000) }
-        // Every model's reason, so the log shows why each one wasn't used.
-        var notes: [String] = []
-        var spent = 0.0
-        var charges: [ModelCosts.Spend] = []
-        // Code, commands and quotations are pasted as spoken and never sent.
+        func local(_ reason: String) -> CleanupOutcome {
+            CleanupOutcome(text: rules, model: nil, millis: elapsed(), note: reason)
+        }
         if smart ? TranscriptCleanup.isTechnical(raw) : TranscriptCleanup.isCodeShaped(raw) {
-            return CleanupOutcome(text: rules, model: nil, millis: 0, note: "technical text")
+            return local("technical text")
         }
-        for model in order {
-            let remaining = budget - (ProcessInfo.processInfo.systemUptime - began)
-            guard remaining > 0.1, !Task.isCancelled else { notes.append(String(format: "over %.1fs budget", budget)); break }
-            var attempt = UsageEvent(recordingID: context.recordingID, provider: "openrouter", model: model.id, operation: context.usageOperation)
-            if let usageAdmission {
-                guard usageAdmission(attempt) else { notes.append("usage could not be saved"); break }
-            } else { usage?(attempt) }
-            defer { if attempt.outcome == .interrupted { attempt.outcome = Task.isCancelled ? .cancelled : .failed }; usage?(attempt) }
-            do {
-                // Leave the backup its time when this one is slow.
-                let timeout = model == order.last ? remaining : min(remaining, model.budget)
-                let reply = try await request(model, raw: raw, context: context, vocabulary: vocabulary,
-                                              key: key, timeout: timeout, smart: smart)
-                let output = reply.text
-                attempt.charge = reply.cost
-                spent += reply.cost ?? 0
-                charges.append(.init(model: model.id, usd: reply.cost))
-                let verdict = smart ? TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: vocabulary)
-                                    : TranscriptCleanup.judge(raw: raw, output: output, vocabulary: vocabulary, removeOnly: true)
-                switch verdict {
-                case .accepted:
-                    attempt.outcome = .succeeded
-                    return CleanupOutcome(text: output.trimmingCharacters(in: .whitespacesAndNewlines),
-                                          model: model.id, millis: elapsed(), note: nil, cost: spent, charges: charges)
-                case let .rejected(reason): attempt.outcome = .rejected; notes.append("\(model.id) rejected: \(reason)")
-                }
-            } catch let charged as ChargedFailure {
-                // Billed even though it can't be used: the charge stays with this model.
-                // A 4xx refusal with no reported charge cost nothing; anything else stays not priced.
-                var refused = false
-                if case let .status(code) = charged.failure as? CloudFailure, (400..<500).contains(code) { refused = true }
-                let charge = charged.cost ?? (refused ? 0 : nil)
-                attempt.charge = charge
-                spent += charge ?? 0
-                charges.append(.init(model: model.id, usd: charge))
-                if case let .status(code) = charged.failure as? CloudFailure { notes.append("\(model.id) HTTP \(code)") }
-                else { notes.append(charged.failure as? CloudFailure == .cutOff ? "\(model.id) cut off" : "\(model.id) failed") }
-            } catch {
-                charges.append(.init(model: model.id,usd: nil))
-                notes.append((error as? URLError)?.code == .timedOut ? "\(model.id) timed out"
-                    : error as? CloudFailure == .cutOff ? "\(model.id) cut off"
-                    : (error as? CloudFailure).map { if case let .status(code) = $0 { "\(model.id) HTTP \(code)" } else { "" } }
-                    ?? "\(model.id) failed")
+        // One operation, one selected model and at most one request. Even an
+        // older caller with several candidates cannot authorize a second charge.
+        guard let model = order.first, Self.permitted(model) else { return local("cleanup model unavailable") }
+        let remaining = min(budget, model.budget) - (ProcessInfo.processInfo.systemUptime - began)
+        guard remaining > 0.1, !Task.isCancelled else { return local("no time left") }
+        var attempt = UsageEvent(recordingID: context.recordingID, provider: "openrouter", model: model.id, operation: context.usageOperation)
+        if let usageAdmission {
+            guard usageAdmission(attempt) else { return local("usage could not be saved") }
+        } else { usage?(attempt) }
+        defer {
+            if attempt.outcome == .interrupted { attempt.outcome = Task.isCancelled ? .cancelled : .failed }
+            usage?(attempt)
+        }
+        // Keep a charge even when the answer was cut off or failed the edit guard.
+        func result(_ accepted: String? = nil, reason: String? = nil) -> CleanupOutcome {
+            CleanupOutcome(text: accepted ?? rules, model: accepted == nil ? nil : model.id,
+                           millis: elapsed(), note: reason, cost: attempt.charge,
+                           charges: [.init(model: model.id, usd: attempt.charge)])
+        }
+        do {
+            let reply = try await request(model, raw: raw, context: context, vocabulary: vocabulary,
+                                          key: key, timeout: remaining, smart: smart)
+            attempt.charge = reply.cost
+            guard !Task.isCancelled else { return result(reason: "cleanup cancelled") }
+            let verdict = smart ? TranscriptCleanup.judgeSmart(raw: raw, output: reply.text, vocabulary: vocabulary)
+                                : TranscriptCleanup.judge(raw: raw, output: reply.text, vocabulary: vocabulary, removeOnly: true)
+            switch verdict {
+            case .accepted:
+                attempt.outcome = .succeeded
+                return result(reply.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            case let .rejected(reason):
+                attempt.outcome = .rejected
+                return result(reason: "\(model.id) rejected: \(reason)")
             }
+        } catch {
+            let billed = error as? ChargedFailure
+            let failure = billed?.failure ?? error
+            attempt.charge = billed?.cost
+            let note: String
+            switch failure {
+            case let CloudFailure.status(code):
+                if (400..<500).contains(code), attempt.charge == nil { attempt.charge = 0 }
+                note = "HTTP \(code)"
+            case CloudFailure.cutOff: note = "cut off"
+            case let failure as URLError where failure.code == .timedOut: note = "timed out"
+            default: note = "failed"
+            }
+            return result(reason: "\(model.id) \(note)")
         }
-        return CleanupOutcome(text: rules, model: nil, millis: elapsed(),
-                              note: notes.isEmpty ? "no model answered" : notes.joined(separator: "; "),
-                              cost: spent > 0 ? spent : nil, charges: charges)
     }
 
     private func request(_ model: Model, raw: String, context: CleanupContext, vocabulary: Vocabulary,
