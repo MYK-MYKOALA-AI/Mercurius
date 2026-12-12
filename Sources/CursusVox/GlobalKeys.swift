@@ -7,6 +7,7 @@ import CursusCore
     var receive: ((KeyEvent) -> Bool)?
     // Fn + a letter (key code): a capture shortcut such as Fn+W. Returns true when handled.
     var chord: ((Int64) -> Bool)?
+    var afterChord: ((Int64) -> Void)?
     fileprivate(set) var chordKey: Int64?
     fileprivate(set) var fnDown = false
     // With the Control+Option hold key, Control+Option+letter is a capture shortcut too: keyboards whose
@@ -51,7 +52,10 @@ import CursusCore
                     owner.chordKey = code
                     // Cancel dictation after the tap callback returns: never run policy work inline.
                     DispatchQueue.main.async {
-                        MainActor.assumeIsolated { _ = owner.receive?(.otherKeyDown) }
+                        MainActor.assumeIsolated {
+                            if let afterChord = owner.afterChord { afterChord(code) }
+                            else { _ = owner.receive?(.otherKeyDown) }
+                        }
                     }
                     return true
                 }

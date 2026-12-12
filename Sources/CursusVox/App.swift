@@ -18,6 +18,8 @@ import ServiceManagement
     private let correctionWatch = CorrectionWatch()
     private let usageStore = UsageStore()
     private var credentialWindow: CredentialSetupWindow?
+    private var studioEngine: StudioScreenEngine?
+    private var studioWindow: StudioSetupWindow?
     private var healthWindow: FeatureWindow?
     private var healthChecks = HealthChecks()
     private var healthCredentialFingerprint: String?
@@ -174,6 +176,7 @@ import ServiceManagement
     }
 
     private func captureScreen(route: CaptureRoute = .clip) {
+        guard studioEngine?.isBusy != true else { studioWindow?.show(); return }
         guard prepareClipRun() else { return }
         writingTools?.stopRecording()
         if policy.isActive { policy.cancel(reason: "Clip window started"); pump() }
@@ -678,6 +681,13 @@ import ServiceManagement
         // Dispatched asynchronously off the CGEventTap callback so AppKit/Clipboard work never blocks the tap.
         keys.chord = { [weak self] code in
             guard let self, !quitting else { return false }
+            if code == 15 { return true }
+            // Screen Studio v1 owns the screen recorder; don't start a second
+            // capture/writing workflow while it is starting, recording or stopping.
+            if studioEngine?.isBusy == true, (code == 13 || code == 17 || code == 14) {
+                DispatchQueue.main.async { [weak self] in self?.studioWindow?.show() }
+                return true
+            }
             if let route = CaptureRoute(keyCode: code), defaults.bool(forKey: "screenTextEnabled") {
                 DispatchQueue.main.async { [weak self] in self?.captureScreen(route: route) }
                 return true
@@ -688,12 +698,21 @@ import ServiceManagement
             }
             return false
         }
+        keys.afterChord = { [weak self] code in
+            guard let self, !quitting else { return }
+            guard code == 15 else { _ = keys.receive?(.otherKeyDown); return }
+            // Fn+R may cancel a pending tap, never a recording that has begun or
+            // a committed delivery. The user can release Fn and try again.
+            let admitted = policy.admitSetupChord(context: currentContext())
+            checkDeliveryAuthority(); schedulePump()
+            if admitted { openScreenStudio() }
+        }
         keys.receive = { [weak self] event in
             guard let self, !quitting else { return false }
             let context = focusCache.read(at: ProcessInfo.processInfo.systemUptime,
                                           secureInput: IsSecureEventInputEnabled())
             if case .escape = event { invalidateDelivery() }
-            let consumed = policy.key(event, context: context)
+            let consumed = policy.key(event, context: context, allowStart: studioEngine?.isBusy != true)
             checkDeliveryAuthority()
             schedulePump()
             return consumed
@@ -758,6 +777,8 @@ import ServiceManagement
             main.addItem(entry)
         }
         window.addItem(.separator())
+        window.addItem(withTitle: "Screen Studio…", action: #selector(openScreenStudio), keyEquivalent: "").target = self
+        window.addItem(withTitle: "Stop screen recording", action: #selector(stopScreenStudio), keyEquivalent: "").target = self
         window.addItem(withTitle: "Writing tools",action: #selector(openWritingTools),keyEquivalent: "")
         window.addItem(withTitle: "Usage & budget",action: #selector(openUsageWindow),keyEquivalent: "")
         window.addItem(withTitle: "Vocabulary inbox",action: #selector(openInboxWindow),keyEquivalent: "")
@@ -777,7 +798,55 @@ import ServiceManagement
     // Any click on the icon opens the panel on Home (or closes it); everything
     // else, including Quit, is one click inside it.
     @objc private func statusClicked() {
+        if studioEngine?.isBusy == true { studioWindow?.show(); return }
         if home.isShown { home.hide() } else { openPanel(.home) }
+    }
+    private var studioAdmission: StudioAdmission {
+        StudioAdmission(dictating: policy.isActive || deliveryTask != nil || !pendingDeliveries.isEmpty, clipping: clipTask != nil,
+                        writing: writingToolsOpening || writingTools?.commandCaptureActive == true,
+                        checkingMicrophone: healthMicTask != nil || healthAudio != nil,
+                        protectedInput: IsSecureEventInputEnabled())
+    }
+    @objc private func openScreenStudio() {
+        guard !policy.isActive else { return }
+        if studioWindow == nil {
+            let engine = StudioScreenEngine()
+            let window = StudioSetupWindow()
+            studioEngine = engine; studioWindow = window
+            engine.onSourceSelected = { [weak window] name in window?.setSelectedSource(name) }
+            engine.onStatus = { [weak self, weak window] status in
+                guard let self, let window else { return }
+                window.apply(status)
+                self.updateStudioStatus()
+            }
+            window.onChooseSource = { [weak engine] in engine?.chooseSource() }
+            window.onClose = { [weak engine] in engine?.cancelSetup() }
+            window.onCancelStart = { [weak engine] in engine?.cancelStart() }
+            window.onStop = { [weak engine] in engine?.stop() }
+            window.onRecord = { [weak self, weak engine, weak window] destination in
+                guard let self, let engine else { return }
+                if let reason = self.studioAdmission.refusal {
+                    engine.cancelSetup()
+                    window?.setPhase(.failed(reason)); return
+                }
+                engine.start(destination: destination)
+            }
+        }
+        home.hide()
+        studioWindow?.show()
+    }
+    @objc private func stopScreenStudio() {
+        studioEngine?.stop()
+        if studioEngine?.isBusy == true { studioWindow?.show() }
+    }
+    private func updateStudioStatus() {
+        let busy = studioEngine?.isBusy == true
+        let liveOrUnconfirmed = studioEngine?.captureMayBeActive == true
+        let image = NSImage(systemSymbolName: busy ? (liveOrUnconfirmed ? "record.circle" : "hourglass") : "waveform", accessibilityDescription: "Mercurius")
+        image?.isTemplate = true
+        item.button?.image = image
+        item.button?.setAccessibilityLabel(busy ? (liveOrUnconfirmed ? "Screen Studio, click for recording controls" : "Screen Studio, finishing local file") : "Mercurius dictation")
+        Self.updateStatusTint(item.button, recording: liveOrUnconfirmed || policy.state == .recordingHeld || policy.state == .recordingToggle)
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         presentRequestedPanel()
@@ -911,6 +980,7 @@ import ServiceManagement
         home.pillMotion.target = self; home.pillMotion.action = #selector(changePillStyle)
         home.livePreview.target = self; home.livePreview.action = #selector(changeLivePreview)
         home.quit = { [weak self] in self?.quit() }
+        home.openStudio = { [weak self] in self?.openScreenStudio() }
         home.manageCredentials = { [weak self] in self?.showProviderKeys() }
         home.allowGrok = { [weak self] in self?.speech.authorizeCloudCredential() }
         home.chooseLanguages = { [weak self] in self?.showLanguages() }
@@ -1125,6 +1195,11 @@ import ServiceManagement
             for action in batch {
                 switch action {
                 case let .startupRequested(id):
+                    // A queued action must not reopen the microphone after Studio wins admission.
+                    if studioEngine?.isBusy == true {
+                        if policy.activeGeneration == id { policy.cancel(reason: "Screen Studio is busy") }
+                        continue
+                    }
                     writingTools?.stopRecording()
                     stopHealthMicrophone()
                     ledger.register(id, oneStep: speech.oneStep)
@@ -1342,7 +1417,8 @@ import ServiceManagement
             finishLog(generation, failure: policy.state == .recoverableError ? policy.message : nil)
         }
         let recording = policy.state == .recordingHeld || policy.state == .recordingToggle
-        Self.updateStatusTint(item.button, recording: recording)
+        if studioEngine?.isBusy == true && IsSecureEventInputEnabled() { studioEngine?.stop() }
+        Self.updateStatusTint(item.button, recording: recording || studioEngine?.captureMayBeActive == true)
         if let r = policy.recovery, r.generation != historyGeneration {
             historyGeneration = r.generation
             let facts = speech.lastFacts?.generation == r.generation ? speech.lastFacts : nil
@@ -1613,6 +1689,7 @@ import ServiceManagement
         panel.show()
     }
     @objc private func openWritingTools() {
+        guard studioEngine?.isBusy != true else { studioWindow?.show(); return }
         guard !writingToolsOpening, !quitting else { return }
         writingToolsOpening = true
         if policy.isActive { policy.cancel(reason: "Writing tools opened"); pump() }
@@ -1628,7 +1705,7 @@ import ServiceManagement
                     return chosen
                 }, usage: usageStore, canRecord: { [weak self] in
                     guard let self else { return false }
-                    return !quitting && !policy.isActive && clipTask == nil && healthAudio == nil && healthMicTask == nil
+                    return !quitting && studioEngine?.isBusy != true && !policy.isActive && clipTask == nil && healthAudio == nil && healthMicTask == nil
                 }, snippets: snippets)
         }
         Task { [weak self] in
@@ -1709,6 +1786,9 @@ import ServiceManagement
     }
     private func testHealthMicrophone() {
         guard !policy.isActive, healthMicTask == nil, let panel = healthWindow else { return }
+        guard studioEngine?.isBusy != true else {
+            panel.text("Finish Screen Studio before testing the microphone."); return
+        }
         guard writingTools?.commandCaptureActive != true else {
             panel.text("Stop command recording in Writing tools before testing the microphone."); return
         }
@@ -1734,7 +1814,7 @@ import ServiceManagement
                 if self?.healthMicID == token { self?.healthAudio = nil; self?.healthMicTask = nil; self?.healthMicCheck = nil }
             }
             for _ in 0..<100 {
-                guard !Task.isCancelled, self?.policy.isActive == false else { return }
+                guard !Task.isCancelled, self?.policy.isActive == false, self?.studioEngine?.isBusy != true else { return }
                 meter.doubleValue = min(1,Double(audio.level)*4)
                 try? await Task.sleep(for: .milliseconds(50))
             }
@@ -1834,6 +1914,10 @@ import ServiceManagement
                 self.invalidateDelivery()
                 self.pill?.hide()
                 self.writingTools?.interrupt(reason: reason)
+                if name != AVCaptureDevice.wasDisconnectedNotification {
+                    if self.studioEngine?.isBusy == true { self.studioEngine?.stop() }
+                    else { self.studioEngine?.cancelSetup() }
+                }
                 CaptureExecution.interrupt(self.clipTask, permit: self.clipPermit)
                 self.stopHealthMicrophone()
                 self.policy.send(.interrupted(reason)); self.pump()
@@ -2425,6 +2509,15 @@ import ServiceManagement
         pump(); onboarding.refresh()
     }
     @objc private func quit() { NSApp.terminate(nil) }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Do not drop a recording writer while it's still finalizing.
+        if studioEngine?.isBusy == true {
+            studioWindow?.show()
+            return .terminateCancel
+        }
+        studioEngine?.cancelSetup()
+        return .terminateNow
+    }
     func applicationWillTerminate(_ notification: Notification) {
         invalidateDelivery(); observationTask?.cancel(); deliveryTask?.cancel()
         policy.cancel(reason: "Quit")
@@ -2441,7 +2534,7 @@ import ServiceManagement
         CaptureExecution.interrupt(clipTask, permit: clipPermit)
         quitting = true; speech.shutdown(); keys.close()
         Task { await destination.close() }
-        keys.receive = nil; keys.unavailable = nil; keys.recovered = nil; timer?.invalidate(); timer = nil
+        keys.receive = nil; keys.afterChord = nil; keys.unavailable = nil; keys.recovered = nil; timer?.invalidate(); timer = nil
         for (center, token) in tokens { center.removeObserver(token) }; tokens.removeAll()
         writingTools?.clearSession(); retryTask?.cancel(); history.removeAll(); namesSeen.removeAll(); AudioOutbox.shared.purge()
         cardStorage?.flush(); clipboard.dropDictations(); clipboard.flush()
