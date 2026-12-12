@@ -161,6 +161,7 @@ struct HistoryEntry: Equatable {
     private var shownFailed: [AudioOutbox.Item] = []
     var openSetup: (() -> Void)?
     var openStudio: (() -> Void)?
+    var openComposer: (() -> Void)?
     // Shortcut help follows the chosen key (Fn or Control + Option).
     private let settingsDictation = NSStackView()
     private let captureShortcutHint = NSTextField(wrappingLabelWithString: "Clip: Fn + W. Extract text: Fn + T.")
@@ -857,7 +858,9 @@ struct HistoryEntry: Equatable {
             rowDivider(inset: 0),
             toggleRow("doc.on.clipboard", "Also copy captured text", "After extracting text, also put the plain text on the system clipboard.", copyAfterCapture),
             rowDivider(inset: 0),
-            ActionButton(title: "Open Screen Studio…") { [weak self] in self?.openStudio?() }
+            ActionButton(title: "Open Screen Studio…") { [weak self] in self?.openStudio?() },
+            rowDivider(inset: 0),
+            ActionButton(title: "Screen Studio Composer (Preview)…") { [weak self] in self?.openComposer?() }
         ])
 
         if pillTheme.numberOfItems == 0 { pillTheme.addItems(withTitles: PillStyle.Theme.allCases.map(\.title)) }

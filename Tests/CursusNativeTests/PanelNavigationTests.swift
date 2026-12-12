@@ -74,6 +74,24 @@ import Testing
         #expect(preview.isPlaying)
     }
 
+    @Test func captureSettingsOfferSeparateStudioAndComposerActions() throws {
+        let panel = HomePanel(), view = try root(panel)
+        var opened: [String] = []
+        panel.openStudio = { opened.append("studio") }
+        panel.openComposer = { opened.append("composer") }
+        panel.select(.settings)
+        choose(1, try segment("Settings category", in: view))
+        let studio = try button("Open Screen Studio…", in: view)
+        let composer = try button("Screen Studio Composer (Preview)…", in: view)
+        #expect(!studio.isHiddenOrHasHiddenAncestor && studio.isEnabled)
+        #expect(!composer.isHiddenOrHasHiddenAncestor && composer.isEnabled)
+        #expect(opened.isEmpty)
+        composer.performClick(nil)
+        #expect(opened == ["composer"])
+        studio.performClick(nil)
+        #expect(opened == ["composer", "studio"])
+    }
+
     @Test func captureHelpTracksTheSelectedBinding() throws {
         let panel = HomePanel(), view = try root(panel)
         panel.showDictationKey(fn: false); panel.select(.settings)

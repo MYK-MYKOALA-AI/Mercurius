@@ -66,6 +66,7 @@ protocol StudioCameraDriver: Sendable {
     private let driver: any StudioCameraDriver
     private nonisolated let mailbox = StudioCameraMailbox()
     private var token: UUID?, listed = Set<String>(), listGeneration = UUID()
+    private var permissionWaiter: (token: UUID, reply: CheckedContinuation<Void, Error>)?
     private var retiring: (UUID, Task<Void, Never>)?
     init(driver: any StudioCameraDriver = NativeStudioCameraDriver()) { self.driver = driver }
     // Call from an explicit camera-picker action only. No prompt or capture session is created.
@@ -74,6 +75,32 @@ protocol StudioCameraDriver: Sendable {
         let result = await driver.choices()
         guard listGeneration == generation else { return [] }
         listed = Set(result.map(\.id)); return result
+    }
+    // A system permission prompt can outlive Stop. Only this waiter controls whether
+    // the start path continues; a late OS reply cannot open a device or resume twice.
+    private func authorize(_ t: UUID) async throws {
+        let driver = self.driver, box = mailbox
+        try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Void, Error>) in
+            guard token == t, box.active(t), !Task.isCancelled else {
+                reply.resume(throwing: StudioCameraFailure.cancelled)
+                return
+            }
+            permissionWaiter = (t, reply)
+            Task { @MainActor [weak self] in
+                guard box.active(t) else { return }
+                do {
+                    try await driver.authorizeAfterUserAction()
+                    self?.resolvePermission(t, .success(()))
+                } catch {
+                    self?.resolvePermission(t, .failure(error))
+                }
+            }
+        }
+    }
+    private func resolvePermission(_ t: UUID, _ result: Result<Void, Error>) {
+        guard let waiter = permissionWaiter, waiter.token == t else { return }
+        permissionWaiter = nil
+        waiter.reply.resume(with: result)
     }
     // Caller must already admit the same optional camera ID in its immutable capture plan.
     // No camera is selected by default, even if the list contains a single device.
@@ -86,7 +113,7 @@ protocol StudioCameraDriver: Sendable {
         let driver = self.driver, box = mailbox
         do {
             try await withTaskCancellationHandler {
-                try Task.checkCancellation(); try await driver.authorizeAfterUserAction()
+                try Task.checkCancellation(); try await authorize(t)
                 guard token == t, box.active(t), !Task.isCancelled else { throw StudioCameraFailure.cancelled }
                 try await driver.open(id: selectedID, token: t, mailbox: box) { [weak self] reason in
                     // Never wait for the main actor to invalidate frame delivery after a failure.
@@ -98,7 +125,7 @@ protocol StudioCameraDriver: Sendable {
                 }
                 guard token == t, box.active(t), !Task.isCancelled else { throw StudioCameraFailure.cancelled }
             } onCancel: {
-                _ = box.revoke(t); Task { await driver.stop(token: t) }
+                _ = box.revoke(t); Task { await self.retire(t) }
             }
         } catch {
             _ = box.revoke(t); await retire(t); throw error
@@ -108,7 +135,9 @@ protocol StudioCameraDriver: Sendable {
     // An already handed-off frame must never be reused after synchronous input revocation.
     nonisolated func admitsFrames(for id: UUID) -> Bool { mailbox.admits(sessionID: id) }
     private func retire(_ t: UUID) async {
+        guard token == t else { return }
         _ = mailbox.revoke(t)
+        resolvePermission(t, .failure(StudioCameraFailure.cancelled))
         if let (other, task) = retiring, other == t { await task.value; return }
         let driver = self.driver
         let task = Task { await driver.stop(token: t) }

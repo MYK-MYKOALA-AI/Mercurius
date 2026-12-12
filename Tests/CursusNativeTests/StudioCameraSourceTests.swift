@@ -70,6 +70,26 @@ private actor CameraDouble: StudioCameraDriver {
         }
         #expect(await d.events==["list","authorize","open:fixture-B","stop"])
     }
+    @Test func stopSettlesStartWithoutWaitingForCameraPermission() async throws {
+        let d = CameraDouble(delayGrant: true), s = StudioCameraSource(driver: d)
+        _ = await s.listChoicesAfterUserRequestsPicker()
+        let id = UUID()
+        var settled = false
+        let start = Task { @MainActor in
+            defer { settled = true }
+            try await s.startFromUserAction(sessionID: id, selectedID: "fixture-B") { _ in }
+        }
+        await d.waitUntilPrompt()
+        await s.stop()
+        // Bound the regression check, then always release the fake OS prompt.
+        for _ in 0..<100 where !settled { try? await Task.sleep(for: .milliseconds(10)) }
+        let settledBeforeGrant = settled
+        await d.releaseGrant()
+        await #expect(throws: StudioCameraFailure.cancelled) { try await start.value }
+        #expect(settledBeforeGrant)
+        #expect(!s.admitsFrames(for: id))
+        #expect(await d.uses.isEmpty)
+    }
     @Test func latePermissionGrantCannotOpenAfterStop() async {
         let d=CameraDouble(delayGrant:true),s=StudioCameraSource(driver:d)
         _=await s.listChoicesAfterUserRequestsPicker()

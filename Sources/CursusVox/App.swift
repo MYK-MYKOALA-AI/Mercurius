@@ -1008,6 +1008,7 @@ import ServiceManagement
         home.livePreview.target = self; home.livePreview.action = #selector(changeLivePreview)
         home.quit = { [weak self] in self?.quit() }
         home.openStudio = { [weak self] in self?.openScreenStudio() }
+        home.openComposer = { [weak self] in self?.openCompositeStudio() }
         home.manageCredentials = { [weak self] in self?.showProviderKeys() }
         home.allowGrok = { [weak self] in self?.speech.authorizeCloudCredential() }
         home.chooseLanguages = { [weak self] in self?.showLanguages() }
