@@ -69,3 +69,38 @@ private actor ThemeLoadSpy {
     #expect(repeated == requests)
     shelf.reset()
 }
+
+@MainActor @Test func copiedFallbackStaysNeutralWithoutExposingAStaleRecoveryAction() throws {
+    let manual = try #require(PillDisplay.result([.recognized, .copied], onDevice: false))
+    #expect(RecordingPill.mood(manual) == .happy)
+    let pill = RecordingPill()
+    pill.reduceMotion = { true }
+    defer { pill.hide() }
+    let capsule = try #require(pill.panel.contentView?.subviews.first {
+        $0.accessibilityLabel() == "Mercurius dictation status"
+    })
+    let cleanup = CleanupOutcome(text: "Private fixture", model: nil, millis: 0, note: "AI cleanup off")
+    let detail = try #require(PillDisplay.cleanupStatus(cleanup))
+    for noField in [false, true] {
+        let value = try #require(PillDisplay.result([.recognized, .copied, .deliveryBlocked],
+            onDevice: false, noTextField: noField, transcript: "Old words", cleanup: cleanup,
+            recoveryGeneration: 7, controllerGeneration: 8))
+        let prefix = noField ? "Copied, no text field" : "Copied, not inserted"
+        let label = prefix + ". Check the clipboard before pasting · " + detail
+        #expect(value == .copiedFallback(label))
+        #expect(value.isTerminal && !value.allowsRecoveryCopy(recoveryGeneration: 7, controllerGeneration: 8))
+        let mood = RecordingPill.mood(value)
+        #expect(mood == .shrug)
+        for expressive in [false, true] {
+            #expect(KoaThemeCue.select(mood: mood, expressive: expressive, reduced: false, elapsed: 0.32) == .resting)
+        }
+        pill.show(manual, now: 99)
+        pill.show(value, now: 100)
+        #expect(pill.shownResult == label)
+        #expect(capsule.accessibilityValue() as? String == label)
+        pill.tick(now: 103)
+        #expect(pill.content == value)
+        pill.tick(now: 110)
+        #expect(pill.content == nil && capsule.accessibilityValue() == nil)
+    }
+}

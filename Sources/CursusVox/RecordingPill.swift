@@ -338,7 +338,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
                 hideAt = now + (label.needsReading ? max(2.2, Double(label.text.count) / 15) : 1.0)
             // Long enough to read: about 15 characters a second, 3.5 to 9 seconds.
             case .blockedDelivery: hideAt = now + 9
-            case let .failed(text): hideAt = now + min(9, max(3.5, Double(text.count) / 15))
+            case let .copiedFallback(text), let .failed(text): hideAt = now + min(9, max(3.5, Double(text.count) / 15))
             default: hideAt = nil
             }
         }
@@ -399,6 +399,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         case .transcribing, .busy: return .thinking
         case let .done(text): return unconfirmedDelivery(text) ? .shrug : .happy
         case let .delivered(status, _): return confirmedInsertion(status) ? .happy : .shrug
+        case .copiedFallback: return .shrug
         case .blockedDelivery: return .oops
         case let .failed(text):
             let lowered = text.lowercased()
@@ -512,6 +513,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             capsule.setAccessibilityValue("Processing")
         case let .done(text):
             stateLabel.stringValue = Self.unconfirmedDelivery(text) ? "Check editor" : "Result"; result.stringValue = text
+            capsule.setAccessibilityValue(text)
+        case let .copiedFallback(text):
+            stateLabel.stringValue = "Check clipboard"; result.stringValue = text
             capsule.setAccessibilityValue(text)
         case let .delivered(status, _):
             let label = Self.insertedLabel(status).text

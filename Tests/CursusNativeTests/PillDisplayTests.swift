@@ -15,7 +15,10 @@ import CursusCore
 @Test func resultSaysPastedCopiedOrWhatToDo() {
     #expect(PillDisplay.result([.recognized, .copied, .pasteSentUnconfirmed], onDevice: false) == .done("Paste sent · check editor"))
     #expect(PillDisplay.result([.recognized, .copied, .pasteSentUnconfirmed], onDevice: true) == .done("Paste sent · check editor · on-device"))
-    #expect(PillDisplay.result([.recognized, .copied, .deliveryBlocked], onDevice: false) == .done("Copied — ⌘V to paste"))
+    #expect(PillDisplay.result([.recognized, .copied, .deliveryBlocked], onDevice: false)
+        == .copiedFallback("Copied, not inserted. Check the clipboard before pasting"))
+    #expect(PillDisplay.result([.recognized, .copied, .deliveryBlocked], onDevice: false, noTextField: true)
+        == .copiedFallback("Copied, no text field. Check the clipboard before pasting"))
     #expect(PillDisplay.result([.recognized, .copied], onDevice: false, noTextField: true)
         == .done("Copied, no text field — ⌘V to paste"))
     #expect(PillDisplay.result([.recognized, .deliveryBlocked], onDevice: false)

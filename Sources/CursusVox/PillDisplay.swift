@@ -2,13 +2,13 @@ import CursusCore
 
 enum PillContent: Equatable {
     case starting, listening, transcribing
-    case done(String), failed(String)
+    case done(String), copiedFallback(String), failed(String)
     case blockedDelivery(recoveryGeneration: UInt64, controllerGeneration: UInt64)
     case delivered(status: String, transcript: String)
     case busy(String)   // non-dictation work in progress ("Clipping page…")
 
     var isTerminal: Bool {
-        switch self { case .done, .delivered, .failed, .blockedDelivery: true; default: false }
+        switch self { case .done, .copiedFallback, .delivered, .failed, .blockedDelivery: true; default: false }
     }
     func allowsRecoveryCopy(recoveryGeneration: UInt64?, controllerGeneration: UInt64) -> Bool {
         guard case let .blockedDelivery(recovery, controller) = self else { return false }
@@ -67,8 +67,18 @@ enum PillDisplay {
             return .done(status)
         }
         if outcomes.contains(.copied) {
-            let base = noTextField ? "Copied, no text field — ⌘V to paste" : "Copied — ⌘V to paste"
-            return .done(cleanupStatus(cleanup).map { base + " · " + $0 } ?? base)
+            // A successful copy can lose clipboard ownership before insertion.
+            // Don't celebrate or suggest blindly pasting the current clipboard.
+            let fallback = outcomes.contains(.deliveryBlocked)
+            let base: String
+            if fallback {
+                let result = noTextField ? "Copied, no text field." : "Copied, not inserted."
+                base = result + " Check the clipboard before pasting"
+            } else {
+                base = noTextField ? "Copied, no text field — ⌘V to paste" : "Copied — ⌘V to paste"
+            }
+            let message = cleanupStatus(cleanup).map { base + " · " + $0 } ?? base
+            return fallback ? .copiedFallback(message) : .done(message)
         }
         if outcomes.contains(.deliveryBlocked) {
             if let recoveryGeneration, let controllerGeneration {
