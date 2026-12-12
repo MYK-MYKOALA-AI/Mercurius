@@ -1308,14 +1308,17 @@ import ServiceManagement
             pill.anchor = RecordingPill.cocoaRect(fromAX: caret, primaryTop: top)
         }
     }
+    // Current Settings can differ from the model or preset used by this recording.
+    static func deliveryEvidence(_ facts: LocalSpeech.Facts?, generation: UInt64?) -> (onDevice: Bool, cleanup: CleanupOutcome?) {
+        guard let facts, facts.generation == generation else { return (false, nil) }
+        return (facts.engine == .apple && facts.fallback != nil, facts.cleanup)
+    }
     private func resultDisplay() -> PillContent? {
-        PillDisplay.result(policy.lastOutcomes,
-                           onDevice: speech.backend == .cloud && speech.lastEngine == .apple,
-                           noTextField: lastFocusTookNoText, grokOff: grokLocked,
-                           transcript: policy.recovery?.text,
-                           cleanup: speech.lastFacts?.generation == policy.recovery?.generation ? speech.lastFacts?.cleanup : nil,
-                           recoveryGeneration: policy.recovery?.generation,
-                           controllerGeneration: policy.generation)
+        let evidence = Self.deliveryEvidence(speech.lastFacts, generation: policy.recovery?.generation)
+        return PillDisplay.result(policy.lastOutcomes, onDevice: evidence.onDevice,
+                                  noTextField: lastFocusTookNoText, transcript: policy.recovery?.text,
+                                  cleanup: evidence.cleanup, recoveryGeneration: policy.recovery?.generation,
+                                  controllerGeneration: policy.generation)
     }
     private func refresh() {
         guard pill != nil else { return }
@@ -1348,7 +1351,7 @@ import ServiceManagement
             let facts = speech.lastFacts?.generation == r.generation ? speech.lastFacts : nil
             let at = Date()
             history.append(HistoryEntry(text: r.text, at: at, raw: facts?.raw == r.text ? nil : facts?.raw,
-                                        detail: facts.map { Self.badge($0, cloud: speech.oneStep ? "Gemini one-step" : ModelCosts.shortName(speech.transcriptionModel)) },
+                                        detail: facts.map { Self.badge($0) },
                                         usageRecordingID: facts?.usageRecordingID, costs: facts.flatMap { usageStore.costLine(recordingID: $0.usageRecordingID) } ?? facts.map(Self.costLine), corrections: facts?.dictionaryCorrections ?? [],
                                         generation: r.generation, outcomes: historyOutcomes[r.generation] ?? [], wordCountGeneration: r.generation,
                                         smart: speech.recoveryConfiguration?.smart))
@@ -1400,12 +1403,12 @@ import ServiceManagement
         if ScribeSpeech.isDirect(model) { return "ElevenLabs " + ScribeSpeech.displayName(model) }
         return model == CloudSpeech.oneStepModel ? "Gemini one-step" : ModelCosts.shortName(model)
     }
-    nonisolated static func badge(_ facts: LocalSpeech.Facts, cloud: String = "Grok") -> String {
+    nonisolated static func badge(_ facts: LocalSpeech.Facts, cloud: String = "Cloud speech") -> String {
         let recordedModel = facts.speechModel.map(Self.engineName) ?? cloud
         var parts = [facts.engine == .cloud ? (facts.speechCredits && !ScribeSpeech.isDirect(facts.speechModel) ? "ElevenLabs Scribe" : recordedModel) : "On-device",
                      String(format: "%.1f s", Double(facts.speechMillis) / 1000)]
         if let fallback = facts.fallback { parts.append(fallback) }
-        if let cleanup = facts.cleanup, cleanup.model != nil {
+        if let cleanup = facts.cleanup, PillDisplay.usedAI(cleanup) {
             parts.append(String(format: "cleaned %.1f s", Double(cleanup.millis) / 1000))
         } else if let status = PillDisplay.cleanupStatus(facts.cleanup) { parts.append(status) }
         return parts.joined(separator: " · ")
