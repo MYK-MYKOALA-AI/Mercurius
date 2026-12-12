@@ -204,6 +204,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     var orderPanel: (NSPanel) -> Void = { $0.orderInOnActiveSpace(behavior: RecordingPill.spaces) }
     var visibleAreas: () -> [CGRect] = { NSScreen.screens.map(\.visibleFrame) }
     var pointer: () -> CGPoint = { NSEvent.mouseLocation }
+    private var initialPointer = CGPoint.zero
     private var placementTask: Task<Void, Never>?
     private var sampleAfter: TimeInterval = 0
     var placementClock: () -> ContinuousClock.Instant = { .now }
@@ -333,7 +334,10 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             waitingForStableFrame = false
             firstSafeFrame = nil
         }
-        if fresh { presented = false }
+        if fresh {
+            presented = false
+            initialPointer = pointer()
+        }
         if changed {
             if content == nil || (!value.isTerminal && content?.isTerminal == true) || value == .starting {
                 successCelebrated = false
@@ -447,7 +451,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         if settled.isEmpty && volatile.isEmpty && unavailable == nil { return }
         spoken = (settled, volatile)
         previewNotice = unavailable?.message ?? ""
-        layout()
+        // A partial result changes only the words inside the fixed recording panel.
+        if !sampleCurrent { updatePosition() }
+        layoutPreview(listening: true)
     }
     func tick(now: TimeInterval) {
         guard content != nil else { return }
@@ -508,7 +514,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         bubbleShown = false
         bubble.isHidden = true; cloud.isHidden = true
         if placementSource != nil {
-            // A fading shell can still mask the pointer after its tracker stops.
+            // A fading shell can still cover a field after placement checks stop.
             panel.orderOut(nil); panel.alphaValue = 0; wave.reset(); return
         }
         guard panel.isVisible else { wave.reset(); return }
@@ -659,6 +665,12 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         wave.isHidden = !listening && !processing
         wave.motionReduced = motionReduced
         cloud.stop(); cloud.isHidden = true; updateShimmer(on: false, width: Self.listeningWidth)
+        layoutPreview(listening: listening)
+        result.frame = NSRect(x: Self.koaBeside, y: 9, width: Self.textWidth, height: height - 43)
+        resize(NSSize(width: Self.listeningWidth, height: height))
+    }
+
+    private func layoutPreview(listening: Bool) {
         let text = spokenText()
         let preview = listening && text.length == 0 && !previewNotice.isEmpty
             ? NSAttributedString(string: previewNotice, attributes: [.foregroundColor: style.theme.foreground, .font: Self.textFont]) : text
@@ -677,8 +689,6 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         } else {
             bubble.frame = .zero; words.stringValue = ""; bubble.setAccessibilityValue(nil)
         }
-        result.frame = NSRect(x: Self.koaBeside, y: 9, width: Self.textWidth, height: height - 43)
-        resize(NSSize(width: Self.listeningWidth, height: height))
     }
     private func spokenText() -> NSAttributedString {
         let text = NSMutableAttributedString()
@@ -759,7 +769,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     private func resize(_ size: NSSize) {
         if !sampleCurrent { placement = nil }
         guard let placement, let frame = placement.frame(size: size, areas: visibleAreas(),
-                                                         pointer: pointer(), previous: targetFrame) else {
+                                                         pointer: initialPointer, previous: targetFrame) else {
             firstSafeFrame = nil
             if placementAvailable {
                 if presented && content == .transcribing { waitingForStableFrame = true }

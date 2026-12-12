@@ -14,7 +14,7 @@ struct PillPlacement: Equatable, Sendable {
     }
 
     // Prefer the display containing the caret, then the largest visible portion
-    // of the editor. Never spill onto an adjacent display or across the Dock.
+    // of the editor. The initial pointer only chooses a fallback display.
     func frame(size: CGSize, areas: [CGRect], pointer: CGPoint, previous: CGRect? = nil) -> CGRect? {
         let margin: CGFloat = 14
         let gap = Self.lineGap + margin // clearance plus shadow allowance
@@ -38,8 +38,7 @@ struct PillPlacement: Equatable, Sendable {
                 ?? areas.first(where: { $0.contains(pointer) }) ?? areas.first,
               area.width >= size.width + 2 * margin, area.height >= size.height + 2 * margin else { return nil }
         let room = area.insetBy(dx: margin, dy: margin)
-        let mouse = CGRect(x: pointer.x - 48, y: pointer.y - 48, width: 96, height: 96)
-        var avoid = [mouse]
+        var avoid: [CGRect] = []
         if let field { avoid.append(field.insetBy(dx: -gap, dy: -gap)) }
         if let line {
             // Protect the entire typing line, even when AX reports a zero-width caret.
@@ -52,7 +51,8 @@ struct PillPlacement: Equatable, Sendable {
             let panel = CGRect(origin: CGPoint(x: x, y: y), size: size)
             return room.contains(panel) && !avoid.contains(where: { $0.intersects(panel) }) ? panel : nil
         }
-        // Don't chase each pointer movement or caret advance once clear.
+        // Keep a safe position as the caret advances. Without editor geometry,
+        // only reuse a position at the top edge.
         if let previous, let frame = candidate(previous.minX, previous.minY),
            line != nil || field != nil || frame.minY == high { return frame }
         var xs = [centre, left, right], ys: [CGFloat] = []

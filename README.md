@@ -88,7 +88,7 @@ Some Command Line Tools installations fail to find Swift's TestingMacros plugin.
 
 The initial snapshot is intended for local developer testing. The default serial suite passes with three opt-in live speech/YouTube checks skipped. Automated policy, cleanup, capture, credential, UI and asset fixtures are included. AppKit fixtures must run serially. Unit tests do not prove microphone recording, physical shortcuts, focus safety, editor delivery, login startup or recognition quality on another Mac.
 
-Current limits include 60-second dictation recordings, model-dependent automatic cloud language detection (multilingual accuracy not yet validated), Apple Silicon/macOS 26+, and varying editor Accessibility support. The current live words appear in the recording pill; they are not continuously typed at the caret. Final insertion and clipboard fallback still need editor-specific testing.
+Current limits include 60-second dictation recordings, model-dependent automatic cloud language detection (multilingual accuracy not yet validated), Apple Silicon/macOS 26+, and varying editor Accessibility support. With live preview enabled, words appear in the popup as you speak. Moving the mouse leaves the popup in place. Mercurius keeps the detected text box clear and hides the popup if there is no room. It inserts the final text after you release Fn. Final insertion and clipboard fallback still need editor-specific testing.
 
 When you clip a YouTube page, the app attempts to fetch captions through an undocumented YouTube player endpoint using an iOS client identifier. This is not an official YouTube API integration; it can be refused or stop working when YouTube changes the service. No logged-in YouTube account is used.
 

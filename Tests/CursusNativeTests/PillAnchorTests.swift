@@ -119,8 +119,8 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
                 let first = try #require(placement.frame(size: size, areas: areas, pointer: .zero))
                 let mouse = CGPoint(x: first.midX, y: first.midY)
                 let second = try #require(placement.frame(size: size, areas: areas, pointer: mouse, previous: first))
-                #expect(second != first && screen.insetBy(dx: 14, dy: 14).contains(second))
-                #expect(!second.intersects(box) && !second.insetBy(dx: -47, dy: -47).contains(mouse))
+                #expect(second == first && screen.insetBy(dx: 14, dy: 14).contains(second))
+                #expect(!second.intersects(box))
             }
         }
     }
@@ -129,7 +129,7 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
     #expect(PillPlacement().frame(size: size, areas: [], pointer: .zero) == nil)
 }
 
-@MainActor @Test func pointerAndFieldRecheckedAcrossEveryStateWithoutInvokingAnAction() async throws {
+@MainActor @Test func pointerIgnoredAndFieldRecheckedAcrossEveryStateWithoutInvokingAnAction() async throws {
     let pill = RecordingPill()
     defer { pill.hide() }
     var mouse = CGPoint.zero, field = CGRect(x: 310, y: 34, width: 800, height: 145)
@@ -153,7 +153,7 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
         #expect(pill.capsuleFrame.contains(pill.mascotFrame))
         mouse = CGPoint(x: original.midX, y: original.midY)
         pill.animationFrame(now: now + 0.03)
-        #expect(!pill.panel.frame.contains(mouse) && !pill.panel.frame.intersects(field))
+        #expect(pill.panel.frame == original && !pill.panel.frame.intersects(field))
         let count = probes
         for _ in 0..<10 { pill.tick(now: now + 0.04) }
         #expect(count == probes)
@@ -270,7 +270,7 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
     #expect(pill.panel.alphaValue == 1)
 }
 
-@MainActor @Test func finalizingWaitsForStablePlacementButAllowsPointerEvasion() async throws {
+@MainActor @Test func finalizingWaitsForStablePlacementDespitePointerMotion() async throws {
     let pill = RecordingPill()
     defer { pill.hide() }
     var orders = 0, clock = ContinuousClock.now
@@ -298,5 +298,51 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
     pill.tick(now: 2)
     for _ in 0..<100 where orders == 1 { await Task.yield() }
     #expect(orders == 2)
-    #expect(!pill.panel.frame.contains(mouse))
+    #expect(pill.panel.frame == previous)
+}
+
+@MainActor @Test func stationaryPreviewUpdatesWhileSpeakingAndYieldsToTheEditor() async throws {
+    let pill = RecordingPill()
+    defer { pill.hide() }
+    pill.orderPanel = { _ in } // No windows on the desktop.
+    let other = area.offsetBy(dx: area.width, dy: 0)
+    var reads = 0
+    var clock = ContinuousClock.now
+    pill.placementClock = { clock }
+    pill.visibleAreas = { [area, other] }
+    pill.pointer = { reads += 1; return CGPoint(x: area.midX, y: area.midY) }
+    pill.placementSource = { PillPlacement() }
+    pill.reduceMotion = { true }
+    pill.show(.listening, now: 0)
+    for _ in 0..<100 where pill.placement == nil { await Task.yield() }
+    try #require(pill.placement != nil)
+    let initial = pill.panel.frame
+    try #require(area.contains(initial))
+    pill.pointer = { reads += 1; return CGPoint(x: initial.midX, y: initial.midY) }
+    pill.preview(settled: "", volatile: "The garden")
+    #expect(pill.shownPreview == "The garden")
+    #expect(pill.panel.frame == initial)
+    pill.pointer = { reads += 1; return CGPoint(x: other.midX, y: other.midY) }
+    pill.preview(settled: "The garden", volatile: "gate is blue")
+    #expect(pill.shownPreview == "The garden gate is blue")
+    #expect(pill.panel.frame == initial)
+    pill.show(.listening, now: 0.1)
+    #expect(pill.panel.frame == initial && reads == 1)
+    pill.placementSource = { PillPlacement(editor: initial) }
+    clock += .milliseconds(160)
+    pill.tick(now: 0.16)
+    for _ in 0..<100 where pill.placement?.editor == nil { await Task.yield() }
+    try #require(pill.placement?.editor == initial)
+    #expect(!pill.panel.frame.intersects(initial) && area.contains(pill.panel.frame))
+    #expect(pill.shownPreview == "The garden gate is blue")
+    let moved = pill.panel.frame
+    pill.preview(settled: String(repeating: "garden gate ", count: 20), volatile: "still blue")
+    #expect(pill.shownPreview.hasSuffix("still blue") && pill.panel.frame == moved)
+    pill.show(.transcribing, now: 0.2)
+    #expect(pill.shownPreview.isEmpty && pill.panel.frame == moved)
+    pill.hide()
+    pill.placementSource = { PillPlacement() }
+    pill.show(.starting, now: 1)
+    for _ in 0..<100 where pill.placement == nil { await Task.yield() }
+    #expect(other.contains(pill.panel.frame) && reads == 2)
 }
