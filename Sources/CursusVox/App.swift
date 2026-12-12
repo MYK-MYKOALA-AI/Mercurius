@@ -2110,33 +2110,25 @@ import ServiceManagement
             pill.show(.done("Re-cleaned · choose Copy in Activity"), now: ProcessInfo.processInfo.systemUptime)
         }
     }
-    // A fix the user made after a paste joins the dictionary. It can be removed in
-    // the Dictionary tab like any other word.
+    // The learning switch permits a local suggestion, not a change to dictionary
+    // terms that may later become cloud recognition hints.
     private func learn(_ fix: CorrectionLearner.Correction) {
-        vocabularyInbox.value.suggest(term: fix.correct, from: fix.addsReplacement ? fix.heard : nil, source: .correction)
-        // Your own fix applies now; a slip of the keyboard waits in the inbox.
-        let slip = CorrectionLearner.isKeyboardSlip(heard: fix.heard, correct: fix.correct, isCommonWord: CorrectionWatch.isCommonWord)
-        let adopted = !slip && CorrectionLearner.isSafeToAdopt(fix.correct)
-            && adopt(term: fix.correct, from: fix.addsReplacement ? fix.heard : nil, approval: .hintAndReplacement)
-        _ = vocabularyInbox.save()
+        guard vocabularyInbox.value.suggestCorrection(
+            fix, enabled: defaults.bool(forKey: "learnCorrections")
+        ) != nil, vocabularyInbox.save() else { return }
         if !policy.isActive {
-            pill.show(.done(adopted ? "Added \(fix.correct) to your dictionary" : "Correction suggested · review Vocabulary Inbox"), now: ProcessInfo.processInfo.systemUptime)
+            pill.show(.done("Review correction in Vocabulary inbox"), now: ProcessInfo.processInfo.systemUptime)
         }
     }
-    // Moves a waiting suggestion into the dictionary. Undo stays in the Vocabulary inbox.
-    // `from` picks the exact suggestion, so an older one for the same word never goes live in its place.
-    private func adopt(term: String, from: String?, approval: VocabularyInbox.Approval) -> Bool {
-        guard let suggestion = vocabularyInbox.value.pending.first(where: { $0.term == term && $0.from == from }) else { return false }
+    // Only the separate frequent-names setting can add a new term automatically.
+    private func adopt(_ suggestion: VocabularySuggestion) -> Bool {
         let saved = savedDictionary
-        let wasHintOnly = (defaults.stringArray(forKey: "recognitionOnlyTerms") ?? []).contains(term.lowercased())
-        guard let next = vocabularyInbox.value.accept(suggestion.id, terms: saved.terms, replacements: saved.replacements,
-                                                      revision: defaults.integer(forKey: "dictionaryRevision") + 1,
-                                                      approval: approval, wasRecognitionOnly: wasHintOnly) else { return false }
-        if approval == .hintAndReplacement {
-            var hints = Set(defaults.stringArray(forKey: "recognitionOnlyTerms") ?? [])
-            hints.remove(term.lowercased())
-            defaults.set(Array(hints).sorted(), forKey: "recognitionOnlyTerms")
-        }
+        guard let next = vocabularyInbox.value.adoptAutomatically(
+            suggestion.id, terms: saved.terms, replacements: saved.replacements,
+            revision: defaults.integer(forKey: "dictionaryRevision") + 1,
+            recognitionOnly: defaults.stringArray(forKey: "recognitionOnlyTerms") ?? [],
+            removed: defaults.stringArray(forKey: "removedNames") ?? []
+        ) else { return false }
         saveDictionary(next)
         return true
     }
@@ -2151,34 +2143,38 @@ import ServiceManagement
         vocabularyInbox.value.purge(); _ = vocabularyInbox.save()
         let panel = inboxWindow ?? FeatureWindow(title: "Vocabulary inbox")
         inboxWindow = panel; panel.clear()
-        panel.text("Recognition hints help engines spell names. Replacements change matching words after recognition. Your own name fixes and new words you say often are added automatically; undo them here. Anything that looks like a slip or a mishearing waits below for you to approve.")
+        panel.text("Corrections wait for your approval. Cloud speech services may receive saved hints. Cleanup can change matching words in your transcript. If you enable ‘Add names I say often’, new names can be added automatically. Undo changes below.")
         if let problem = vocabularyInbox.problem { panel.text(problem); panel.show(); return }
         if vocabularyInbox.value.pending.isEmpty { panel.text("No suggestions waiting.") }
         for suggestion in vocabularyInbox.value.pending {
             panel.text("\(suggestion.from.map { $0 + " → " } ?? "")\(suggestion.term) · \(suggestion.source.rawValue) · \(suggestion.count) occurrences")
             let edit = NSTextField(string: suggestion.term); edit.setAccessibilityLabel("Suggested dictionary spelling")
             panel.stack.addArrangedSubview(edit)
-            let choices: [(String, VocabularyInbox.Approval)] = suggestion.from == nil
-                ? [("Add recognition hint", .hintOnly)]
-                : [("Add recognition hint only", .hintOnly), ("Add hint and replacement", .hintAndReplacement)]
-            for (title, approval) in choices {
-            panel.button(title) { [weak self] in
-                guard let self else { return }
-                let saved = savedDictionary
-                let term = edit.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-                let wasHintOnly = (defaults.stringArray(forKey: "recognitionOnlyTerms") ?? []).contains(term.lowercased())
-                guard let next = vocabularyInbox.value.accept(suggestion.id,editedTerm: edit.stringValue,terms: saved.terms,replacements: saved.replacements, revision: defaults.integer(forKey: "dictionaryRevision")+1, approval: approval, wasRecognitionOnly: wasHintOnly) else {
-                    panel.text("Cannot accept: dictionary is full, spelling is invalid, or a saved correction conflicts."); return
+            for approval in suggestion.approvals {
+                let title = switch approval {
+                case .hintOnly: "Add recognition hint only"
+                case .hintAndReplacement: suggestion.from == nil ? "Use spelling for hints and cleanup" : "Add hint and replacement"
                 }
-                var hints = Set(defaults.stringArray(forKey: "recognitionOnlyTerms") ?? [])
-                if approval == .hintOnly, !saved.terms.contains(where: { $0.caseInsensitiveCompare(term) == .orderedSame }) {
-                    hints.insert(term.lowercased())
-                } else if approval == .hintAndReplacement { hints.remove(term.lowercased()) }
-                defaults.set(Array(hints).sorted(), forKey: "recognitionOnlyTerms")
-                saveDictionary(next)
-                if hints.contains(term.lowercased()) != wasHintOnly { markDictionaryModeChanged(term) }
-                _ = vocabularyInbox.save(); showVocabularyInbox()
-            }
+                panel.button(title) { [weak self] in
+                    guard let self else { return }
+                    guard vocabularyInbox.value.pending.contains(suggestion) else {
+                        panel.text("This suggestion has changed. Reopen the inbox to review it."); return
+                    }
+                    let saved = savedDictionary
+                    let term = edit.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let wasHintOnly = (defaults.stringArray(forKey: "recognitionOnlyTerms") ?? []).contains(term.lowercased())
+                    guard let next = vocabularyInbox.value.accept(suggestion.id,editedTerm: edit.stringValue,terms: saved.terms,replacements: saved.replacements, revision: defaults.integer(forKey: "dictionaryRevision")+1, approval: approval, wasRecognitionOnly: wasHintOnly) else {
+                        panel.text("Cannot accept: dictionary is full, spelling is invalid, or a saved correction conflicts."); return
+                    }
+                    var hints = Set(defaults.stringArray(forKey: "recognitionOnlyTerms") ?? [])
+                    if approval == .hintOnly, !saved.terms.contains(where: { $0.caseInsensitiveCompare(term) == .orderedSame }) {
+                        hints.insert(term.lowercased())
+                    } else if approval == .hintAndReplacement { hints.remove(term.lowercased()) }
+                    defaults.set(Array(hints).sorted(), forKey: "recognitionOnlyTerms")
+                    saveDictionary(next)
+                    if hints.contains(term.lowercased()) != wasHintOnly { markDictionaryModeChanged(term) }
+                    _ = vocabularyInbox.save(); showVocabularyInbox()
+                }
             }
             panel.button("Ignore") { [weak self] in
                 guard let self else { return }; vocabularyInbox.value.ignore(suggestion.id); _ = vocabularyInbox.save(); showVocabularyInbox()
@@ -2296,7 +2292,11 @@ import ServiceManagement
             // The spell check is English, so in another language an ordinary word would look like a name.
             let english = SpeechLanguageStore.choice.active.map { $0.lowercased().hasPrefix("en") } ?? true
             if english, CorrectionLearner.isNewWord(suggestion.term, existing: savedDictionary.terms + vocabulary.terms) {
-                _ = adopt(term: suggestion.term, from: nil, approval: .hintAndReplacement)
+                if let pending = vocabularyInbox.value.pending.first(where: {
+                    $0.term == suggestion.term && $0.from == nil && $0.source == .repeated
+                }) {
+                    _ = adopt(pending)
+                }
             }
         }
         _ = vocabularyInbox.save()

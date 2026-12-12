@@ -847,7 +847,7 @@ struct HistoryEntry: Equatable {
             rowDivider(inset: 0),
             toggleRow("graduationcap", "Learn from my corrections", "Corrections after a paste become suggestions for you to approve.", learnCorrections),
             rowDivider(inset: 0),
-            toggleRow("text.badge.plus", "Add names I say often", "Names said often appear in your vocabulary inbox.", autoAddNames)
+            toggleRow("text.badge.plus", "Add names I say often", "New names can be added automatically. Undo in Vocabulary inbox.", autoAddNames)
         ])
 
         let capture = rows([
@@ -902,7 +902,7 @@ struct HistoryEntry: Equatable {
         let vocabulary = rows([dictionaryRow, rowDivider(), takeBackRow, inbox])
         let dictation = NSStackView(views: [settingsSection("Voice input", voice), settingsSection("Text cleanup", cleanup)])
         let captures = NSStackView(views: [settingsSection("Window capture", capture)])
-        let learningNotice = NSTextField(wrappingLabelWithString: "New: your name fixes now join the dictionary by themselves. Undo them in Vocabulary inbox.")
+        let learningNotice = NSTextField(wrappingLabelWithString: "Review corrections in Vocabulary inbox. Cloud speech services may receive saved hints.")
         learningNotice.isHidden = !approvalFirstNotice
         let general = NSStackView(views: [learningNotice, settingsSection("Popup appearance", appearance), settingsSection("Vocabulary", vocabulary), settingsSection("Panel and clipboard", clipboard), status, buttons])
         settingsGroups = [dictation, captures, general]
