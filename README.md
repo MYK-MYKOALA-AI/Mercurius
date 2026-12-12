@@ -108,6 +108,8 @@ Current limits include 60-second dictation recordings, model-dependent automatic
 
 When you clip a YouTube page, the app attempts to fetch captions through an undocumented YouTube player endpoint using an iOS client identifier. This is not an official YouTube API integration; it can be refused or stop working when YouTube changes the service. No logged-in YouTube account is used.
 
+The default tests use fixed spell-check results so they work even when the macOS spelling service times out. To test your Mac’s English dictionary as well, run `CURSUS_TEST_SPELL_CHECKER=1 swift test --jobs 2 --no-parallel --filter commonWordsAreRecognisedByTheSpellChecker`.
+
 Private audio/TTS fixtures are intentionally not distributed. The opt-in `CURSUS_TEST_LOCAL_SPEECH` checks need separately authored fixtures and installed Apple speech assets; they are not part of the default reproducible test run. Live-provider, physical microphone and native delivery checks are not CI acceptance. Do not enable live-provider tests without controlling your own account costs.
 
 Usage totals can be approximate when a provider omits charges. ElevenLabs credit balance is account-wide. Budget warnings are not a hard spending cap, and token-priced audio costs may need additional price-unit qualification.
