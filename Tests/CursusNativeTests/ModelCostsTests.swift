@@ -151,7 +151,7 @@ private final class CatalogFixture: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-@MainActor @Test func selectedCleanupModelAndBackupFollowTheActiveEngine() throws {
+@MainActor @Test func selectedCleanupModelFollowsTheActiveEngine() throws {
     let home = HomePanel()
     home.select(.settings)
     let view = try #require(home.popover.contentViewController?.view)
@@ -166,12 +166,13 @@ private final class CatalogFixture: URLProtocol, @unchecked Sendable {
     home.engine.selectItem(at: 3)
     home.aiCleanup.state = .on
     home.refreshPrices()
-    #expect(note.stringValue == "Cleanup sends the transcript, app name and dictionary terms. Free endpoint may train on this data.")
+    #expect(note.stringValue.contains("training") && note.stringValue.contains("paused"))
     #expect(home.cleanupModel.isEnabled)
-    #expect(note.toolTip?.contains("gpt-oss-120b on Groq") == true)
+    #expect(note.toolTip?.contains("gpt-oss-120b on Groq") == false)
     home.cleanupModel.selectItem(at: 0)
     home.refreshPrices()
     #expect(note.stringValue == "Cleanup sends the transcript, app name and dictionary terms.")
+    #expect(note.toolTip?.contains("Only the selected model") == true)
     home.engine.selectItem(at: 2)
     home.refreshPrices()
     #expect(note.stringValue == "On-device only. This model is not used.")
@@ -188,6 +189,9 @@ private final class CatalogFixture: URLProtocol, @unchecked Sendable {
     home.aiCleanup.state = .on
     home.refreshPrices()
     #expect(home.cleanupModel.isEnabled)
+    home.populateCleanupModels(selected: "example/unavailable:batch")
+    #expect(home.cleanupModel.selectedItem == nil)
+    #expect(note.stringValue.contains("Saved model unavailable"))
 }
 
 // OpenRouter lists speech models in three units. Only a per-second audio rate

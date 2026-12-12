@@ -538,18 +538,9 @@ import ServiceManagement
                           takeBacks: defaults.bool(forKey: "dropTakeBacks") ? takeBackPhrases : [], recognitionOnly: hints)
     }
     var takeBackPhrases: [String] { defaults.stringArray(forKey: "takeBackPhrases") ?? TakeBack.defaults }
-    // A :batch id can't answer a dictation, and earlier builds seeded chat apps as Strict (cleanup off).
+    // An unsupported saved model must not be rewritten to a different
+    // billable choice. It stays unavailable until the user selects a model.
     private func migrateCleanupSettings() {
-        for key in ["cleanupModel", "customCleanupModel"] {
-            guard let saved = defaults.string(forKey: key), AICleanup.isBatch(saved) else { continue }
-            if let kept = AICleanup.withoutBatch(saved) { defaults.set(kept, forKey: key) } else { defaults.removeObject(forKey: key) }
-        }
-        let presets = appPresets.value.map { preset -> AppPreset in
-            var preset = preset
-            preset.cleanupModel = preset.cleanupModel.flatMap(AICleanup.withoutBatch)
-            return preset
-        }
-        if presets != appPresets.value { appPresets.value = presets; appPresets.save() }
         // Once only: after that, a list equal to the old seed is the user's own choice.
         if !defaults.bool(forKey: "strictListMigrated") {
             if let saved = defaults.stringArray(forKey: "strictBundleIDs"), let migrated = AICleanup.migratedStrictList(saved) {
@@ -622,24 +613,35 @@ import ServiceManagement
             let skip = AICleanup.skipReason(raw: raw, rules: rules, enabled: enabled, fellBack: fellBack, context: context, vocabulary: vocabulary)
             guard skip == nil else { return CleanupOutcome(text: rules, model: nil, millis: 0, note: skip) }
             guard budget > 0.3 else { return CleanupOutcome(text: rules, model: nil, millis: 0, note: "no time left") }
+            let selected: [AICleanup.Model]
+            if let configuration {
+                selected = configuration.cleanupModel.map { AICleanup.order(choosing: $0, from: home.cleanupModels) } ?? []
+            } else { selected = aiCleanup.order }
+            guard let chosen = selected.first, AICleanup.permitted(chosen) else {
+                return CleanupOutcome(text: rules, model: nil, millis: 0, note: "cleanup model unavailable")
+            }
+            @MainActor func permitted() -> Bool {
+                guard !Task.isCancelled else { return false }
+                guard context.savedConfiguration?.engine == .local else { return true }
+                return context.permitsLocalRetry(current: self.currentRecoveryConfiguration,
+                    generation: self.policy.generation, active: self.policy.isActive, cancelled: self.quitting)
+            }
+            guard permitted() else { return CleanupOutcome(text: rules, model: nil, millis: 0, note: "AI cleanup off") }
             let keyStarted = ProcessInfo.processInfo.systemUptime
             guard let key = await speech.cleanupKey(saved: context.savedConfiguration) else {
                 return CleanupOutcome(text: rules, model: nil, millis: 0, note: "cleanup key unavailable")
             }
+            guard permitted() else { return CleanupOutcome(text: rules, model: nil, millis: 0, note: "AI cleanup off") }
             let remainingBudget = budget - (ProcessInfo.processInfo.systemUptime - keyStarted)
             guard remainingBudget > 0.3 else { return CleanupOutcome(text: rules, model: nil, millis: 0, note: "no time left") }
             // The model sees the rule-cleaned text, so dictionary fixes aren't undone.
             let cleaner = AICleanup(); cleaner.usage = aiCleanup.usage; cleaner.usageAdmission = aiCleanup.usageAdmission
-            if let configuration {
-                let id = configuration.cleanupModel
-                let ordered = AICleanup.order(choosing: id, from: home.cleanupModels)
-                let chosenOnly = ordered.filter { $0.id == id }
-                cleaner.order = context.preset?.cleanupOverride == true && !chosenOnly.isEmpty ? chosenOnly : ordered
-            } else { cleaner.order = aiCleanup.order }
+            cleaner.order = selected
             return await cleaner.clean(rules, rules: rules, context: context, vocabulary: vocabulary, key: key,
                                        budget: remainingBudget, smart: configuration?.smart ?? (context.style == .smart))
         }
         pill = RecordingPill(); pill.applyAppearance(); pill.clicked = { [weak self] in self?.pillClicked() }
+        pill.placementSource = { [weak self] in await self?.pillPlacement() }
         // Koa's clips decode once in the background; the pill shows Koa as soon as they're ready.
         Task.detached(priority: .utility) { await KoaFrames.shared.load() }
         speech.previewEnabled = defaults.bool(forKey: "livePreview")
@@ -817,7 +819,7 @@ import ServiceManagement
         let savedCustomModel = defaults.string(forKey: "customCleanupModel")
         home.customModelField.stringValue = savedCustomModel ?? ""
         home.cleanupModels = AICleanup.pickerModels(from: prices.models)
-        aiCleanup.order = AICleanup.order(choosing: defaults.string(forKey: "cleanupModel"), from: home.cleanupModels)
+        let savedCleanupModel = defaults.string(forKey: "cleanupModel")
         aiCleanup.smart = defaults.string(forKey: "cleanupStyle") != "strict"
         home.cleanupStyle.selectItem(at: aiCleanup.smart ? 0 : 1)
         home.cleanupStyle.target = self; home.cleanupStyle.action = #selector(changeCleanupStyle)
@@ -825,7 +827,8 @@ import ServiceManagement
         home.saveStrictApps = { [weak self] ids in
             self?.defaults.set(ids, forKey: "strictBundleIDs"); self?.refreshHome()
         }
-        home.populateCleanupModels(custom: savedCustomModel, selected: aiCleanup.order[0].id)
+        home.populateCleanupModels(custom: savedCustomModel, selected: savedCleanupModel ?? AICleanup.catalog[0].id)
+        aiCleanup.order = AICleanup.order(choosing: savedCleanupModel, from: home.cleanupModels)
         home.cleanupModel.target = self; home.cleanupModel.action = #selector(changeCleanupModel)
         // The picked transcription model, persisted; the picker gains every
         // transcription model in the live catalogue when it arrives.
@@ -841,7 +844,8 @@ import ServiceManagement
             $0.representedObject as? String == speech.scribeModel }) { home.scribeModel.selectItem(at: index) }
         home.scribeModel.target = self; home.scribeModel.action = #selector(changeScribeModel)
         home.saveCustomCleanupModel = { [weak self] id in
-            guard let self else { return }
+            guard let self, let custom = AICleanup.customModel(id), custom.id == id,
+                  AICleanup.permitted(custom) else { return }
             defaults.set(id, forKey: "customCleanupModel")
             defaults.set(id, forKey: "cleanupModel")
             aiCleanup.order = AICleanup.order(choosing: id, custom: id)
@@ -882,9 +886,11 @@ import ServiceManagement
                                  speech: CloudSpeech.pickerSpeechModels(from: prices.models),
                                  committed: { [weak self] in
                 guard let self else { return }
-                aiCleanup.order = AICleanup.order(choosing: defaults.string(forKey: "cleanupModel"), from: home.cleanupModels)
+                let savedID = defaults.string(forKey: "cleanupModel") ?? AICleanup.catalog[0].id
+                aiCleanup.order = AICleanup.order(choosing: savedID, from: home.cleanupModels)
                 if let index = home.cleanupModel.itemArray.firstIndex(where: {
-                    $0.representedObject as? String == aiCleanup.order[0].id }) { home.cleanupModel.selectItem(at: index) }
+                    $0.representedObject as? String == savedID }) { home.cleanupModel.selectItem(at: index) }
+                else { home.cleanupModel.select(nil) }
                 if let index = home.speechModel.itemArray.firstIndex(where: {
                     $0.representedObject as? String == speech.transcriptionModel }) { home.speechModel.selectItem(at: index) }
             })
@@ -1048,12 +1054,17 @@ import ServiceManagement
             observationTask = nil
             guard !quitting, !Task.isCancelled, observationRevision == revision else { return }
             if context.destination != lastDestination || context.secure { invalidateDelivery() }
+            if context.secure || context.destination?.element != lastDestination?.element ||
+                context.destination?.process != lastDestination?.process || context.destination?.window != lastDestination?.window {
+                pill?.invalidatePlacement()
+            }
             lastDestination = context.destination
             focusCache.update(context, at: requestedAt)
             policy.send(.observed(context)); checkDeliveryAuthority(); pump()
         }
     }
     private func scheduleObservation() {
+        pill?.invalidatePlacement()
         observationRevision &+= 1
         invalidateDelivery(); focusCache.invalidate(); lastDestination = nil
         policy.send(.observed(Context(destination: nil, secureEventInput: IsSecureEventInputEnabled())))
@@ -1138,7 +1149,7 @@ import ServiceManagement
                         var context = cleanupContext()
                         let global = globalRecordingConfiguration
                         let resolved = AppPreset.resolve(bundleID: context.bundleID,presets: appPresets.value,global: global,strictApps: Set(strictBundleIDs),literalApps: AICleanup.literalApps)
-                            .falling(backTo: global, speechAvailable: { home.speechModelIDs.contains($0) }, cleanupAvailable: { id in home.cleanupModels.contains { $0.id == id } })
+                            .falling(backTo: global, speechAvailable: { home.speechModelIDs.contains($0) }, cleanupAvailable: { id in !AICleanup.order(choosing: id, from: home.cleanupModels).isEmpty })
                         var config = resolved.configuration
                         config.speechModel = Self.recordingSpeechModel(config, scribe: speech.scribeModel,
                             cloud: defaults.string(forKey: "speechModel") ?? CloudSpeech.model)
@@ -1296,17 +1307,23 @@ import ServiceManagement
         lastPillTrace = line
         PillTrace.log.notice("\(line, privacy: .public)")
     }
-    // A new session's popup sits beside the text cursor; until the AX worker answers (or when it
-    // can't), it sits bottom-centre.
-    private func anchorPillAtCaret() {
-        pill.anchor = nil
-        let generation = policy.generation
-        Task { [weak self, destination] in
-            let caret = await destination.caretRect()
-            guard let self, let caret, pillActive, policy.generation == generation,
-                  let top = NSScreen.screens.first?.frame.maxY else { return }
-            pill.anchor = RecordingPill.cocoaRect(fromAX: caret, primaryTop: top)
+    // A geometry observation cannot authorize insertion. Discard a late answer
+    // if the target, Space or display layout changed during the AX read.
+    private func pillPlacement() async -> PillPlacement? {
+        func observedTarget() -> Destination? {
+            guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+            return focusCache.placementTarget(at: ProcessInfo.processInfo.systemUptime,
+                secureInput: IsSecureEventInputEnabled(),
+                foreground: "\(app.processIdentifier):\(app.launchDate?.timeIntervalSince1970 ?? -1)")
         }
+        guard !quitting, let target = observedTarget() else { return nil }
+        guard target.qualified, target.element != NativeTargets.appLevelElement else { return PillPlacement() }
+        let revision = observationRevision
+        guard let top = NSScreen.screens.first?.frame.maxY,
+              let placement = await destination.pillPlacement(for: target) else { return nil }
+        guard !quitting, !Task.isCancelled, observedTarget()?.sameIdentity(as: target) == true,
+              revision == observationRevision, top == NSScreen.screens.first?.frame.maxY else { return nil }
+        return placement.cocoa(primaryTop: top)
     }
     private func resultDisplay() -> PillContent? {
         PillDisplay.result(policy.lastOutcomes,
@@ -1327,9 +1344,10 @@ import ServiceManagement
                 : speech.oneStep ? "Gemini one-step" : Self.engineName(speech.elevenLabsDirect ? ScribeSpeech.id(speech.scribeModel) : speech.effectiveSpeechModel)
                     + (defaults.bool(forKey: "aiCleanup") ? " + cleanup" : "")
             // Nothing on screen while a password field has secure input.
-            if currentContext().secure { pill.hide() } else {
-                if !pillActive { anchorPillAtCaret() }
+            let focus = currentContext()
+            if focus.secure { pill.hide() } else {
                 pill.show(active, now: now)
+                pill.updatePasteFocus(PasteFocus.current(focus, state: policy.state, copyEnabled: policy.copyEnabled))
             }
             pillActive = true
         } else if pillActive {
@@ -1583,20 +1601,27 @@ import ServiceManagement
         let engine = NSPopUpButton(); engine.addItems(withTitles: ["Inherit global engine","On-device","OpenRouter speech","Gemini one-step","ElevenLabs Scribe"])
         engine.selectItem(at: engines.firstIndex(where: { $0 == existing?.engine }) ?? 0)
         panel.text("Speech engine"); panel.stack.addArrangedSubview(engine)
-        func models(_ title: String, ids: [String], selected: String?) -> NSPopUpButton {
+        func models(_ title: String, ids: [String], selected: String?, label: (String) -> String = ModelCosts.shortName) -> NSPopUpButton {
             panel.text(title); let popup = NSPopUpButton(); popup.addItem(withTitle: "Inherit global model")
             var ids = ids; if let selected, !ids.contains(selected) { ids.append(selected) }
-            for model in ids { popup.addItem(withTitle: ModelCosts.shortName(model)); popup.lastItem?.representedObject = model }
+            for model in ids { popup.addItem(withTitle: label(model)); popup.lastItem?.representedObject = model }
             if let selected, let i = popup.itemArray.firstIndex(where: { $0.representedObject as? String == selected }) { popup.selectItem(at: i) }
             panel.stack.addArrangedSubview(popup); return popup
         }
         let speechPicker = models("OpenRouter speech model",ids: home.speechModelIDs,selected: existing?.speechModel)
-        let cleanupPicker = models("Cleanup model",ids: home.cleanupModels.map(\.id),selected: existing?.cleanupModel)
+        let cleanupLabels = Dictionary(home.cleanupModels.map { ($0.id, AICleanup.pickerTitle($0)) },
+                                       uniquingKeysWith: { first, _ in first })
+        let cleanupPicker = models("Cleanup model", ids: home.cleanupModels.map(\.id), selected: existing?.cleanupModel) {
+            cleanupLabels[$0] ?? ($0 + " · unavailable")
+        }
         let style = NSPopUpButton(); style.addItems(withTitles: ["Inherit global writing style"] + AppPreset.Style.allCases.map { $0.rawValue.capitalized })
         if let selected = existing?.style { style.selectItem(at: (AppPreset.Style.allCases.firstIndex(of: selected) ?? 0)+1) }
         panel.text("Writing style"); panel.stack.addArrangedSubview(style)
         let resolved = AppPreset.resolve(bundleID: id,presets: appPresets.value,global: globalRecordingConfiguration,strictApps: Set(strictBundleIDs),literalApps: AICleanup.literalApps)
-        panel.text("Saved effective settings: \(resolved.configuration.engine.rawValue) · \(resolved.style.rawValue) · cleanup \(resolved.configuration.cleanupEnabled ? "on" : "off")")
+        let savedID = resolved.configuration.cleanupModel
+        let ready = savedID.map { !AICleanup.order(choosing: $0, from: home.cleanupModels).isEmpty } ?? false
+        let state = !resolved.configuration.cleanupEnabled ? "off" : ready ? "on" : "paused"
+        panel.text("Saved settings: \(resolved.configuration.engine.rawValue) · \(resolved.style.rawValue) · cleanup \(state)")
         panel.button("Save loaded app preset") { [weak self] in
             guard let self, !id.isEmpty else { return }
             guard picker.selectedItem?.representedObject as? String == id else { panel.text("Load the selected app before saving."); return }
@@ -1623,7 +1648,7 @@ import ServiceManagement
                 dictionary: { [weak self] in self?.savedDictionary.terms ?? [] },
                 model: { [weak self] in
                     guard let self, let chosen = defaults.string(forKey: "cleanupModel") ?? aiCleanup.order.first?.id,
-                          home.cleanupModels.contains(where: { $0.id == chosen && !$0.trains }),
+                          !AICleanup.order(choosing: chosen, from: home.cleanupModels).isEmpty,
                           prices.models.contains(where: { $0.id == chosen && $0.outputsText }) else { return nil }
                     return chosen
                 }, usage: usageStore, canRecord: { [weak self] in
@@ -1811,8 +1836,8 @@ import ServiceManagement
         let localStatus = speech.backend == .apple ? LocalSpeechReadiness.homeStatus(speech.localReadiness) : nil
         home.setStatus(!keys.active ? "Needs setup" : localStatus ?? (grokLocked ? "On-device fallback" : cleanupKeyLocked ? "Cleanup off" : "Ready"),
                        ok: keys.active && localStatus == nil && !grokLocked && !cleanupKeyLocked)
-        home.setWarning(grokLocked ? "Grok is off: Mercurius can't read its key, so it's using on-device speech with no cleanup."
-            : cleanupKeyLocked ? "AI cleanup is off: Mercurius can't read its key. Allow Keychain access to turn it back on." : nil)
+        home.setWarning(grokLocked ? "Cloud speech is unavailable. If this Mac transcribes instead, only local rules run. Check the provider key in Settings."
+            : cleanupKeyLocked ? "The OpenRouter key is unavailable. Local rules still run. Check the key in Settings." : nil)
         home.setCounts(words: savedDictionary.terms.count, phrases: takeBackPhrases.count)
         home.loadClipboard()
     }
@@ -1899,6 +1924,7 @@ import ServiceManagement
             let heard = result.text
             guard !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, heard.utf8.count <= Policy.textLimit else { refreshHome(); return }
             var context = cleanupContext(); context.recordingID = group; context.savedConfiguration = config
+            if useCurrent && config.engine == .local { context.localRetryGeneration = startedAt }
             context.style = config.smart ? .smart : .strict; context.oneStep = config.engine == .oneStep
             context.writingStyle = config.writingStyle.flatMap(AppPreset.Style.init(rawValue:))
             context.vocabulary = vocab
@@ -2058,6 +2084,10 @@ import ServiceManagement
     private func rerunEntryCleanup(_ entry: HistoryEntry) {
         guard history.contains(where: { $0.id == entry.id }), Date().timeIntervalSince(entry.at) >= 0,
               Date().timeIntervalSince(entry.at) < Policy.recoveryLifetime else { return }
+        guard let selected = aiCleanup.order.first, AICleanup.permitted(selected) else {
+            if transcriptDetailID == entry.id { transcriptDetailStatus?.stringValue = "Cleanup model unavailable. Original retained." }
+            return
+        }
         guard let key = speech.openRouterKey else {
             if transcriptDetailID == entry.id { transcriptDetailStatus?.stringValue = "AI cleanup needs an available OpenRouter key. Original retained." }
             pill.show(.failed("Connect OpenRouter in Settings to run AI cleanup"), now: ProcessInfo.processInfo.systemUptime)
@@ -2081,6 +2111,11 @@ import ServiceManagement
         if transcriptDetailID == entry.id { transcriptDetailStatus?.stringValue = "Re-cleaning with the selected AI model…" }
         Task { [weak self] in
             guard let self else { return }
+            guard aiCleanup.order.first == selected else {
+                reCleanTokens.removeValue(forKey: entry.id)
+                if transcriptDetailID == entry.id { transcriptDetailStatus?.stringValue = "Model changed. Original retained." }
+                return
+            }
             let outcome = await aiCleanup.clean(rules, rules: rules, context: context, vocabulary: vocab,
                                                 key: key, budget: 4.0, smart: smart)
             addModelSpend(outcome.charges)
@@ -2223,7 +2258,7 @@ import ServiceManagement
         home.refreshPrices(); refreshHome()
     }
     @objc private func changeCleanupModel() {
-        let id = home.cleanupModel.selectedItem?.representedObject as? String
+        guard let id = home.cleanupModel.selectedItem?.representedObject as? String else { return }
         defaults.set(id, forKey: "cleanupModel")
         aiCleanup.order = AICleanup.order(choosing: id, from: home.cleanupModels)
         home.refreshPrices()

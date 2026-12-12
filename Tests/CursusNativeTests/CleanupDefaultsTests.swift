@@ -94,10 +94,10 @@ private func strictContext() -> CleanupContext {
         let body = AICleanup.requestBody(model, raw: "hi there", context: CleanupContext(app: "x"), vocabulary: vocabulary, smart: false)
         #expect((body["reasoning"] as? [String: Any])?["enabled"] as? Bool == false)
     }
-    @Test func savedBatchIdsAreRewrittenAtLaunch() {
-        #expect(AICleanup.withoutBatch("deepseek/deepseek-v4.1-flash-1017:batch") == "deepseek/deepseek-v4.1-flash-1017")
-        #expect(AICleanup.withoutBatch("x/unknown:batch") == nil)
-        #expect(AICleanup.withoutBatch("x/kept") == "x/kept")
+    @Test func unsupportedSavedModelDoesNotSelectAPaidDefault() {
+        for id in ["", "deepseek/deepseek-v4.1-flash-1017:batch", "x/unknown:batch", "unavailable/model"] {
+            #expect(AICleanup.order(choosing: id, from: AICleanup.catalog).isEmpty)
+        }
     }
     @Test func theOldSeededStrictListLosesChatAppsOnce() {
         let old = AICleanup.terminals.union(["com.anthropic.claudefordesktop", "com.todesktop.230313mzl4w4u92", "com.t3tools.t3code"])
@@ -106,4 +106,21 @@ private func strictContext() -> CleanupContext {
         #expect(AICleanup.literalApps.contains("com.t3tools.t3code"))
         #expect(!AICleanup.terminals.contains("com.t3tools.t3code"))
     }
+}
+
+@Test func selectedHybridRetryNeedsCurrentConsentBeforeAndAfterSuspension() {
+    let choice = RecoveryConfiguration(engine: .local, speechModel: "apple", cleanupModel: "chosen/model", cleanupEnabled: true)
+    var context = CleanupContext(savedConfiguration: choice)
+    #expect(!context.permitsLocalRetry(current: choice, generation: 4, active: false, cancelled: false))
+    context.localRetryGeneration = 4
+    #expect(context.permitsLocalRetry(current: choice, generation: 4, active: false, cancelled: false))
+    var changed = choice; changed.cleanupEnabled = false
+    #expect(!context.permitsLocalRetry(current: changed, generation: 4, active: false, cancelled: false))
+    changed = choice; changed.engine = .cloud
+    #expect(!context.permitsLocalRetry(current: changed, generation: 4, active: false, cancelled: false))
+    changed = choice; changed.cleanupModel = "another/model"
+    #expect(!context.permitsLocalRetry(current: changed, generation: 4, active: false, cancelled: false))
+    #expect(!context.permitsLocalRetry(current: choice, generation: 5, active: false, cancelled: false))
+    #expect(!context.permitsLocalRetry(current: choice, generation: 4, active: true, cancelled: false))
+    #expect(!context.permitsLocalRetry(current: choice, generation: 4, active: false, cancelled: true))
 }
