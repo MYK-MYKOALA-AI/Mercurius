@@ -31,6 +31,8 @@ These are implemented features, not a claim of compatibility with every editor o
 
 Bring-your-own-key does not mean cloud processing happens locally. Provider retention and free-model training policies apply. The app requests denied data collection for normal OpenRouter routes; free catalogue routes can require different terms. Read the in-app labels before selecting one.
 
+In **Provider keys**, choose OpenRouter and **Sign in with OpenRouter** to [authorize a personal API key](https://openrouter.ai/docs/guides/overview/auth/oauth) in your browser. The callback uses a random port on localhost and PKCE. OpenRouter charges your account for usage. Set a spending limit and expiry before authorizing: neither is set by default. Return to Mercurius and choose **Save to Keychain** to replace the OpenRouter key on this Mac, then reopen the app. Discarding a key or closing the window before Save does not revoke it. Review or revoke keys in [OpenRouter settings](https://openrouter.ai/settings/keys). Existing manual OpenRouter and ElevenLabs keys still work. On-device speech needs no sign-in.
+
 Each user saves their own keys into macOS Keychain through an explicit Save action. No working API key, developer Keychain, signing credential or private account configuration is included here. Avoid putting keys in command arguments or source files.
 
 The public source uses bundle ID `au.com.mykoala.mercurius` and separate Keychain/log/outbox namespaces. It does not read a developer's prototype keys or settings. Internal Swift target/executable names still use CursusVox. Data folders use Mercurius names; there is no automatic migration from the private prototype.
