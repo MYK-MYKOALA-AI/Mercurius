@@ -1327,9 +1327,11 @@ import ServiceManagement
                 : speech.oneStep ? "Gemini one-step" : Self.engineName(speech.elevenLabsDirect ? ScribeSpeech.id(speech.scribeModel) : speech.effectiveSpeechModel)
                     + (defaults.bool(forKey: "aiCleanup") ? " + cleanup" : "")
             // Nothing on screen while a password field has secure input.
-            if currentContext().secure { pill.hide() } else {
+            let focus = currentContext()
+            if focus.secure { pill.hide() } else {
                 if !pillActive { anchorPillAtCaret() }
                 pill.show(active, now: now)
+                pill.updatePasteFocus(PasteFocus.current(focus, state: policy.state, copyEnabled: policy.copyEnabled))
             }
             pillActive = true
         } else if pillActive {
