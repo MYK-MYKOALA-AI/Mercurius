@@ -303,7 +303,7 @@ struct HistoryEntry: Equatable {
         endMenuTracking(menu)
     }
     func beginMenuTracking(_ menu: NSMenu) {
-        let owned = [engine, shortcut, cleanupModel, speechModel, scribeModel, cleanupStyle].compactMap(\.menu)
+        let owned = [settingsSections, engine, shortcut, cleanupModel, speechModel, scribeModel, cleanupStyle].compactMap(\.menu)
         var candidate: NSMenu? = menu
         while let current = candidate {
             if owned.contains(where: { $0 === current }) {

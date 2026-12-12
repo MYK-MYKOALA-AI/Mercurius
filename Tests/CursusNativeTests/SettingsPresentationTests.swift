@@ -59,6 +59,38 @@ import Testing
         #expect(keys == 1 && languages == 1)
     }
 
+    @Test func categoryMenuDefersCatalogueUntilSelectionCompletes() async throws {
+        _ = NSApplication.shared
+        let home = HomePanel()
+        home.select(.settings)
+        let root = try #require(home.popover.contentViewController?.view)
+        let category = try #require(fields(NSPopUpButton.self, in: root).first {
+            $0.accessibilityLabel() == "Settings category"
+        })
+        let menu = try #require(category.menu)
+        let center = NotificationCenter.default
+        center.post(name: NSMenu.didBeginTrackingNotification, object: menu)
+        #expect(home.modelMenuTracking)
+        var commits = 0
+        let id = "fixture/new-speech-model"
+        home.updateCatalogue(cleanup: home.cleanupModels, speech: home.speechModelIDs + [id]) { commits += 1 }
+        #expect(commits == 0)
+        #expect(!home.speechModelIDs.contains(id))
+        center.post(name: NSMenu.didEndTrackingNotification, object: menu)
+        #expect(!home.modelMenuTracking)
+        #expect(commits == 0)
+        category.selectItem(at: 1)
+        _ = category.sendAction(category.action, to: category.target)
+        // Drain the queued catalogue update after AppKit delivers the selection.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        #expect(commits == 1)
+        #expect(home.speechModelIDs.contains(id))
+        #expect(category.indexOfSelectedItem == 1)
+        #expect(!home.screenText.isHiddenOrHasHiddenAncestor)
+    }
+
     @Test func longModelNamesPreserveFocusAndFitThePanel() throws {
         _ = NSApplication.shared
         let home = HomePanel()
