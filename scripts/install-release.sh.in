@@ -20,10 +20,17 @@ os=$(sw_vers -productVersion)
 case "$HOME" in /|''|[!/]*) fail 'A user home folder is required.' ;; esac
 apps="$HOME/Applications"
 dest="$apps/Mercurius.app"
+system_app="/Applications/Mercurius.app"
 lock="$apps/.Mercurius-install.lock"
 [ -d "$HOME" ] && [ ! -L "$apps" ] || fail 'Check your Applications folder.'
 mkdir -p "$apps"
-mkdir "$lock" || fail 'Another installation may be running. Wait for it to finish.'
+# Shared with the source installer. A crash can leave a lock and a recoverable previous.app.
+# Never recycle a pre-existing lock, even if it looks empty.
+if ! mkdir "$lock" 2>/dev/null; then
+    [ -d "$lock" ] && [ ! -L "$lock" ] ||
+        fail 'Cannot create ~/Applications/.Mercurius-install.lock. Check the folder without using sudo.'
+    fail 'An install is active or was interrupted. Wait for all installers to close. Before clearing an empty ~/Applications/.Mercurius-install.lock, check for previous.app backups as described in the README.'
+fi
 stage=
 cleanup() {
     [ -z "$stage" ] || rm -rf "$stage"
@@ -32,6 +39,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 check_empty() {
+    [ ! -e "$system_app" ] && [ ! -L "$system_app" ] ||
+        fail 'Something already exists at /Applications/Mercurius.app. It was left untouched.'
     [ ! -e "$dest" ] && [ ! -L "$dest" ] ||
         fail 'Something already exists at ~/Applications/Mercurius.app. It was left untouched.'
 }
@@ -72,5 +81,9 @@ printf '%s\n' "$assessment" | grep -Fxq 'source=Notarized Developer ID' ||
 check_empty
 mv -hn "$app" "$apps/" || fail 'The verified app could not be moved into Applications.'
 [ ! -e "$app" ] && [ -d "$dest" ] || fail 'An existing copy was left untouched.'
-printf 'Installed Mercurius %s in %s. Open it when ready.\n' "$version" "$apps"
-printf 'Choose on-device speech without a key, or add your own cloud key in the app.\n'
+printf 'Installed Mercurius %s. Open %s in Finder.\n' "$version" "$dest"
+printf '%s\n' 'Look for the waveform in the menu bar, not the Dock.' \
+    'For local dictation, choose on-device speech. Allow Microphone and Speech Recognition.' \
+    'Choose a supported language in Speech languages… and select Install and use.' \
+    'Allow Accessibility and Input Monitoring for the shortcut. Accessibility also enables insertion.' \
+    'No provider key is needed for local speech with cloud cleanup off.'

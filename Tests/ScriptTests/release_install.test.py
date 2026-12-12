@@ -22,11 +22,14 @@ class ReleaseInstall(unittest.TestCase):
         self.home = self.root / 'empty home'
         self.home.mkdir()
         self.app = self.home / 'Applications/Mercurius.app'
+        self.system = self.root / 'System Applications/Mercurius.app'
+        self.system.parent.mkdir()
+        self.lock = self.app.parent / '.Mercurius-install.lock'
         self.tools = self.root / 'tools'
         self.tools.mkdir()
         self.archive = self.root / ASSET
         self.log = self.root / 'calls'
-        self.env = dict(HOME=str(self.home), ZIP=str(self.archive), LOG=str(self.log))
+        self.env = dict(HOME=str(self.home), ZIP=str(self.archive), LOG=str(self.log), SYSTEM_APP=str(self.system))
         self.info = {'CFBundleIdentifier': 'au.com.mykoala.mercurius', 'CFBundleExecutable': 'CursusVox',
                      'CFBundleShortVersionString': VERSION, 'CFBundlePackageType': 'APPL'}
         self.fixture()
@@ -34,7 +37,9 @@ class ReleaseInstall(unittest.TestCase):
             'uname': 'echo "${ARCH-arm64}"',
             'sw_vers': 'echo "${OS-26.1}"',
             'id': 'echo 501',
-            'curl': 'while [ "$1" != -o ]; do shift; done; cp "$ZIP" "$2"; if [ -n "$DAMAGED" ]; then echo bad >> "$2"; fi',
+            'curl': 'if [ -n "$INTERRUPT" ]; then kill -TERM "$PPID"; exit 1; fi; '
+                    'if [ -n "$SYSTEM_RACE" ]; then mkdir "$SYSTEM_APP"; fi; '
+                    'while [ "$1" != -o ]; do shift; done; cp "$ZIP" "$2"; if [ -n "$DAMAGED" ]; then echo bad >> "$2"; fi',
             'mv': 'test -z "$MOVE_FAIL" || exit 1; '
                   'if [ -n "$RACE" ]; then mkdir "$3/Mercurius.app" && echo other > "$3/Mercurius.app/owner"; fi; '
                   'exec /bin/mv "$@"',
@@ -55,9 +60,15 @@ class ReleaseInstall(unittest.TestCase):
             binary.external_attr = 0o100755 << 16
             archive.writestr(binary, 'synthetic-only')
 
+    def isolated_template(self):
+        # Keep both Applications paths inside the fixture, even on Macs with Mercurius installed.
+        body = TEMPLATE.read_text().replace('system_app="/Applications/Mercurius.app"', 'system_app="$SYSTEM_APP"')
+        self.assertNotIn('"/Applications/', body)
+        return body
+
     def attempt(self, **overrides):
         digest = hashlib.sha256(self.archive.read_bytes()).hexdigest()
-        body = TEMPLATE.read_text().replace('@VERSION@', VERSION).replace('@TEAM@', TEAM).replace('@SHA256@', digest)
+        body = self.isolated_template().replace('@VERSION@', VERSION).replace('@TEAM@', TEAM).replace('@SHA256@', digest)
         # Only the temporary fixture copy has an injected path. Real installs fix the system PATH.
         self.assertIn('PATH=/usr/bin:/bin:/usr/sbin:/sbin', body)
         body = body.replace('PATH=/usr/bin:/bin:/usr/sbin:/sbin', f'PATH="{self.tools}:/usr/bin:/bin:/usr/sbin:/sbin"')
@@ -74,6 +85,48 @@ class ReleaseInstall(unittest.TestCase):
         self.assertIn('syspolicy_check distribution', log)
         self.assertIn('spctl --assess', log)
         self.assertEqual(list(self.app.parent.iterdir()), [self.app])
+        for note in ('menu bar', 'Microphone', 'Accessibility', 'Input Monitoring', 'Speech Recognition', 'Speech languages'):
+            self.assertIn(note, result.stdout)
+
+    def test_system_copy_or_dangling_link_refused_before_download(self):
+        self.system.mkdir()
+        self.assertNotEqual(self.attempt().returncode, 0)
+        self.assertTrue(self.system.is_dir())
+        self.system.rmdir()
+        self.system.symlink_to(self.root / 'absent')
+        self.assertNotEqual(self.attempt().returncode, 0)
+        self.assertTrue(self.system.is_symlink())
+        self.assertNotIn('curl ', self.log.read_text())
+        self.assertFalse(self.app.exists())
+
+    def test_system_copy_appearing_mid_download_stops_commit(self):
+        result = self.attempt(SYSTEM_RACE='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.system.is_dir())
+        self.assertEqual(list(self.app.parent.iterdir()), [])
+        self.assertNotIn('mv ', self.log.read_text())
+
+    def test_preexisting_lock_never_stolen_after_possible_interruption(self):
+        self.lock.mkdir(parents=True)
+        previous = self.app.parent / '.Mercurius-install.abcd1234/previous.app'
+        previous.mkdir(parents=True)
+        for state in ('empty', 'occupied'):
+            if state == 'occupied':
+                (self.lock / 'other').write_text('untouched')
+            result = self.attempt()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('interrupted', result.stderr)
+            self.assertIn(self.lock.name, result.stderr)
+            self.assertTrue(self.lock.is_dir())
+            self.assertTrue(previous.is_dir())
+        self.assertEqual((self.lock / 'other').read_text(), 'untouched')
+        self.assertNotIn('curl ', self.log.read_text())
+
+    def test_signal_during_download_releases_own_lock_and_allows_retry(self):
+        self.assertNotEqual(self.attempt(INTERRUPT='1').returncode, 0)
+        self.assertEqual(list(self.app.parent.iterdir()), [])
+        self.assertEqual(self.attempt().returncode, 0)
+        self.assertTrue(self.app.is_dir())
 
     def test_existing_copy_and_symlink_are_untouched(self):
         self.app.mkdir(parents=True)
@@ -132,7 +185,7 @@ class ReleaseInstall(unittest.TestCase):
         # command itself runs offline: its only downloader is a file-copy fixture.
         renderer = ROOT / 'scripts/make-release-installer.py'
         path = f'{self.tools}:/usr/bin:/bin:/usr/sbin:/sbin'
-        (self.root / TEMPLATE.name).write_text(TEMPLATE.read_text().replace(
+        (self.root / TEMPLATE.name).write_text(self.isolated_template().replace(
             'PATH=/usr/bin:/bin:/usr/sbin:/sbin', f'PATH="{path}"'))
         testing = renderer.read_text().replace("'/usr/bin:/bin:/usr/sbin:/sbin'", repr(path))
         testing = testing.replace("'/usr/bin/xcrun'", "'/usr/bin/true'").replace(
@@ -146,6 +199,14 @@ class ReleaseInstall(unittest.TestCase):
         self.assertEqual(len(result.stdout.splitlines()), 1)
         self.assertIn('Distribution check result', result.stderr)
         self.assertEqual(result.stdout.count('/usr/bin/curl'), 1)
+        # The inspect-first alternative must identify both exact assets, independently of the command.
+        self.assertIn('Not published', result.stderr)
+        self.assertIn(TEAM, result.stderr)
+        for asset in (setup, self.archive):
+            self.assertIn('https://github.com/MYK-MYKOALA-AI/Mercurius/releases/download/v1.2.3/' + asset.name,
+                          result.stderr)
+            self.assertIn(hashlib.sha256(asset.read_bytes()).hexdigest(), result.stderr)
+        self.assertNotIn('|', result.stdout)
         helper = self.root / 'copy-script'
         helper.write_text('#!/bin/sh\nwhile [ "$1" != -o ]; do shift; done; cp "$SETUP" "$2"\n')
         helper.chmod(0o700)

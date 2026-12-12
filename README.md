@@ -4,7 +4,7 @@
 
 **Free, open-source dictation for your Mac. Bring your own keys.**
 
-Mercurius is a native macOS dictation app from [MyKoala](https://mykoala.com.au/). This repository contains an MIT-licensed source preview, tests, the Koa animation generator and the public website. The app is under active validation. There is no signed download yet; [install it from source](#install) with one command.
+Mercurius is a native macOS dictation app from [MyKoala](https://mykoala.com.au/). This repository contains an MIT-licensed source preview, tests, the Koa animation generator and the public website. The app is under active validation. **There is no signed download yet.** [Check release status or build from source](#install).
 
 [Website](https://mercurius.mykoala.com.au/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT code licence](LICENSE)
 
@@ -37,7 +37,11 @@ The public source uses bundle ID `au.com.mykoala.mercurius` and separate Keychai
 
 ## Install
 
-You need an Apple Silicon Mac on macOS 26 or later, Xcode from the App Store (opened once), and your own Apple Development certificate. A free Apple ID is enough: Xcode › Settings › Accounts › add your Apple ID › Manage Certificates › + › Apple Development.
+**Source preview only.** If you just want the app, check [GitHub Releases](https://github.com/MYK-MYKOALA-AI/Mercurius/releases). There is no verified app installer to run yet. GitHub’s automatic source archives are not Mac apps.
+
+### For developers
+
+Use an Apple Silicon Mac with macOS 26 or later and a compatible Xcode with Swift 6.2 and the macOS 26 SDK or newer. Finish Xcode setup and check that your own Apple Development or Developer ID Application signing identity is available. Review [the installer](scripts/install.sh) and [build script](scripts/build-app.sh) before running them. If you already have Mercurius in the system Applications folder, stop here to avoid a second copy.
 
 ```sh
 git clone https://github.com/MYK-MYKOALA-AI/Mercurius.git
@@ -45,22 +49,29 @@ cd Mercurius
 sh scripts/install.sh
 ```
 
-[`scripts/install.sh`](scripts/install.sh) builds the app, signs it with your certificate, checks the signed copy, puts it at `~/Applications/Mercurius.app` and opens it. Read it before you run it.
+[`scripts/install.sh`](scripts/install.sh) builds the app, signs it with your certificate, checks the signed copy, puts it at `~/Applications/Mercurius.app` and asks macOS to open it.
 
 - **Certificate:** `MERCURIUS_SIGNING_IDENTITY=<fingerprint>` if you set it; otherwise your one Apple Development certificate, or your one Developer ID Application certificate if you have no Apple Development one. With several, it stops and asks you to choose.
-- **Updating:** running it again rebuilds the code you have checked out, so run `git pull` first. The previous Mercurius copy goes to your Trash only after the new one is in place, and is put back if the swap fails. It never replaces anything at that path that is not Mercurius.
+- **Updating:** review the new source before running the script again. The source installer identifies an existing user copy by bundle ID. It moves that copy to your Trash after the new one is in place and attempts to restore the old copy if the swap fails.
 - **Network:** the script reads no API keys and uploads nothing. Once open, the app fetches OpenRouter's public model price list (no key, audio or text) and, if you have saved an ElevenLabs key, your credit balance.
 - Set `MERCURIUS_NO_OPEN=1` to skip opening the app.
 
-On first launch, follow setup: allow the microphone and Accessibility, then add your own OpenRouter or ElevenLabs key, or use on-device speech with no key.
+### Your first local dictation
 
-### Binary installs (not published yet)
+1. Open `~/Applications/Mercurius.app` if needed. Click the waveform in the **menu bar**, not the Dock. In Settings, set **Speech engine** to **On-device** (without AI cleanup). No provider key is needed.
+2. In setup, allow **Microphone** to record and **Speech Recognition** for Apple speech. The shortcut requires both **Accessibility** and **Input Monitoring**. Accessibility also lets Mercurius insert the text.
+3. In **Speech languages…**, select a supported language, then **Install and use**. Wait for the language files to finish downloading before trying offline dictation.
+4. Focus a blank note. Hold your chosen talk key, say a few words, then release. Check the note before relying on the result. If another app also uses Fn, change your shortcut.
 
-There is no consumer install command to run yet. The source instructions above are for developers. A release must first pass Apple signing, notarization and clean-Mac checks.
+### When a verified release exists
 
-For maintainers only: in a private output directory, run `python3 /path/to/scripts/make-release-installer.py Mercurius-X.Y.Z-arm64.zip TEAMID` with the final ZIP of the stapled app and the independently verified ten-character Developer ID team. Use the actual version in the file name. The ZIP must contain only `Mercurius.app`, without links. The generator verifies the extracted app and prints a candidate command. It never uploads anything. After approval, release the ZIP and the generated script together under tag `vX.Y.Z`. Verify both live downloads and test the command on a clean supported Mac before publishing it.
+Use only a version whose release notes include the signed, notarized app ZIP, the installer script and a SHA-256 for each. To inspect first, save the script in a new folder. Read it as text and compare its `/usr/bin/shasum -a 256` result with the trusted release notes. Check the pinned version, Developer ID team and ZIP hash. Stop on any mismatch. Only then follow that version’s instructions. Never pipe a download into a shell or bypass Gatekeeper.
 
-The generated command pins the installer and the ZIP separately. It needs no Xcode, certificate, administrator privileges or provider key. The installer checks the developer, bundle identity, version, architecture and macOS distribution policy before placing the app in `~/Applications/Mercurius.app`. This is a first install in your own Applications folder only. It refuses to overwrite anything at that path. It does not check other locations or open the app. Once you open it, choose on-device speech or add your own cloud key.
+The planned installer is for a first install only. It checks both `/Applications/Mercurius.app` and `~/Applications/Mercurius.app` before downloading and again before moving the app. It does not search elsewhere. It verifies the ZIP hash, app identity, architecture, signature and macOS distribution policy. It places the app in your own Applications folder without launching it. No Xcode, personal signing certificate, administrator access or provider key is required for that path.
+
+**Interrupted install?** Wait until all Mercurius installers have closed. Check the hidden `.Mercurius-install.*` folders in `~/Applications` for a source installer's `previous.app` backup. If a backup exists or you are unsure, leave everything in place and ask for help. Only if there is no recovery pending and the lock is an empty directory, use `rmdir "$HOME/Applications/.Mercurius-install.lock"` before retrying. Never force-delete a lock or a staging folder.
+
+**Maintainers:** In a private output directory, run `python3 /path/to/scripts/make-release-installer.py Mercurius-X.Y.Z-arm64.zip TEAMID` with the final stapled app ZIP and independently confirmed ten-character Developer ID team. Use the real version. Only `Mercurius.app` without links belongs in the ZIP. The generator validates the extracted app, creates the pinned installer and prints a candidate command on stdout. Review details, including both asset URLs and hashes, go to stderr. Nothing is uploaded. After approval, release the two assets under `vX.Y.Z`, recheck the live downloads and test the command on a clean supported Mac before publishing install instructions.
 
 ## Build from source
 

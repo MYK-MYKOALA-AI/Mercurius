@@ -65,7 +65,18 @@ def main():
     with Path(name).open('x') as out:
         out.write(body)
     script_hash = hashlib.sha256(body.encode()).hexdigest()
-    url = f'https://github.com/MYK-MYKOALA-AI/Mercurius/releases/download/v{version}/{name}'
+    release = f'https://github.com/MYK-MYKOALA-AI/Mercurius/releases/download/v{version}'
+    url = f'{release}/{name}'
+    # Keep review details separate from the single pinned command on stdout.
+    print(f'''Not published. Candidate inspection notes for Mercurius {version}, Developer ID team {team}.
+Installer: {url}
+SHA-256: {script_hash}
+Archive: {release}/{asset.name}
+SHA-256: {digest}
+Save the installer in a new folder and read it as text before running anything.
+In that folder, compare /usr/bin/shasum -a 256 {name} with the trusted installer hash.
+Check that the script pins the expected version, team and archive hash. Stop on any mismatch.
+Only after verification, run /bin/sh {name}. The script checks the ZIP before extraction.''', file=sys.stderr)
     # A release reviewer publishes this single command only after checking both live assets.
     print(
         '(umask 077; d=$(/usr/bin/mktemp -d) && '

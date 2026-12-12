@@ -146,6 +146,17 @@ class VisitCounter(unittest.TestCase):
 
 
 class SitePages(unittest.TestCase):
+    def test_source_preview_explains_what_is_available(self):
+        for file in (WEB / 'index.html', WEB.parents[1] / 'README.md'):
+            with self.subTest(page=file.name):
+                text = file.read_text()
+                self.assertIn('no signed download yet', text.lower())
+                self.assertIn('https://github.com/MYK-MYKOALA-AI/Mercurius/releases', text)
+                self.assertNotIn('/releases/download/', text)
+                self.assertNotRegex(text.lower(), 'one command|install on your mac|free apple')
+                for phrase in ('menu bar', 'microphone', 'accessibility', 'input monitoring', 'speech recognition', 'speech languages'):
+                    self.assertIn(phrase, text.lower())
+
     def test_csp_allows_only_self_hosted_scripts_and_posthog(self):
         headers = (WEB / '_headers').read_text()
         csp = re.search(r'Content-Security-Policy: (.+)', headers).group(1)
