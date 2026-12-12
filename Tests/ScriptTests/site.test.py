@@ -146,6 +146,19 @@ class VisitCounter(unittest.TestCase):
 
 
 class SitePages(unittest.TestCase):
+    def test_setup_and_provider_disclosures_match_across_entry_points(self):
+        root = WEB.parents[1]
+        for path in (root / 'README.md', WEB / 'index.html'):
+            with self.subTest(file=path.name):
+                text = path.read_text()
+                for label in ('Use this Mac for free', 'Input Monitoring', 'Accessibility',
+                              'Apple Development', 'Developer ID Application', 'sh scripts/install.sh'):
+                    self.assertIn(label, text)
+        for path in (root / 'README.md', root / 'SECURITY.md', WEB / 'index.html'):
+            with self.subTest(file=path.name):
+                self.assertRegex(path.read_text(), r'ElevenLabs.{0,50}backup')
+
+
     def test_csp_allows_only_self_hosted_scripts_and_posthog(self):
         headers = (WEB / '_headers').read_text()
         csp = re.search(r'Content-Security-Policy: (.+)', headers).group(1)

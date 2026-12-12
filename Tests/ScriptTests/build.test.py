@@ -220,11 +220,11 @@ class BuildBoundary(unittest.TestCase):
                 self.assertEqual((real / 'Contents/keep').read_text(), 'must survive')
                 self.assertFalse((parent / 'home/Applications/Mercurius.app').exists())
 
-    def test_install_quits_only_the_installed_copy(self):
+    def test_install_preserves_a_running_copy_and_unsaved_recovery(self):
         with tempfile.TemporaryDirectory() as directory:
             parent = Path(directory)
             root, env = self.fixture(parent)
-            home = parent / 'home'
+            home = parent / 'home with space'
             old = home / 'Applications/Mercurius.app'
             (old / 'Contents/MacOS').mkdir(parents=True)
             (old / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'au.com.mykoala.mercurius'}))
@@ -244,14 +244,44 @@ class BuildBoundary(unittest.TestCase):
                 self.assertIsNone(other.poll())
                 env['HOME'] = str(home)
                 result = subprocess.run(['sh', 'scripts/install.sh'], cwd=root, env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIsNotNone(running.wait(timeout=5))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Save', result.stderr)
+                self.assertIsNone(running.poll())
+                self.assertIsNone(other.poll())
+                self.assertFalse((home / '.Trash').exists())
+                self.assertFalse((parent / 'log').exists(), 'check before building')
+                running.terminate()
+                running.wait(timeout=5)
+                retry = subprocess.run(['sh', 'scripts/install.sh'], cwd=root, env=env, capture_output=True, text=True)
+                self.assertEqual(retry.returncode, 0, retry.stderr)
                 self.assertIsNone(other.poll())
             finally:
                 for process in [running, other]:
                     if process.poll() is None:
                         process.kill()
                         process.wait()
+
+    def test_install_rechecks_before_swap_and_stops_if_process_list_fails(self):
+        for mode in ['started-during-build', 'unavailable']:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                parent = Path(directory)
+                root, env = self.fixture(parent)
+                home = parent / 'home with space'
+                env['HOME'] = str(home)
+                old = home / 'Applications/Mercurius.app'
+                (old / 'Contents').mkdir(parents=True)
+                (old / 'Contents/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'au.com.mykoala.mercurius'}))
+                (old / 'original').write_text('keep')
+                ps = parent / 'tools/ps'
+                ps.write_text('#!/bin/sh\n' + ('exit 1\n' if mode == 'unavailable' else
+                              'if [ -f "$FIXTURE_LOG" ]; then echo "$HOME/Applications/Mercurius.app/Contents/MacOS/CursusVox"; fi\n'))
+                ps.chmod(0o755)
+                result = subprocess.run(['sh', 'scripts/install.sh'], cwd=root, env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('Save' if mode == 'started-during-build' else 'could not check', result.stderr)
+                self.assertEqual((old / 'original').read_text(), 'keep')
+                self.assertFalse((home / '.Trash').exists())
+                self.assertFalse(list((home / 'Applications').glob('.Mercurius-install*')))
 
 
 if __name__ == '__main__':

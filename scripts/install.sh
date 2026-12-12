@@ -4,7 +4,7 @@
 # previous Mercurius build at ~/Applications/Mercurius.app (checked by bundle ID), which goes to
 # your Trash after the new copy is verified.
 set -eu
-TASK_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+TASK_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$TASK_ROOT"
 TASK_BUNDLE_ID=au.com.mykoala.mercurius
 say() { printf '%s\n' "$*" >&2; }
@@ -30,6 +30,15 @@ check_destination() {
             say "$TASK_DEST is not a Mercurius build; move it away and run this again."
             exit 1
         }
+        # Recovery can exist only in memory. Never terminate a user's session.
+        TASK_PROCESSES=$(ps -axo comm=) || {
+            say 'Mercurius could not check whether the app is running. No changes made.'
+            exit 1
+        }
+        if printf '%s\n' "$TASK_PROCESSES" | grep -Fqx "$TASK_EXECUTABLE"; then
+            say 'Mercurius is running. Save any recovered dictation, quit from the menu bar, then run this again.'
+            exit 1
+        fi
     fi
 }
 check_destination
@@ -73,7 +82,7 @@ if [ -z "${MERCURIUS_SIGNING_IDENTITY:-}" ]; then
         fi
     done
     [ -n "${MERCURIUS_SIGNING_IDENTITY:-}" ] || {
-        say 'No Apple signing certificate found. Make a free one in about a minute:'
+        say 'No Apple signing certificate found. To create an Apple Development certificate, open:'
         say '  Xcode > Settings > Accounts > add your Apple ID > Manage Certificates > + > Apple Development'
         say 'Then run this again.'
         exit 1
@@ -104,23 +113,7 @@ TASK_STAGED_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$TASK_S
 }
 check_destination
 if [ -d "$TASK_DEST" ]; then
-    # Quit only processes running this exact installed executable.
-    TASK_PIDS=$(ps -axo pid=,comm= | awk -v exe="$TASK_EXECUTABLE" '{ pid = $1; sub(/^ *[0-9]+ /, ""); if ($0 == exe) print pid }')
-    if [ -n "$TASK_PIDS" ]; then
-        kill -TERM $TASK_PIDS 2>/dev/null || true
-        TASK_WAIT=0
-        while [ "$TASK_WAIT" -lt 10 ] && ps -axo comm= | grep -Fqx "$TASK_EXECUTABLE"; do
-            sleep 1
-            TASK_WAIT=$((TASK_WAIT + 1))
-        done
-        if ps -axo comm= | grep -Fqx "$TASK_EXECUTABLE"; then
-            say 'Mercurius is still running. Quit it from the menu bar and run this again.'
-            exit 1
-        fi
-    fi
-    # Recheck after the wait, then swap by renames on the same disk; if the new copy cannot take
-    # its place, the old one goes back.
-    check_destination
+    # A failed swap restores the previous copy via the exit trap.
     mv "$TASK_DEST" "$TASK_STAGE/previous.app"
     if ! mv "$TASK_STAGE/Mercurius.app" "$TASK_DEST"; then
         say 'Could not put the new copy in place.'
@@ -138,5 +131,5 @@ fi
 printf '%s\n' "Installed $TASK_DEST"
 if [ "${MERCURIUS_NO_OPEN:-}" != 1 ]; then
     open "$TASK_DEST"
-    printf '%s\n' 'Mercurius is open. Follow setup to allow the microphone and Accessibility. Choose on-device speech with no API key, or add a key for cloud speech.'
+    printf '%s\n' 'Choose “Use this Mac for free” for local dictation with no API key, or add a key for cloud speech. Allow Microphone and On-device speech for local dictation. The global shortcut also needs Accessibility and Input Monitoring.'
 fi

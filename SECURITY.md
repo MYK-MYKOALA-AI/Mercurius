@@ -6,4 +6,6 @@ This is a source preview under validation. There is no verified public installer
 
 API keys are supplied by each user and stored in the macOS Keychain after explicit Save. On-device speech with cloud cleanup off keeps audio/text local; cloud speech sends audio to the selected provider, and optional cloud cleanup sends transcript/context to OpenRouter. Provider data retention, free-model terms and charges apply separately.
 
+If both provider keys are saved, standard OpenRouter speech can use ElevenLabs Scribe as a backup after certain provider errors. This can send the audio and dictionary hints to ElevenLabs, including on a manual retry. See [processing modes and backup conditions](README.md#local-and-cloud-processing). Choose on-device speech with cloud cleanup off to keep dictation audio and text local.
+
 The publication check scans for common credential formats and private files. It cannot prove the absence of every secret. If a real credential is exposed, notify its owner privately and revoke or rotate it with the owner's authorization; deleting a public file does not remove prior copies.

@@ -2,9 +2,11 @@
 
 # Mercurius
 
-**Free, open-source dictation for your Mac. Bring your own keys.**
+**Hold Fn, speak and release to write in the app you’re using.**
 
-Mercurius is a native macOS dictation app from [MyKoala](https://mykoala.com.au/). This repository contains an MIT-licensed source preview, tests, the Koa animation generator and the public website. The app is under active validation. There is no signed download yet; [install it from source](#install) with one command.
+Mercurius is an open-source Mac dictation app from [MyKoala](https://mykoala.com.au/). Use Apple's on-device speech without a key, or bring your own OpenRouter or ElevenLabs key for cloud speech.
+
+**Source preview for Apple Silicon and macOS 26+.** There is no prebuilt app to download yet. [Install from source](#install) with Xcode and your own signing identity. [Try your first dictation](#first-dictation) after installation.
 
 [Website](https://mercurius.mykoala.com.au/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT code licence](LICENSE)
 
@@ -14,9 +16,9 @@ Mercurius is a native macOS dictation app from [MyKoala](https://mykoala.com.au/
 
 ## What it does
 
-Hold the configured dictation shortcut, speak, and release. Mercurius recognises your speech, optionally cleans up the transcript, and delivers it to the focused editor or keeps it available to copy. Koa and a waveform show recording progress.
+As you speak, Koa and a waveform appear beside the live words. The popup stays put when you move the mouse. Mercurius keeps the detected text box clear and hides the popup if there's no room. On release, Mercurius transcribes the recording, applies your cleanup choices and tries to paste the final text into the focused editor. If it cannot paste, check Activity for recovery options.
 
-The source includes on-device Apple speech, OpenRouter cloud transcription/cleanup and direct ElevenLabs Scribe. You supply your own provider keys. The personal dictionary starts empty; users add their own terms and explicit replacements. Per-app styles, recovery, clipboard/history views and usage reporting are implemented. Additional native capture and web-clipping tools are included; they need their own Accessibility/browser/Screen Recording permissions and native testing.
+You can add dictionary terms and explicit replacements, choose per-app styles, review history and usage, and switch between Flux, Alloy and Matrix in Appearance. Web clipping and screen text capture need separate permissions. The Screen Studio recording views are a [design proposal](Design/Screen-Studio/recording-views.md).
 
 These are implemented features, not a claim of compatibility with every editor or parity with every dictation product. Accuracy, latency and provider availability depend on the engine, language, hardware and account.
 
@@ -24,12 +26,14 @@ These are implemented features, not a claim of compatibility with every editor o
 
 | Mode | What leaves your Mac | Provider charges |
 |---|---|---|
-| On-device speech, cloud cleanup off | No audio or transcript; the public model-price catalogue can still be fetched | No speech/cleanup API charge |
+| On-device speech, cloud cleanup off | No dictation audio or transcript. The app can still fetch the public model catalogue and check credits for a saved ElevenLabs key | No speech/cleanup API charge |
 | On-device speech with cloud cleanup | Transcript, app context and dictionary hints go to OpenRouter | Your selected cleanup model |
 | OpenRouter speech | Audio goes to OpenRouter and the selected provider. Grok also receives dictionary hints. Gemini one-step receives dictionary hints and up to 25 replacement pairs, even with cleanup off. Separate cleanup sends the transcript, app name and dictionary to OpenRouter | Your transcription and optional cleanup models |
 | ElevenLabs Scribe (v3 by default, v2 selectable) | Audio and dictionary keyterms go to ElevenLabs; optional cleanup goes to OpenRouter | Your ElevenLabs credits/billing plus optional cleanup |
 
-Bring-your-own-key does not mean cloud processing happens locally. Provider retention and free-model training policies apply. The app requests denied data collection for normal OpenRouter routes; free catalogue routes can require different terms. Read the in-app labels before selecting one.
+**ElevenLabs backup.** If you save both keys, standard OpenRouter speech can send the recording and dictionary hints to ElevenLabs Scribe when the OpenRouter models fail with HTTP 404 or 5xx in under three seconds. A manual retry can also use Scribe after these errors without the three-second limit. ElevenLabs retention and credit charges apply. This backup does not run for on-device speech or Gemini one-step.
+
+Provider retention and free-model training policies apply. The app requests denied data collection for normal OpenRouter routes; free catalogue routes can require different terms. Read the in-app labels before selecting one.
 
 Each user saves their own keys into macOS Keychain through an explicit Save action. No working API key, developer Keychain, signing credential or private account configuration is included here. Avoid putting keys in command arguments or source files.
 
@@ -37,7 +41,9 @@ The public source uses bundle ID `au.com.mykoala.mercurius` and separate Keychai
 
 ## Install
 
-You need an Apple Silicon Mac on macOS 26 or later, Xcode from the App Store (opened once), and your own Apple Development certificate. A free Apple ID is enough: Xcode › Settings › Accounts › add your Apple ID › Manage Certificates › + › Apple Development.
+You need an Apple Silicon Mac running macOS 26 or later, Xcode with Swift 6.2 or later and a valid Apple Development or Developer ID Application signing identity. Open Xcode once to finish setup. To create a development identity, go to **Xcode → Settings → Accounts**, add your Apple Account and choose **Manage Certificates → + → Apple Development**. If you already have a suitable identity, reuse it.
+
+Read [the installer](scripts/install.sh) before running the commands below. It builds and signs Mercurius locally, verifies the staged copy, installs it in `~/Applications/Mercurius.app` and opens it. Set `MERCURIUS_NO_OPEN=1` to skip launching.
 
 ```sh
 git clone https://github.com/MYK-MYKOALA-AI/Mercurius.git
@@ -45,34 +51,44 @@ cd Mercurius
 sh scripts/install.sh
 ```
 
-[`scripts/install.sh`](scripts/install.sh) builds the app, signs it with your certificate, checks the signed copy, puts it at `~/Applications/Mercurius.app` and opens it. Read it before you run it.
+If you have multiple identities, set `MERCURIUS_SIGNING_IDENTITY` to the fingerprint of the one you want. By default the installer looks for a single Apple Development identity first, then a Developer ID Application identity. Use the same identity for updates. Changing it can require new macOS permission and Keychain approvals.
 
-- **Certificate:** `MERCURIUS_SIGNING_IDENTITY=<fingerprint>` if you set it; otherwise your one Apple Development certificate, or your one Developer ID Application certificate if you have no Apple Development one. With several, it stops and asks you to choose.
-- **Updating:** running it again rebuilds the code you have checked out, so run `git pull` first. The previous Mercurius copy goes to your Trash only after the new one is in place, and is put back if the swap fails. It never replaces anything at that path that is not Mercurius.
-- **Network:** the script reads no API keys and uploads nothing. Once open, the app fetches OpenRouter's public model price list (no key, audio or text) and, if you have saved an ElevenLabs key, your credit balance.
-- Set `MERCURIUS_NO_OPEN=1` to skip opening the app.
+## First dictation
 
-On first launch, allow the microphone. For the global shortcut, allow both Accessibility and Input Monitoring. Choose on-device speech or add your own OpenRouter or ElevenLabs key.
+1. Choose **Use this Mac for free** to select local speech without cloud cleanup. For cloud speech, choose **Add API key…**, save your own key and select the matching provider in Settings.
+2. Allow **Microphone**. Allow **On-device speech** for Apple speech and live words. Check **Speech language** if local recognition is unavailable.
+3. For the global shortcut, enable **Accessibility** and **Input Monitoring** for Mercurius, one at a time. Accessibility also lets Mercurius paste. If macOS uses the Globe key for another action, set **Press 🌐 key to** to **Do Nothing** in Keyboard settings.
+4. Return to your editor and click a blank text field. Hold **Fn**, say a sentence, then release. With live preview enabled, the words update inside the popup while you speak. Check the final text in your editor.
 
-Choose **Allow** for one permission at a time. Choose **Continue setup** after the macOS prompt, even if no prompt appeared. If permission is still missing, choose **Open Settings** beside it. Shortcuts pause during permission requests and while System Settings is in front. If the listener stops responding, use **Record** or choose **Retry** in the setup checklist.
+If a prompt does not appear, choose **Continue setup** when shown, then **Open Settings** beside the missing permission. Shortcuts pause during a request and while System Settings is in front. Return to the editor before testing. If the checklist shows **Keyboard shortcuts paused**, choose **Retry** or use **Record**.
+
+## Update an existing install
+
+Save any recovered dictation and quit Mercurius from the menu bar. Run these commands from a clean clone on `main`.
+
+```sh
+git pull --ff-only
+sh scripts/install.sh
+```
+
+The installer checks for a running installed copy before the build and again before replacement. If the swap fails, it attempts to restore the previous app. After a successful swap it moves the previous app to the Trash. Keep that copy until you have tested the update.
 
 ## Build from source
 
-Requirements: an Apple Silicon Mac, macOS 26 or later, a toolchain supporting the Swift 6.2 package manifest, and your own Apple Development or Developer ID Application signing identity for a bundled app. There are no Swift package dependencies.
+The Swift 6.2 package has no external dependencies. You can test and compile the executable without a signing identity. Creating the app bundle requires one. Run these checks from the repository root with Python 3 and Node.js available for the script and website tests.
 
 ```sh
-git clone https://github.com/MYK-MYKOALA-AI/Mercurius.git
-cd Mercurius
 swift test --jobs 2 --no-parallel
 python3 Tests/ScriptTests/public_export.test.py
 python3 Tests/ScriptTests/build.test.py
 python3 Tests/ScriptTests/site.test.py
+python3 Tests/ScriptTests/input_safety.test.py
 python3 scripts/check-public.py
 ```
 
 Maintainers can also pass a private word list (names, machine names) that must never be published: `MERCURIUS_PRIVATE_TERMS=/path/outside/the/repo.txt python3 scripts/check-public.py`. Keep that file out of the repository.
 
-To build a local app, set `MERCURIUS_SIGNING_IDENTITY` to your own identity and run:
+Set `MERCURIUS_SIGNING_IDENTITY` to your own identity, then run the build script.
 
 ```sh
 sh scripts/build-app.sh
@@ -86,9 +102,9 @@ Some Command Line Tools installations fail to find Swift's TestingMacros plugin.
 
 ## Testing and current limits
 
-The initial snapshot is intended for local developer testing. The default serial suite passes with three opt-in live speech/YouTube checks skipped. Automated policy, cleanup, capture, credential, UI and asset fixtures are included. AppKit fixtures must run serially. Unit tests do not prove microphone recording, physical shortcuts, focus safety, editor delivery, login startup or recognition quality on another Mac.
+This preview is intended for local developer testing. Automated policy, cleanup, capture, credential, UI and asset fixtures are included. AppKit fixtures must run serially. Unit tests do not prove microphone recording, physical shortcuts, focus safety, editor delivery, login startup or recognition quality on another Mac.
 
-Current limits include 60-second dictation recordings, model-dependent automatic cloud language detection (multilingual accuracy not yet validated), Apple Silicon/macOS 26+, and varying editor Accessibility support. With live preview enabled, words appear in the popup as you speak. Moving the mouse leaves the popup in place. Mercurius keeps the detected text box clear and hides the popup if there is no room. It inserts the final text after you release Fn. Final insertion and clipboard fallback still need editor-specific testing.
+Current limits include 60-second dictation recordings, model-dependent automatic cloud language detection (multilingual accuracy not yet validated), Apple Silicon/macOS 26+, and varying editor Accessibility support. Test final insertion and clipboard fallback in each editor you use.
 
 When you clip a YouTube page, the app attempts to fetch captions through an undocumented YouTube player endpoint using an iOS client identifier. This is not an official YouTube API integration; it can be refused or stop working when YouTube changes the service. No logged-in YouTube account is used.
 
