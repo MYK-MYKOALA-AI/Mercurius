@@ -139,6 +139,120 @@ import Testing
         #expect(c.status == .saved(dest))
         #expect(screen.starts==1 && screen.stops==1 && cam.starts==1 && cam.stops==1)
     }
+    @Test func elapsedLimitRequestsOneStopAndWaitsForAcknowledgement() async throws {
+        let (dest, plan, screen, clock) = try setup()
+        defer { try? FileManager.default.removeItem(at: dest.deletingLastPathComponent()) }
+        let c = StudioCompositeSessionCoordinator(screen: screen, availability: { .init(sources: [.window(42)]) },
+            visibleStop: { true }, hostClock: { clock.host },
+            budget: .init(available: { _ in 6_000_000_000 }, encoded: { _ in 8 }), writerFactory: fixtureWriter)
+        screen.holdStop = true
+        try await c.start(plan: plan, destination: dest, sourceWidth: 64, sourceHeight: 64)
+        clock.seconds = 100 + 1_800
+        // The monitor ticks every 200 ms. Only the host clock advances by half an hour.
+        for _ in 0..<100 where screen.stopReply == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(screen.stops == 1 && c.status == .stopping)
+        #expect(c.mayBeCapturing && !FileManager.default.fileExists(atPath: dest.path))
+        c.cancel()
+        try await waitUntil { screen.stopReply != nil }
+        screen.allowStop()
+        try await waitUntil { !c.mayBeCapturing }
+        #expect(screen.stops == 1)
+    }
+    private final class SpaceFixture: @unchecked Sendable {
+        private let lock = NSLock()
+        private var free: Int64?
+        init(_ initial: Int64?) { free = initial }
+        func set(_ value: Int64?) { lock.withLock { free = value } }
+        func read() -> Int64? { lock.withLock { free } }
+    }
+    @Test func capacityIsRequiredBeforeAnyDriverOrStagingDirectory() async throws {
+        let (dest, plan, screen, clock) = try setup()
+        defer { try? FileManager.default.removeItem(at: dest.deletingLastPathComponent()) }
+        for available: Int64? in [nil, -1, 0, 512 * 1_048_576] {
+            let c = StudioCompositeSessionCoordinator(screen: screen, availability: { .init(sources: [.window(42)]) },
+                visibleStop: { true }, hostClock: { clock.host },
+                budget: .init(available: { _ in available }, encoded: { _ in 0 }), writerFactory: fixtureWriter)
+            await #expect(throws: StudioCompositeSessionCoordinator.Failure.self) {
+                try await c.start(plan: plan, destination: dest, sourceWidth: 64, sourceHeight: 64)
+            }
+            #expect(screen.starts == 0 && !c.mayBeCapturing)
+            #expect(try FileManager.default.contentsOfDirectory(atPath: dest.deletingLastPathComponent().path).isEmpty)
+        }
+        #expect(StudioRecordingBudget.canStart(512 * 1_048_576 + 1))
+    }
+    @Test func exactResourceBoundariesAndInvalidMeasurements() {
+        let m = StudioRecordingBudget.mib
+        #expect(StudioRecordingBudget.canContinue(elapsed: 1_799.99, encoded: 2_048*m-1, free: 256*m, folder: false))
+        #expect(!StudioRecordingBudget.canContinue(elapsed: 1_800, encoded: 1, free: 512*m, folder: false))
+        #expect(!StudioRecordingBudget.canContinue(elapsed: 1, encoded: 2_048*m, free: 512*m, folder: false))
+        #expect(!StudioRecordingBudget.canContinue(elapsed: 1, encoded: 1, free: 256*m-1, folder: false))
+        #expect(StudioRecordingBudget.canContinue(elapsed: 1, encoded: 128*m, free: 400*m, folder: true))
+        #expect(!StudioRecordingBudget.canContinue(elapsed: 1, encoded: 128*m, free: 400*m-1, folder: true))
+        #expect(!StudioRecordingBudget.canContinue(elapsed: .infinity, encoded: 1, free: 512*m, folder: false))
+        #expect(!StudioRecordingBudget.canContinue(elapsed: 1, encoded: -1, free: 512*m, folder: false))
+        #expect(!StudioRecordingBudget.canCopy(.max, free: .max))
+        #expect(!StudioRecordingBudget.canCopy(1, free: nil))
+    }
+    @Test(arguments: ["full", "space", "copy", "missingCapacity", "missingSize"])
+    func pressureStopsAllLanesAndWaitsForAcknowledgement(reason: String) async throws {
+        let (dest, seed, screen, clock) = try setup()
+        defer { try? FileManager.default.removeItem(at: dest.deletingLastPathComponent()) }
+        var plan = seed
+        plan.chooseMicrophone("mic")
+        let m = StudioRecordingBudget.mib
+        let space = SpaceFixture(4_096 * m)
+        let lane = CoordinatorFixtureDriver()
+        let chosen = try #require(StudioRecordingDestination.ChosenFolder(dest.deletingLastPathComponent()))
+        let c = StudioCompositeSessionCoordinator(screen: screen, mixedAudio: lane,
+            availability: { .init(sources: [.window(42)], microphones: ["mic"]) },
+            visibleStop: { true }, hostClock: { clock.host },
+            budget: .init(available: { _ in space.read() }, encoded: { _ in
+                reason == "missingSize" ? nil : (reason == "full" ? 2_048*m : 128*m)
+            }), writerFactory: fixtureWriter)
+        screen.holdStop = true
+        try await c.start(plan: plan, destination: dest, sourceWidth: 64, sourceHeight: 64,
+                          takeDestination: reason == "copy" ? .chosen(chosen) : nil)
+        clock.seconds = 100.5
+        if reason == "space" { space.set(256*m-1) }
+        if reason == "copy" { space.set(390*m) }
+        if reason == "missingCapacity" { space.set(nil) }
+        try await waitUntil { screen.stopReply != nil && lane.stops == 1 }
+        #expect(screen.stops == 1 && c.mayBeCapturing && c.status == .stopping)
+        #expect(!FileManager.default.fileExists(atPath: dest.path))
+        c.cancel(); screen.allowStop()
+        try await waitUntil { !c.mayBeCapturing }
+        #expect(screen.stops == 1 && lane.stops == 1)
+    }
+    @Test func verifiedFolderCannotBeCopiedWhenFinalCapacityShrinks() async throws {
+        let (dest, plan, screen, clock) = try setup()
+        let parent = dest.deletingLastPathComponent()
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let space = SpaceFixture(1_024 * StudioRecordingBudget.mib)
+        let chosen = try #require(StudioRecordingDestination.ChosenFolder(parent))
+        let c = StudioCompositeSessionCoordinator(screen: screen, availability: { .init(sources: [.window(42)]) },
+            visibleStop: { true }, hostClock: { clock.host },
+            budget: .init(available: { _ in space.read() }, encoded: { _ in 8 }), writerFactory: fixtureWriter)
+        var reachedVerifier = false
+        c.onStatus = { phase in
+            if phase == .verifying { reachedVerifier = true; space.set(StudioRecordingBudget.reserve) }
+        }
+        try await c.start(plan: plan, destination: dest, sourceWidth: 64, sourceHeight: 64, takeDestination: .chosen(chosen))
+        let pix = try pixels()
+        for n in 0..<15 {
+            let time = CMTime(value: Int64(n), timescale: 30)
+            clock.seconds = 100 + time.seconds
+            let frame = StudioCompositeFrame(sessionID: plan.sessionID, source: .screen(.window(42)),
+                                             buffer: pix, acquiredAt: time)
+            try #require(await c.video(sessionID: plan.sessionID, at: time, screen: frame, changed: n == 0) == .appended)
+        }
+        clock.seconds = 100.5; c.stopAndSave()
+        try await waitUntil { if case .needsAttention = c.status { return true }; return false }
+        #expect(reachedVerifier && !c.mayBeCapturing && screen.stops == 1)
+        let staged = ".mercurius-recording-" + plan.sessionID.uuidString
+        #expect(try FileManager.default.contentsOfDirectory(atPath: parent.path) == [staged])
+        let movie = parent.appendingPathComponent(staged).appendingPathComponent("capture.mp4")
+        #expect(try movie.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0 > 0)
+    }
     @Test func destinationWatcherRefusesBeforeArmingAndRevokesWhenStorageMoves() async throws {
         let (dest,plan,screen,clock)=try setup()
         defer {try? FileManager.default.removeItem(at:dest.deletingLastPathComponent())}

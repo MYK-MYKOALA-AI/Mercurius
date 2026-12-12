@@ -66,6 +66,7 @@ enum StudioTakeFolder {
     /// verified files remain in place on success, collision, cancellation or storage failure.
     static func publish(sessionID:UUID,to destination:Destination,recording:VerifiedMedia,
                         voice:Voice = .omit,captions:Data? = nil,
+                        available: (Int32) -> Int64? = StudioRecordingBudget.freeBytes,
                         beginCommit:()->Bool = {!Task.isCancelled},
                         shouldContinue:()->Bool = {!Task.isCancelled}) throws -> Receipt {
         func checkpoint() throws {guard shouldContinue() else {throw Failure.interrupted}}
@@ -89,6 +90,19 @@ enum StudioTakeFolder {
         guard let parent=destination.pin(),let parentID=parent.identity else {throw Failure.unauthorized}
         let final="Take-"+sessionID.uuidString, hidden=".mercurius-take-"+UUID().uuidString
         guard parent.missing(final) else {throw Failure.occupied}
+        // All media are copied. Reserve the remaining payload, not just the destination
+        // directory, and keep the source untouched if space changes after verification.
+        var remaining: Int64 = 0, sinceCheck: Int64 = 0
+        for count in [recording.stamp.bytes, wav?.stamp.bytes ?? 0, Int64(srt?.count ?? 0)] {
+            let (sum, overflow) = remaining.addingReportingOverflow(count)
+            guard count >= 0, !overflow else { throw Failure.storage }
+            remaining = sum
+        }
+        func checkSpace() throws {
+            guard StudioRecordingBudget.canCopy(remaining, free: available(parent.fd)) else { throw Failure.storage }
+            sinceCheck = 0
+        }
+        try checkSpace()
         func newDirectory(_ name:String,in p:SafeFolder)throws->SafeFolder {
             guard mkdirat(p.fd,name,0o700)==0 else {throw Failure.storage}
             let d=try p.folder(name,create:false);var s=stat()
@@ -125,6 +139,8 @@ enum StudioTakeFolder {
                 let n=Darwin.write(item.fd,bytes.baseAddress!.advanced(by:i),bytes.count-i)
                 if n<0 && errno==EINTR {continue}
                 guard n>0 else {throw Failure.storage};i+=n
+                remaining -= Int64(n); sinceCheck += Int64(n)
+                if sinceCheck >= 4 * StudioRecordingBudget.mib { try checkSpace() }
             }
         }
         // Never load a recording into RAM. pread leaves the verifier's shared open-file
@@ -172,7 +188,8 @@ enum StudioTakeFolder {
             return true
         }
         try checkpoint()
-        guard intact(hidden) else {throw Failure.changed}
+        guard remaining == 0, intact(hidden) else { throw Failure.changed }
+        try checkSpace()
         // The final admission handshake linearizes cancellation without blocking the UI on disk I/O.
         guard beginCommit() else {throw Failure.interrupted}
         guard parent.rename(hidden,to:final) else {throw parent.missing(final) ? Failure.storage : Failure.occupied}

@@ -28,6 +28,31 @@ import Testing
         var final:URL {output.appendingPathComponent("Take-"+run.uuidString)}
         func names()throws->[String] {try fm.contentsOfDirectory(atPath:output.path)}
     }
+    @Test func copyReservesAllSourcesAndRechecksBeforeCommit() throws {
+        let f = try Fixture()
+        let movie = try f.media(.recording, "abc"), voice = try f.media(.voice, "xy")
+        let reserve = StudioRecordingBudget.reserve
+        for free: Int64? in [nil, reserve + 4] {
+            #expect(throws: Export.Failure.self) {
+                try Export.publish(sessionID: f.run, to: .chosen(f.selection), recording: movie,
+                                   voice: .includeExplicitly(voice), available: { _ in free })
+            }
+            #expect(try f.names().isEmpty)
+        }
+        var checks = 0, admitted = false
+        #expect(throws: Export.Failure.self) {
+            try Export.publish(sessionID: f.run, to: .chosen(f.selection), recording: movie, available: { _ in
+                checks += 1
+                return checks == 1 ? reserve + 3 : reserve - 1
+            }, beginCommit: { admitted = true; return true })
+        }
+        #expect(checks == 2 && !admitted)
+        #expect(try f.names().isEmpty)
+        // Failed copies must not consume the pinned source.
+        let done = try Export.publish(sessionID: f.run, to: .chosen(f.selection), recording: movie,
+                                      available: { _ in reserve + 3 })
+        #expect(try Data(contentsOf: done.directory.appendingPathComponent("Recording.mp4")) == Data("abc".utf8))
+    }
     @Test func completePortableTakePrivateFilesAndNoAbsoluteReferences() throws {
         let f=try Fixture(),movie=try f.media(.recording,"verified movie fixture"),voice=try f.media(.voice,"verified voice fixture")
         let srt=Data("1\n00:00:00,000 --> 00:00:01,000\nHello.\n".utf8)

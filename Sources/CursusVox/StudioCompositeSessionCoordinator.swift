@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 @preconcurrency import AVFoundation
 import CursusCore
 
@@ -35,6 +36,41 @@ final class StudioTakeCommitGate: @unchecked Sendable {
     }}
 }
 
+/// Measure the pinned volume and writer inode, not a user-supplied pathname.
+/// The additional 16 MiB lets the encoder flush its tail before the copy is rechecked.
+struct StudioRecordingBudget {
+    static let mib: Int64 = 1_048_576
+    static let reserve = 256 * mib
+    var available: @Sendable (Int32) -> Int64? = freeBytes
+    var encoded: (StudioStaging) -> Int64? = stagedBytes
+
+    static func freeBytes(_ fd: Int32) -> Int64? {
+        var v = statfs()
+        guard fstatfs(fd, &v) == 0, let blocks = Int64(exactly: v.f_bavail), blocks >= 0,
+              let size = Int64(exactly: v.f_bsize), size > 0 else { return nil }
+        let (bytes, overflow) = blocks.multipliedReportingOverflow(by: size)
+        return overflow ? nil : bytes
+    }
+    static func stagedBytes(_ stage: StudioStaging) -> Int64? {
+        var info = stat()
+        guard (try? stage.pinIfPresent()) == true, fstat(stage.movieFD, &info) == 0 else { return nil }
+        return info.st_size
+    }
+    static func canStart(_ free: Int64?) -> Bool {
+        guard let free else { return false }
+        return free > 512 * mib
+    }
+    static func canCopy(_ remaining: Int64, free: Int64?) -> Bool {
+        guard let free, free >= reserve, remaining >= 0 else { return false }
+        return remaining <= free - reserve
+    }
+    static func canContinue(elapsed: Double, encoded: Int64, free: Int64, folder: Bool) -> Bool {
+        guard elapsed.isFinite, elapsed >= 0, elapsed < 1_800, encoded >= 0,
+              encoded < 2_048 * mib, free >= reserve else { return false }
+        return !folder || canCopy(encoded + 16 * mib, free: free)
+    }
+}
+
 /// One object per deliberate recording. No production capture API or observer is constructed here.
 /// The screen driver owns the single user-selected SCStream. The optional audio driver is its
 /// approved mixer/rendezvous (not a second screen stream). All drivers use one host time origin.
@@ -62,10 +98,12 @@ final class StudioTakeCommitGate: @unchecked Sendable {
     private let available:()->StudioCompositeAvailability, visibleStop:()->Bool, clock:()->CMTime
     private let verify:Verify, makeWriter:Factory
     private let destinationAvailable: () -> Bool
+    private let budget: StudioRecordingBudget
     private var run:Run?
     private var monitor:Task<Void,Never>?, stopWatch:Task<Void,Never>?, verifyWatch:Task<Void,Never>?, verification:Task<Void,Never>?
     private final class Run {
         let inputs:StudioCompositeInputs, output:URL, storage:StudioStaging, writer:StudioCompositeWriter
+        let volume: SafeFolder
         let takeDestination:StudioTakeFolder.Destination?, gate=StudioTakeCommitGate()
         var plan:StudioCompositePlan, drivers:[any StudioSessionInputDriver]=[], pendingStart:Set<Int>=[]
         var stopTickets:[Int:UUID]=[:], confirmed:Set<Int>=[]
@@ -73,7 +111,8 @@ final class StudioTakeCommitGate: @unchecked Sendable {
         var videoBusy=false,audioBusy=false, frames=StudioFrameEvidence(),tail:CMTime?
         var viewPolicy: StudioRecordingViewPolicy?
         var outputFrame: Int64 = 0
-        init(_ i:StudioCompositeInputs,_ p:StudioCompositePlan,_ dest:URL,_ s:StudioStaging,_ w:StudioCompositeWriter,_ take:StudioTakeFolder.Destination?){
+        init(_ i:StudioCompositeInputs,_ p:StudioCompositePlan,_ dest:URL,_ s:StudioStaging,_ w:StudioCompositeWriter,_ take:StudioTakeFolder.Destination?, volume: SafeFolder){
+            self.volume = volume
             inputs=i;plan=p;output=dest;storage=s;writer=w;takeDestination=take
         }
     }
@@ -81,11 +120,12 @@ final class StudioTakeCommitGate: @unchecked Sendable {
          mixedAudio:(any StudioSessionInputDriver)?=nil,availability:@escaping()->StudioCompositeAvailability,
          visibleStop:@escaping()->Bool, hostClock:@escaping()->CMTime={CMClockGetTime(CMClockGetHostTimeClock())},
          destinationAvailable:@escaping()->Bool={true},
+         budget: StudioRecordingBudget = .init(),
          verify:@escaping Verify=StudioCompositeFileVerification.check,
          writerFactory:@escaping Factory={ try StudioCompositeWriter(inputs:$0,staging:$1,sourceWidth:$2,sourceHeight:$3) }) {
         self.selectedScreen=screen;self.camera=camera;self.mixedAudio=mixedAudio
         self.available=availability;self.visibleStop=visibleStop;clock=hostClock
-        self.destinationAvailable=destinationAvailable;self.verify=verify;makeWriter=writerFactory
+        self.budget=budget;self.destinationAvailable=destinationAvailable;self.verify=verify;makeWriter=writerFactory
     }
     var mayBeCapturing:Bool {
         guard let r=run else{return false}
@@ -113,11 +153,15 @@ final class StudioTakeCommitGate: @unchecked Sendable {
                   parent == nil || parent?.identity == id else {throw Failure.refused}
             parent=pinned
         }
-        let s=try StudioStaging(destination:destination,id:inputs.sessionID,expectedParent:parent)
+        guard destination.isFileURL,
+              let volume = try? SafeFolder.open(destination.deletingLastPathComponent(), followLink: false, create: false),
+              let identity = volume.identity, parent == nil || parent?.identity == identity,
+              StudioRecordingBudget.canStart(budget.available(volume.fd)) else { throw Failure.refused }
+        let s=try StudioStaging(destination:destination,id:inputs.sessionID,expectedParent:volume)
         let w:StudioCompositeWriter
         do {w=try makeWriter(inputs,.init(staging:s,sessionID:inputs.sessionID),sourceWidth,sourceHeight)}
         catch {s.removeEmptyDirectory();throw error}
-        let r=Run(inputs,plan,destination,s,w,takeDestination)
+        let r=Run(inputs,plan,destination,s,w,takeDestination,volume:volume)
         r.viewPolicy=viewPolicy;run=r;status = .starting
         if viewPolicy != nil {onViewState?(viewState)}
         armMonitor(r)
@@ -166,6 +210,20 @@ final class StudioTakeCommitGate: @unchecked Sendable {
                 // The writer holds a pinned staging target and publication separately reattests.
                 if !self.live(r) || !self.destinationAvailable() || (self.status == .starting && ContinuousClock.now>=until) {
                     self.beginStop(r,save:false,failed:true);return
+                }
+                let elapsed = r.origin.map { (self.clock() - $0).seconds } ?? 0
+                guard let free = self.budget.available(r.volume.fd), free >= 0,
+                      let bytes = self.budget.encoded(r.storage), bytes >= 0,
+                      elapsed.isFinite, elapsed >= 0 else {
+                    self.beginStop(r, save: false, failed: true); return
+                }
+                if self.status == .starting && !StudioRecordingBudget.canStart(free) {
+                    self.beginStop(r, save: false, failed: true); return
+                }
+                if !StudioRecordingBudget.canContinue(elapsed: elapsed, encoded: bytes,
+                                                       free: free, folder: r.takeDestination != nil) {
+                    // Same acknowledged stop path as the visible control. Never forge an ACK.
+                    self.beginStop(r, save: r.origin != nil, failed: r.origin == nil); return
                 }
             }
         }
@@ -313,11 +371,11 @@ final class StudioTakeCommitGate: @unchecked Sendable {
                 let result:URL
                 if let destination=r.takeDestination {
                     let media=try r.storage.pinVerifiedRecording(sessionID:r.inputs.sessionID,version:version)
-                    let gate=r.gate, id=r.inputs.sessionID
+                    let gate=r.gate, id=r.inputs.sessionID, available=self.budget.available
                     // Only a verified master and empty Edits/. No captions, source stems, or second
                     // flat export are fabricated. File copies/checks are chunked away from MainActor.
                     result=try await Task.detached(priority:.utility) {
-                        try StudioTakeFolder.publish(sessionID:id,to:destination,recording:media,
+                        try StudioTakeFolder.publish(sessionID:id,to:destination,recording:media,available:available,
                             beginCommit:{gate.beginCommit()},shouldContinue:{gate.mayCopy()}).directory
                     }.value
                 } else {
