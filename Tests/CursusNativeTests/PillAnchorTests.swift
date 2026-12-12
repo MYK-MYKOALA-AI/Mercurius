@@ -239,3 +239,33 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
     pill.reattach()
     #expect(!pill.panel.isVisible && pill.placement == nil)
 }
+
+@MainActor @Test func finalizingWaitsForStablePlacementAfterAnInterruption() async throws {
+    let pill = RecordingPill()
+    defer { pill.hide() }
+    var orders = 0
+    pill.orderPanel = { _ in orders += 1 } // Never put a window on the desktop.
+    pill.visibleAreas = { [area] }
+    pill.pointer = { .zero }
+    pill.reduceMotion = { true }
+    var clock = ContinuousClock.now
+    pill.placementClock = { clock }
+    pill.placementSource = { PillPlacement() }
+    pill.show(.transcribing, now: 0)
+    for _ in 0..<100 where pill.placement == nil { await Task.yield() }
+    try #require(orders == 1)
+    for i in 1...3 {
+        pill.invalidatePlacement()
+        clock += .milliseconds(180)
+        pill.tick(now: Double(i))
+        for _ in 0..<100 where pill.placement == nil { await Task.yield() }
+        try #require(pill.placement != nil)
+        pill.tick(now: Double(i) + 0.04)
+        #expect(orders == 1)
+    }
+    clock += .milliseconds(180)
+    pill.tick(now: 4)
+    for _ in 0..<100 where orders == 1 { await Task.yield() }
+    #expect(orders == 2)
+    #expect(pill.panel.alphaValue == 1)
+}

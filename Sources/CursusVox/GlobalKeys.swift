@@ -1,75 +1,118 @@
 import AppKit
 import CursusCore
 
+// Only the immutable Core Foundation handles cross threads. The source is
+// scheduled on exactly one loop. Invalidation from close() wakes that loop.
+private final class TapLoop: @unchecked Sendable {
+    let source: CFRunLoopSource
+    let input: TapInput
+    init(_ source: CFRunLoopSource, _ input: TapInput) {
+        self.source = source
+        self.input = input
+    }
+
+    func start() {
+        Thread.detachNewThread { [self] in
+            Thread.current.name = "Mercurius shortcuts"
+            let loop = CFRunLoopGetCurrent()
+            CFRunLoopAddSource(loop, source, .defaultMode)
+            // The callback's unretained pointer must survive even a concurrent close.
+            withExtendedLifetime(input) {
+                while CFRunLoopSourceIsValid(source) && input.relay.active {
+                    CFRunLoopRunInMode(.defaultMode, 1, true)
+                }
+            }
+            CFRunLoopRemoveSource(loop, source, .defaultMode)
+        }
+    }
+}
+
+// Mutable key state lives exclusively on the event thread. Only abstract
+// policy events and the three supported shortcut codes leave the callback.
+final class TapInput {
+    let relay: TapRelay
+    let handle: @MainActor @Sendable (KeyEvent, Int64?, Bool) -> Bool
+    private var fnDown = false
+    private var spaceConsumed = false
+    private var held: Int64?
+
+    init(relay: TapRelay, handle: @escaping @MainActor @Sendable (KeyEvent, Int64?, Bool) -> Bool) {
+        self.relay = relay
+        self.handle = handle
+    }
+
+    func consume(_ type: CGEventType, _ event: CGEvent) -> Bool {
+        guard relay.active else { return false }
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            relay.interrupt()
+            return false
+        }
+        let code = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .flagsChanged { fnDown = event.flags.contains(.maskSecondaryFn) }
+        if code == held, type == .keyDown || type == .keyUp {
+            if type == .keyUp { held = nil }
+            return true
+        }
+        guard let key = GlobalKeys.keyEvent(type: type, event: event) else { return false }
+        let fn = fnDown || event.flags.contains(.maskSecondaryFn)
+        let chord = held == nil && type == .keyDown && (code == 13 || code == 14 || code == 17)
+            && GlobalKeys.isChord(event.flags, fnHeld: fn, controlOption: true)
+            && event.getIntegerValueField(.keyboardEventAutorepeat) == 0
+        let shortcut = chord ? code : nil
+        let space = type != .flagsChanged && code == 49
+        let toggle = space && (spaceConsumed || fn || event.flags.contains([.maskControl, .maskAlternate]))
+        let needsReply = chord || toggle || (type == .keyDown && code == 53)
+        let consumed = relay.submit(needsReply: needsReply) { [handle] in handle(key, shortcut, fn) }
+        if space { spaceConsumed = type == .keyDown && consumed }
+        if consumed && chord { held = code }
+        return consumed
+    }
+}
+
 @MainActor final class GlobalKeys {
     private var port: CFMachPort?
-    private var source: CFRunLoopSource?
+    private var loop: TapLoop?
     var receive: ((KeyEvent) -> Bool)?
-    // Fn + a letter (key code): a capture shortcut such as Fn+W. Returns true when handled.
     var chord: ((Int64) -> Bool)?
-    fileprivate(set) var chordKey: Int64?
-    fileprivate(set) var fnDown = false
-    // With the Control+Option hold key, Control+Option+letter is a capture shortcut too: keyboards whose
-    // fn key never reaches macOS (some keyboard/firmware setups) have no other way to press one.
     var controlOptionChords = false
     var unavailable: (() -> Void)?
-    var recovered: (() -> Void)?
-    var active: Bool { port.map { CGEvent.tapIsEnabled(tap: $0) } ?? false }
+    private(set) var paused = false
+    var active: Bool { loop?.input.relay.active == true && (port.map { CGEvent.tapIsEnabled(tap: $0) } ?? false) }
+
+    func resume() { paused = false }
 
     func enable() -> Bool {
+        guard !paused else { return false }
         close()
+        let relay = TapRelay { [weak self] in
+            guard let self, loop?.input.relay.active == false else { return }
+            pause()
+        }
+        let input = TapInput(relay: relay) { [weak self] key, shortcut, fn in
+            guard let self else { return false }
+            if let shortcut, fn || controlOptionChords, chord?(shortcut) == true {
+                _ = receive?(.otherKeyDown)
+                return true
+            }
+            return receive?(key) == true
+        }
         let mask = (CGEventMask(1) << CGEventType.flagsChanged.rawValue)
             | (CGEventMask(1) << CGEventType.keyDown.rawValue)
             | (CGEventMask(1) << CGEventType.keyUp.rawValue)
-            | (CGEventMask(1) << NSEvent.EventType.systemDefined.rawValue)
         let callback: CGEventTapCallBack = { _, type, event, info in
             guard let info else { return Unmanaged.passUnretained(event) }
-            // The tap's only run-loop source is attached to the main run loop.
-            // Suppression is decided inline, never by a queued Task.
-            let consumed = MainActor.assumeIsolated {
-                let owner = Unmanaged<GlobalKeys>.fromOpaque(info).takeUnretainedValue()
-                if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                    owner.disabled(type)
-                    return false
-                }
-                let code = event.getIntegerValueField(.keyboardEventKeycode)
-                // Fn is tracked from its own flag changes: a letter pressed while Fn is held doesn't
-                // always carry the Fn flag itself (fn+W did nothing on a test Mac without it).
-                if type == .flagsChanged {
-                    let down = event.flags.contains(.maskSecondaryFn)
-                    if down != owner.fnDown { PillTrace.log.notice("fn \(down ? "down" : "up", privacy: .public)") }
-                    owner.fnDown = down
-                }
-                // A chord key stays ours until it is released: its repeats and key-up never reach the app.
-                if let held = owner.chordKey, code == held, type == .keyDown || type == .keyUp {
-                    if type == .keyUp { owner.chordKey = nil }
-                    return true
-                }
-                let fnHeld = owner.fnDown || event.flags.contains(.maskSecondaryFn)
-                if owner.chordKey == nil, type == .keyDown, GlobalKeys.isChord(event.flags, fnHeld: fnHeld, controlOption: owner.controlOptionChords),
-                   event.getIntegerValueField(.keyboardEventAutorepeat) == 0, owner.chord?(code) == true {
-                    owner.chordKey = code
-                    // Cancel dictation after the tap callback returns: never run policy work inline.
-                    DispatchQueue.main.async {
-                        MainActor.assumeIsolated { _ = owner.receive?(.otherKeyDown) }
-                    }
-                    return true
-                }
-                if let key = GlobalKeys.keyEvent(type: type, event: event) {
-                    return owner.receive?(key) == true
-                }
-                return false
-            }
-            return consumed ? nil : Unmanaged.passUnretained(event)
+            let input = Unmanaged<TapInput>.fromOpaque(info).takeUnretainedValue()
+            return input.consume(type, event) ? nil : Unmanaged.passUnretained(event)
         }
         guard let created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
             options: .defaultTap, eventsOfInterest: mask, callback: callback,
-            userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
-        guard let newSource = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0) else {
+            userInfo: Unmanaged.passUnretained(input).toOpaque()) else { return false }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0) else {
             CFMachPortInvalidate(created); return false
         }
-        port = created; source = newSource
-        CFRunLoopAddSource(CFRunLoopGetMain(), newSource, .commonModes)
+        port = created
+        loop = TapLoop(source, input)
+        loop?.start()
         CGEvent.tapEnable(tap: created, enable: true)
         if !active { close(); return false }
         return true
@@ -96,25 +139,18 @@ import CursusCore
         if code == 53 && type == .keyDown { return .escape(repeated: repeated) }
         return type == .keyDown ? .otherKeyDown : nil
     }
-    private func disabled(_ reason: CGEventType) {
-        chordKey = nil; fnDown = false
-        unavailable?() // invalidate policy admission immediately; no native effects here
-        guard let stopped = port else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self, let current = port, current === stopped else { return }
-            // A user-disabled listener or revoked access needs fresh admission through enable().
-            guard reason == .tapDisabledByTimeout, CGPreflightListenEventAccess(), CFMachPortIsValid(current) else {
-                close(); return
-            }
-            CGEvent.tapEnable(tap: current, enable: true)
-            if active { recovered?() } else { close() }
-        }
+    func pause() {
+        guard !paused else { return }
+        paused = true
+        close()
+        unavailable?()
     }
+
     func close() {
-        chordKey = nil   // a key held when the tap stops must not swallow the next ordinary press
-        fnDown = false
+        loop?.input.relay.stop()
         if let port { CGEvent.tapEnable(tap: port, enable: false); CFMachPortInvalidate(port) }
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes); CFRunLoopSourceInvalidate(source) }
-        port = nil; source = nil
+        if let loop { CFRunLoopSourceInvalidate(loop.source) }
+        port = nil
+        loop = nil
     }
 }

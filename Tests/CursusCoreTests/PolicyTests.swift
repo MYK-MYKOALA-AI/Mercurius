@@ -934,3 +934,16 @@ private actor DeliveryGate {
     #expect(!h.policy.drainActions().contains { if case .outcome(_, .pasteConfirmed) = $0 { true } else { false } })
     #expect(h.policy.lastOutcomes.last != .pasteConfirmed)
 }
+
+@MainActor @Test func listenerInterruptionForgetsHeldModifiersAndConsumedSpace() {
+    let h = Harness()
+    let enabled = h.policy.listener
+    let down = KeyEvent.flags(fn: true, control: false, option: false)
+    h.policy.key(down, context: h.context)
+    #expect(h.policy.key(.spaceDown(repeated: false), context: h.context))
+    h.policy.setListener(Listener())
+    h.policy.setListener(enabled)
+    #expect(!h.policy.key(.spaceUp, context: h.context))
+    h.policy.key(down, context: h.context)
+    #expect(h.policy.isActive)
+}

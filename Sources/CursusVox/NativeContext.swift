@@ -222,8 +222,8 @@ actor NativeContext {
     }
     private func destinationSnapshot(_ deadline: ObservationDeadline) -> Context {
         var result = Context(destination: nil, secureEventInput: IsSecureEventInputEnabled())
-        guard !result.secureEventInput, AXIsProcessTrusted(),
-              let app = NSWorkspace.shared.frontmostApplication,
+        guard !result.secureEventInput, let app = NSWorkspace.shared.frontmostApplication,
+              app.bundleIdentifier != "com.apple.systempreferences", AXIsProcessTrusted(),
               CursusProcessSameUser(app.processIdentifier) else { return result }
         let key = "\(app.processIdentifier):\(app.launchDate?.timeIntervalSince1970 ?? -1)"
         let axApp = AXUIElementCreateApplication(app.processIdentifier)

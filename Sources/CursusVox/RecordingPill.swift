@@ -193,11 +193,15 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     var capsuleFrame: NSRect { capsule.frame }
     private var targetFrame: NSRect?
     private var placementAvailable = true
+    private var presented = false
+    private var waitingForStableFrame = false
+    private var firstSafeFrame: (frame: CGRect, expiry: ContinuousClock.Instant)?
     // The empty room left of the capsule that balances the bubble on its right.
     private var overhang: CGFloat = 0
     // A nil sample suppresses the visual until a fresh answer. A successful,
     // empty sample means that only the mouse and visible screen are known.
     var placementSource: (@MainActor () async -> PillPlacement?)?
+    var orderPanel: (NSPanel) -> Void = { $0.orderInOnActiveSpace(behavior: RecordingPill.spaces) }
     var visibleAreas: () -> [CGRect] = { NSScreen.screens.map(\.visibleFrame) }
     var pointer: () -> CGPoint = { NSEvent.mouseLocation }
     private var placementTask: Task<Void, Never>?
@@ -325,6 +329,11 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         let changed = content != value
         let fresh = content == nil || (changed && value == .starting)
         if fresh || (changed && value.isTerminal) { invalidatePlacement() }
+        if fresh || value != .transcribing {
+            waitingForStableFrame = false
+            firstSafeFrame = nil
+        }
+        if fresh { presented = false }
         if changed {
             if content == nil || (!value.isTerminal && content?.isTerminal == true) || value == .starting {
                 successCelebrated = false
@@ -361,8 +370,9 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         // while WindowServer has dropped it, so every new session orders it in again.
         guard placementAvailable else { panel.orderOut(nil); stopAnimating(); stopEffects(); return }
         if !panel.isVisible || fresh || !panel.isOnActiveSpace {
-            if !panel.isVisible { panel.alphaValue = 0 }
-            panel.orderInOnActiveSpace(behavior: Self.spaces)
+            if !panel.isVisible { panel.alphaValue = presented ? 1 : 0 }
+            presented = true
+            orderPanel(panel)
         }
         if fresh { confirmOnScreen() }
         // Also cancels a fade-out still running from the last result.
@@ -521,7 +531,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         }
         invalidatePlacement()
         layout()
-        if placementAvailable { panel.orderInOnActiveSpace(behavior: Self.spaces) } else { panel.orderOut(nil) }
+        if placementAvailable { orderPanel(panel) } else { panel.orderOut(nil) }
     }
     func visibilityReport() -> PillVisibility {
         PillVisibility(isVisible: panel.isVisible, onActiveSpace: panel.isOnActiveSpace, onScreen: Self.isOnScreen(panel),
@@ -559,7 +569,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             self.updatePosition()
             guard self.placementAvailable else { return }
             self.panel.orderOut(nil)
-            self.panel.orderInOnActiveSpace(behavior: Self.spaces)
+            self.orderPanel(self.panel)
         }
     }
     // Draws the final frame without waiting for animation (offscreen renders).
@@ -750,11 +760,24 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         if !sampleCurrent { placement = nil }
         guard let placement, let frame = placement.frame(size: size, areas: visibleAreas(),
                                                          pointer: pointer(), previous: targetFrame) else {
+            firstSafeFrame = nil
             if placementAvailable {
+                if presented && content == .transcribing { waitingForStableFrame = true }
                 panel.orderOut(nil); stopAnimating(); stopEffects()
             }
             placementAvailable = false; targetFrame = nil
             return
+        }
+        // An editor can briefly disappear between AX observations. Hide at
+        // once, but don't flash back on a single good answer. Repeated layout
+        // passes over one sample are not independent evidence.
+        if waitingForStableFrame, let expiry = sampleExpiry {
+            guard let first = firstSafeFrame, first.frame == frame, first.expiry != expiry else {
+                firstSafeFrame = (frame, expiry)
+                return
+            }
+            waitingForStableFrame = false
+            firstSafeFrame = nil
         }
         placementAvailable = true
         targetFrame = frame

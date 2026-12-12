@@ -563,6 +563,7 @@ import ServiceManagement
     }
     private var pendingDeliveries: [CommitToken] = []
     private var shortcutFailure: String?
+    private var shortcutsSuspended = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -703,20 +704,15 @@ import ServiceManagement
         keys.unavailable = { [weak self] in
             guard let self else { return }
             invalidateDelivery()
-            shortcutFailure = "Keyboard listener stopped; restarting"
+            shortcutFailure = "Shortcuts paused. Retry in Setup."
             policy.setListener(Listener()); schedulePump()
-        }
-        keys.recovered = { [weak self] in
-            guard let self, !quitting else { return }
-            shortcutFailure = nil
-            policy.setListener(Listener(shortcutsEnabled: true, suppressingTapActive: keys.active, competingBindingsAcknowledged: true))
-            schedulePump()
         }
         installNotifications()
         timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
         RunLoop.main.add(timer!, forMode: .common)
+        updateShortcutSuspension()
         speech.discover(); ensureShortcuts(); pump()
         let firstRun = !defaults.bool(forKey: "onboarded")
         if firstRun || !SystemChecks.requiredGranted { showOnboarding() }
@@ -957,11 +953,14 @@ import ServiceManagement
         }
         onboarding.closed = { [weak self] in
             self?.defaults.set(true, forKey: "onboarded"); self?.windowClosed()
+            Task { [weak self] in await self?.permissionPrompts.receive(.resumed) }
         }
         onboarding.rows = { [weak self] in self?.setupRows() ?? [] }
         permissionPrompts.changed = { [weak self] in
             guard let self, !quitting else { return }
-            onboarding.refresh(force: true); speech.discover(); ensureShortcuts()
+            updateShortcutSuspension()
+            onboarding.refresh(force: true)
+            if !shortcutsSuspended { speech.discover(); ensureShortcuts() }
         }
     }
     private func setupRows() -> [Onboarding.Row] {
@@ -972,10 +971,10 @@ import ServiceManagement
             status: mic ? .done : .todo, button: mic ? nil : "Allow", action: { [weak self] in self?.requestPermission(.microphone) }))
         let ax = SystemChecks.accessibility
         rows.append(Row(title: "Accessibility", detail: ax ? "Allowed" : "So Mercurius can paste into the app you're using. Turn on Mercurius in the list.",
-            status: ax ? .done : .todo, button: ax ? nil : "Allow", action: { [weak self] in self?.requestPermission(.accessibility) }))
+            status: ax ? .done : .todo, button: ax ? nil : permissionPrompts.button(for: .accessibility), action: { [weak self] in self?.requestPermission(.accessibility) }))
         let input = SystemChecks.inputMonitoring
         rows.append(Row(title: "Input Monitoring", detail: input ? "Allowed" : "So Mercurius notices when you hold the shortcut. Turn on Mercurius in the list.",
-            status: input ? .done : .todo, button: input ? nil : "Allow", action: { [weak self] in self?.requestPermission(.inputMonitoring) }))
+            status: input ? .done : .todo, button: input ? nil : permissionPrompts.button(for: .inputMonitoring), action: { [weak self] in self?.requestPermission(.inputMonitoring) }))
         if policy.binding == .fn {
             let free = SystemChecks.globeKeyFree
             rows.append(Row(title: "Globe (🌐) key", detail: free ? "Set to Do Nothing"
@@ -1009,12 +1008,19 @@ import ServiceManagement
         rows.append(Row(title: "On-device speech", detail: local ? "Allowed for local dictation and live words"
                 : "Lets dictation keep working offline.",
             status: local ? .done : .info, button: local ? nil : "Allow", action: { [weak self] in self?.requestPermission(.speech) }))
+        if keys.paused {
+            rows.append(Row(title: "Keyboard shortcuts paused", detail: "The listener is unavailable. You can still use Record.",
+                status: .warning, button: "Retry", action: { [weak self] in
+                    self?.keys.resume()
+                    self?.ensureShortcuts()
+                }))
+        }
         if permissionPrompts.isRequesting {
             rows = rows.map { row in var row = row; row.enabled = false; return row }
         }
         if permissionPrompts.awaitingSettings {
-            rows.append(Row(title: "Return from System Settings",
-                detail: "Finish or dismiss the permission dialog, then choose Continue setup. Permission status is checked separately.",
+            rows.append(Row(title: "Check permissions",
+                detail: "Finish the macOS prompt, then continue. If no prompt appears, continue and choose Open Settings.",
                 status: .info, button: "Continue setup", action: { [weak self] in
                     Task { await self?.permissionPrompts.receive(.resumed) }
                 }))
@@ -1026,9 +1032,26 @@ import ServiceManagement
             await self?.permissionPrompts.receive(.request(permission))
         }
     }
-    // Starts the keyboard listener as soon as both grants exist; no reopening.
+    // Never listen for shortcuts or inspect the focused field during a
+    // permission handoff, including a trip to Settings outside onboarding.
+    private func updateShortcutSuspension() {
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        let suspend = permissionPrompts.isRequesting || front == "com.apple.systempreferences"
+        guard shortcutsSuspended != suspend else { return }
+        shortcutsSuspended = suspend
+        if suspend {
+            keys.close()
+            invalidateDelivery()
+            if policy.listener.selected { policy.setListener(Listener()) }
+            shortcutFailure = "Shortcuts paused during setup"
+            pill?.hide()
+        }
+        scheduleObservation()
+    }
+
     private func ensureShortcuts() {
-        guard !quitting, !keys.active else { return }
+        guard !quitting, !shortcutsSuspended, !keys.paused, !keys.active else { return }
+        guard !policy.listener.selected else { keys.pause(); return }
         guard SystemChecks.accessibility, SystemChecks.inputMonitoring else {
             shortcutFailure = "Finish setup to use the shortcut"
             return
@@ -1038,13 +1061,12 @@ import ServiceManagement
             policy.setListener(Listener(shortcutsEnabled: true, suppressingTapActive: true,
                                         competingBindingsAcknowledged: true))
         } else {
-            shortcutFailure = "Shortcut not active yet; if this stays, quit and reopen Mercurius"
-            policy.setListener(Listener())
+            keys.pause()
         }
         refresh(); onboarding.refresh()
     }
     private func observe() {
-        guard !quitting, observationTask == nil else { return }
+        guard !quitting, !shortcutsSuspended, observationTask == nil else { return }
         let requestedAt = ProcessInfo.processInfo.systemUptime
         let revision = observationRevision
         focusObservedAt = requestedAt
@@ -1108,12 +1130,12 @@ import ServiceManagement
         pump()
         speech.poll()
         if policy.listener.selected && !keys.active {
-            shortcutFailure = "Keyboard listener stopped; restarting"
-            policy.setListener(Listener())
+            keys.pause()
         }
         if now - checkedAt >= 1 {
             checkedAt = now
-            ensureShortcuts(); onboarding.refresh()
+            ensureShortcuts()
+            if !shortcutsSuspended { onboarding.refresh() }
             if now - outboxPurgedAt >= 60 {
                 outboxPurgedAt = now; AudioOutbox.shared.purge()
                 Task.detached(priority: .utility) { ClipsVault.purge() }
@@ -1875,7 +1897,12 @@ import ServiceManagement
         watch(.default, AVCaptureDevice.wasDisconnectedNotification, "Microphone disconnected")
         let token = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                            object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleObservation() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let wasSuspended = self.shortcutsSuspended
+                self.updateShortcutSuspension()
+                if wasSuspended == self.shortcutsSuspended { self.scheduleObservation() }
+            }
         }
         tokens.append((workspace, token))
         // The pill can drop out of WindowServer across these while AppKit still calls it visible.
@@ -2476,7 +2503,7 @@ import ServiceManagement
         CaptureExecution.interrupt(clipTask, permit: clipPermit)
         quitting = true; speech.shutdown(); keys.close()
         Task { await destination.close() }
-        keys.receive = nil; keys.unavailable = nil; keys.recovered = nil; timer?.invalidate(); timer = nil
+        keys.receive = nil; keys.unavailable = nil; timer?.invalidate(); timer = nil
         for (center, token) in tokens { center.removeObserver(token) }; tokens.removeAll()
         writingTools?.clearSession(); retryTask?.cancel(); history.removeAll(); namesSeen.removeAll(); AudioOutbox.shared.purge()
         cardStorage?.flush(); clipboard.dropDictations(); clipboard.flush()

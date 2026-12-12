@@ -52,7 +52,9 @@ sh scripts/install.sh
 - **Network:** the script reads no API keys and uploads nothing. Once open, the app fetches OpenRouter's public model price list (no key, audio or text) and, if you have saved an ElevenLabs key, your credit balance.
 - Set `MERCURIUS_NO_OPEN=1` to skip opening the app.
 
-On first launch, follow setup: allow the microphone and Accessibility, then add your own OpenRouter or ElevenLabs key, or use on-device speech with no key.
+On first launch, allow the microphone. For the global shortcut, allow both Accessibility and Input Monitoring. Choose on-device speech or add your own OpenRouter or ElevenLabs key.
+
+Choose **Allow** for one permission at a time. Finish the macOS prompt and choose **Continue setup**. If no prompt appeared, choose **Open Settings** beside that permission. Mercurius pauses shortcuts while System Settings is in front. If the listener stops responding, use **Record** or choose **Retry** in the setup checklist.
 
 ## Build from source
 
@@ -78,7 +80,7 @@ sh scripts/build-app.sh
 
 The script prints a new `dist/Mercurius.XXXXXXXX/Mercurius.app` path. It does not install or launch the app, read API keys, unlock a Keychain or overwrite an existing installation. If your signing identity is in a separate unlocked Keychain, set `MERCURIUS_SIGNING_KEYCHAIN` to its path. Ad-hoc signing is not supported. It bundles the code, artwork and third-party licence notices in `Contents/Resources/Licences.txt`. This contributor build is not a notarised public release.
 
-Open that built app yourself, then follow setup. Microphone is needed for recording. Accessibility supports shortcuts and insertion; speech recognition supports Apple speech/live preview. Browser automation and Screen Recording are only for the associated capture tools. Permissions after a rebuild can depend on your signing identity.
+Open that built app yourself, then follow setup. Microphone is needed for recording. Accessibility lets Mercurius paste. The shortcut also needs Input Monitoring. Speech Recognition supports Apple speech and live preview. Browser automation and Screen Recording are only for the associated capture tools. Permissions after a rebuild can depend on your signing identity.
 
 Some Command Line Tools installations fail to find Swift's TestingMacros plugin. Prefer a compatible full Xcode toolchain. If your installed toolchain already contains the plugin, its explicit `-Xswiftc -load-plugin-library -Xswiftc /path/to/libTestingMacros.dylib` flags can resolve discovery. Do not download a random plugin binary.
 

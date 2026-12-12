@@ -109,13 +109,20 @@ import Foundation
         guard binding != value else { return }
         if isActive { cancel(reason: "Binding changed") }
         binding = value
-        gestureBlocked = !rearmed
+        let waitForRelease = !rearmed
         setListener(Listener())
+        gestureBlocked = waitForRelease
     }
     public func setListener(_ value: Listener) {
         listener = value
         if !value.selected {
             if isActive { cancel(reason: "Global listener unavailable") }
+            // Key-up events can go elsewhere while our tap is disconnected.
+            fn = false
+            control = false
+            option = false
+            consumedSpace = false
+            gestureBlocked = false
             status("Shortcuts off")
         }
     }
