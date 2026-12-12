@@ -404,6 +404,22 @@ struct PillVisibility: Equatable, CustomStringConvertible {
             return ["too short", "no speech", "nothing", "didn't hear", "silence"].contains(where: lowered.contains) ? .shrug : .oops
         }
     }
+    // Focus can change while the recording state stays the same. Updating only
+    // this row keeps the live words, animation and timers intact.
+    func updatePasteFocus(_ focus: PasteFocus?) {
+        let state: String
+        switch content {
+        case .starting: state = "Starting"
+        case .listening: state = "Listening"
+        case .transcribing: state = "Processing"
+        default: return
+        }
+        let title = focus.map { state + " · Auto-Paste: " + $0.name } ?? state
+        guard stateLabel.stringValue != title else { return }
+        stateLabel.stringValue = title
+        capsule.setAccessibilityValue(title)
+    }
+
     // Words heard so far: settled ones bright, ones still changing dimmer.
     func preview(settled: String, volatile: String, unavailable: LivePreview.Unavailable? = nil) {
         guard content == .listening || content == .starting else { return }
@@ -422,6 +438,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         hideAt = nil; content = nil; spoken = ("", ""); said = ""; detail = ""; previewNotice = ""; anchor = nil
         onScreenCheck?.cancel(); onScreenCheck = nil
         // Dictated text leaves the screen and the accessibility tree with the card.
+        stateLabel.stringValue = ""
         words.stringValue = ""; result.stringValue = ""; capsule.setAccessibilityValue(nil); bubble.setAccessibilityValue(nil)
         stopAnimating()
         // The confetti finishes on its own (about a second) after a quick result has gone.
@@ -735,6 +752,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         if motionReduced { stopEffects(); wave.settle() } else { wave.frame() }
         koa.advance(now: now)
     }
+    var shownState: String { stateLabel.stringValue }
     var shownResult: String { result.stringValue }   // what Koa has said so far (tests)
     var resultWidth: CGFloat { result.frame.width }   // tests
 }
