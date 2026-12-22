@@ -13,8 +13,7 @@ private final class TapLoop: @unchecked Sendable {
     }
 
     func start() {
-        Thread.detachNewThread { [self] in
-            Thread.current.name = "Mercurius shortcuts"
+        let thread = Thread { [self] in
             let loop = CFRunLoopGetCurrent()
             guard input.relay.active, CFRunLoopSourceIsValid(source) else { return }
             CFRunLoopAddSource(loop, source, .defaultMode)
@@ -26,6 +25,10 @@ private final class TapLoop: @unchecked Sendable {
             }
             CFRunLoopRemoveSource(loop, source, .defaultMode)
         }
+        thread.name = "Mercurius shortcuts"
+        // Every key press waits for this thread, so a busy Mac must not starve it.
+        thread.qualityOfService = .userInteractive
+        thread.start()
     }
 }
 
@@ -76,32 +79,42 @@ final class TapInput {
     private var port: CFMachPort?
     private var loop: TapLoop?
     var receive: ((KeyEvent, () -> Bool) -> Void)?
-    var stale: (() -> Void)?
     var chord: ((Int64, () -> Bool) -> Bool)?
     var controlOptionChords = false {
         didSet { loop?.input.relay.controlOptionChords = controlOptionChords }
     }
     var unavailable: (() -> Void)?
-    private(set) var paused = false
+    private var recovery = ListenerRecovery()
+    private let permitted: () -> Bool
+    private let now: () -> TimeInterval
+    // Retries are used up or permission is gone; only resume() starts again.
+    var paused: Bool { recovery.paused }
+    var mayStart: Bool { recovery.mayStart(at: now()) }
     var active: Bool { loop?.input.relay.active == true && (port.map { CGEvent.tapIsEnabled(tap: $0) } ?? false) }
+
+    init(permitted: @escaping () -> Bool = { SystemChecks.accessibility && SystemChecks.inputMonitoring },
+         now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
+        self.permitted = permitted
+        self.now = now
+    }
 
     private var missedHealthCheck = false
     func checkHealth() {
         // A real tap-disable callback interrupts immediately. Confirm an
-        // isolated negative health probe on the next poll before pausing.
+        // isolated negative health probe on the next poll before restarting.
         if active { missedHealthCheck = false }
-        else if missedHealthCheck { pause() }
+        else if missedHealthCheck { lost() }
         else { missedHealthCheck = true }
     }
 
-    func resume() { paused = false }
+    func resume() { recovery.resume() }
 
     func enable() -> Bool {
-        guard !paused else { return false }
+        guard mayStart else { return false }
         close()
-        let relay = TapRelay(stale: { [weak self] in self?.stale?() }) { [weak self] in
+        let relay = TapRelay { [weak self] in
             guard let self, loop?.input.relay.active == false else { return }
-            pause()
+            lost()
         }
         relay.controlOptionChords = controlOptionChords
         let input = TapInput(relay: relay) { [weak self] key, shortcut, fn, claim in
@@ -122,15 +135,16 @@ final class TapInput {
         }
         guard let created = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap,
             options: .defaultTap, eventsOfInterest: mask, callback: callback,
-            userInfo: Unmanaged.passUnretained(input).toOpaque()) else { return false }
+            userInfo: Unmanaged.passUnretained(input).toOpaque()) else { lost(); return false }
         guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, created, 0) else {
-            CFMachPortInvalidate(created); return false
+            CFMachPortInvalidate(created); lost(); return false
         }
         port = created
         loop = TapLoop(source, input)
         loop?.start()
         CGEvent.tapEnable(tap: created, enable: true)
-        if !active { close(); return false }
+        guard active else { lost(); return false }
+        recovery.started(at: now())
         return true
     }
     // Fn plus a bare letter (Cmd/Shift/Option/Control+W keep their usual meaning), or, when enabled,
@@ -155,10 +169,10 @@ final class TapInput {
         if code == 53 && type == .keyDown { return .escape(repeated: repeated) }
         return type == .keyDown ? .otherKeyDown : nil
     }
-    func pause() {
+    private func lost() {
         guard !paused else { return }
-        paused = true
         close()
+        recovery.failed(at: now(), permitted: permitted())
         unavailable?()
     }
 

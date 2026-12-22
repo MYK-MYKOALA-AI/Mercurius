@@ -16,7 +16,7 @@ Mercurius is an open-source Mac dictation app from [MyKoala](https://mykoala.com
 
 ## What it does
 
-As you speak, Koa and a waveform appear beside the live words. The popup stays put when you move the mouse. Mercurius keeps the detected text box clear and hides the popup if there's no room. On release, Mercurius transcribes the recording, applies your cleanup choices and tries to paste the final text into the focused editor. If it cannot paste, check Activity for recovery options.
+As you speak, Koa and a waveform appear beside the live words. The popup stays put when you move the mouse. Mercurius keeps the detected text box clear. If the editor fills the screen, the popup moves to the edge away from the line you're typing on, or hides when that line can't be found. On release, Mercurius transcribes the recording, applies your cleanup choices and tries to paste the final text into the focused editor. If it cannot paste, check Activity for recovery options.
 
 You can add dictionary terms and explicit replacements, choose per-app styles, review history and usage, and switch between Flux, Alloy and Matrix in Appearance. Web clipping and screen text capture need separate permissions. The Screen Studio recording views are a [design proposal](Design/Screen-Studio/recording-views.md).
 
@@ -60,7 +60,7 @@ If you have multiple identities, set `MERCURIUS_SIGNING_IDENTITY` to the fingerp
 3. For the global shortcut, enable **Accessibility** and **Input Monitoring** for Mercurius, one at a time. Accessibility also lets Mercurius paste. If macOS uses the Globe key for another action, set **Press 🌐 key to** to **Do Nothing** in Keyboard settings.
 4. Return to your editor and click a blank text field. Hold **Fn**, say a sentence, then release. With live preview enabled, the words update inside the popup while you speak. Check the final text in your editor.
 
-If a prompt does not appear, choose **Continue setup** when shown, then **Open Settings** beside the missing permission. Shortcuts pause during a request and while System Settings is in front. Return to the editor before testing. If the checklist shows **Keyboard shortcuts paused**, choose **Retry** or use **Record**.
+If a prompt does not appear, choose **Continue setup** when shown, then **Open Settings** beside the missing permission. Shortcuts pause during a request and while System Settings is in front. If you were dictating, Mercurius transcribes what you said and keeps it in Activity. Return to the editor before testing. If macOS stops the shortcut listener, Mercurius restarts it. If that keeps failing, the menu bar icon gets a slash and the checklist shows **Keyboard shortcuts paused**. Choose **Retry**.
 
 ## Update an existing install
 

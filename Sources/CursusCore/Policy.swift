@@ -115,11 +115,12 @@ import Foundation
     }
     public func setListener(_ value: Listener) {
         listener = value
-        if !value.selected {
-            if isActive { cancel(reason: "Global listener unavailable") }
-            discardStaleGesture()
-            status("Shortcuts off")
-        }
+        guard !value.selected else { return }
+        // Nobody can press stop any more, so finish with what was said. Work past
+        // capture needs no shortcut and carries on.
+        stop()
+        forgetGesture()
+        if !isActive { status("Shortcuts off") }
     }
     public static func validateBinding(_ value: String) -> Bool {
         value == Binding.fn.rawValue || value == Binding.controlOption.rawValue
@@ -133,10 +134,7 @@ import Foundation
     private func latchHeldGesture(_ mode: Mode) {
         if mode == .held && !rearmed { gestureBlocked = true }
     }
-    // A missed modifier release must not leave the microphone running.
-    // Preserve toggle recording and work already being transcribed.
-    public func discardStaleGesture() {
-        if state == .startingHeld || state == .recordingHeld { cancel(reason: "Shortcut input delayed") }
+    private func forgetGesture() {
         fn = false
         control = false
         option = false
@@ -159,27 +157,28 @@ import Foundation
                 stop()
             }
             return false
+        // `claim` only decides who sees the key. When it comes too late the app in front has
+        // the key as well, but the gesture still counts: a busy moment must not cost speech.
         case let .spaceDown(repeated):
             if repeated { return consumedSpace && claim() }
-            guard !repeated, listener.selected, physicalHeld, !gestureBlocked else { return false }
+            guard listener.selected, physicalHeld, !gestureBlocked else { return false }
             switch state {
-            case .startingHeld:
-                guard claim() else { return false }
-                session?.mode = .toggle
-                state = .startingToggle
-            case .recordingHeld:
-                guard claim() else { return false }
-                session?.mode = .toggle
-                state = .recordingToggle
-            case .startingToggle, .recordingToggle:
-                guard claim() else { return false }
-                stop()
+            case .startingHeld, .recordingHeld, .startingToggle, .recordingToggle: break
             default:
                 status(isActive ? "Busy: start refused" : "Chord refused; release modifiers to rearm")
                 return false
             }
-            consumedSpace = true
-            return true
+            consumedSpace = claim()
+            switch state {
+            case .startingHeld:
+                session?.mode = .toggle
+                state = .startingToggle
+            case .recordingHeld:
+                session?.mode = .toggle
+                state = .recordingToggle
+            default: stop()
+            }
+            return consumedSpace
         case .spaceUp:
             let consumed = consumedSpace
             consumedSpace = false
@@ -194,9 +193,10 @@ import Foundation
             gestureBlocked = true
             return false
         case let .escape(repeated):
-            guard !repeated, listener.selected, isActive, claim() else { return false }
+            guard !repeated, listener.selected, isActive else { return false }
+            let claimed = claim()
             cancel(reason: "Cancelled")
-            return true
+            return claimed
         }
     }
     @discardableResult public func start(mode: Mode = .toggle, context newContext: Context) -> Bool {

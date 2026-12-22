@@ -564,6 +564,7 @@ import ServiceManagement
     private var pendingDeliveries: [CommitToken] = []
     private var shortcutFailure: String?
     private var shortcutsSuspended = false
+    private var iconShowsPaused = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -691,11 +692,6 @@ import ServiceManagement
             }
             return false
         }
-        keys.stale = { [weak self] in
-            guard let self, !quitting else { return }
-            policy.discardStaleGesture()
-            schedulePump()
-        }
         keys.receive = { [weak self] event, claim in
             guard let self, !quitting else { return }
             let context = focusCache.read(at: ProcessInfo.processInfo.systemUptime,
@@ -709,9 +705,12 @@ import ServiceManagement
         keys.unavailable = { [weak self] in
             guard let self else { return }
             invalidateDelivery()
-            shortcutFailure = "Shortcuts paused. Retry in Setup."
+            shortcutFailure = keys.paused ? "Shortcuts paused. Retry in Setup." : "Restarting shortcuts"
             item.button?.toolTip = shortcutFailure
             policy.setListener(Listener()); schedulePump()
+            if keys.paused, !policy.isActive {
+                pill.show(.failed("Shortcuts paused. Open Mercurius to retry."), now: ProcessInfo.processInfo.systemUptime)
+            }
         }
         installNotifications()
         timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -771,12 +770,16 @@ import ServiceManagement
     }
     private func buildStatusItem() {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Mercurius")
-        image?.isTemplate = true
-        item.button?.image = image
+        item.button?.image = Self.statusImage(paused: false)
         item.button?.setAccessibilityLabel("Mercurius dictation")
         item.button?.target = self; item.button?.action = #selector(statusClicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+    }
+    private static func statusImage(paused: Bool) -> NSImage? {
+        let image = (paused ? NSImage(systemSymbolName: "waveform.slash", accessibilityDescription: "Mercurius, shortcuts paused") : nil)
+            ?? NSImage(systemSymbolName: "waveform", accessibilityDescription: "Mercurius")
+        image?.isTemplate = true
+        return image
     }
     // Any click on the icon opens the panel on Home (or closes it); everything
     // else, including Quit, is one click inside it.
@@ -1019,7 +1022,7 @@ import ServiceManagement
                 : "Lets dictation keep working offline.",
             status: local ? .done : .info, button: local ? nil : "Allow", action: { [weak self] in self?.requestPermission(.speech) }))
         if keys.paused {
-            rows.append(Row(title: "Keyboard shortcuts paused", detail: "The listener is unavailable. You can still use Record.",
+            rows.append(Row(title: "Keyboard shortcuts paused", detail: "Mercurius can't hear the shortcut.",
                 status: .warning, button: "Retry", action: { [weak self] in
                     self?.keys.resume()
                     self?.ensureShortcuts()
@@ -1060,7 +1063,7 @@ import ServiceManagement
     }
 
     private func ensureShortcuts() {
-        guard !quitting, !shortcutsSuspended, !keys.paused, !keys.active else { return }
+        guard !quitting, !shortcutsSuspended, keys.mayStart, !keys.active else { return }
         guard !policy.listener.selected else { return }
         guard SystemChecks.accessibility, SystemChecks.inputMonitoring else {
             shortcutFailure = "Finish setup to use the shortcut"
@@ -1071,8 +1074,6 @@ import ServiceManagement
             item.button?.toolTip = nil
             policy.setListener(Listener(shortcutsEnabled: true, suppressingTapActive: true,
                                         competingBindingsAcknowledged: true))
-        } else {
-            keys.pause()
         }
         refresh(); onboarding.refresh()
     }
@@ -1393,6 +1394,10 @@ import ServiceManagement
         }
         let recording = policy.state == .recordingHeld || policy.state == .recordingToggle
         Self.updateStatusTint(item.button, recording: recording)
+        if iconShowsPaused != keys.paused {
+            iconShowsPaused = keys.paused
+            item.button?.image = Self.statusImage(paused: keys.paused)
+        }
         if let r = policy.recovery, r.generation != historyGeneration {
             historyGeneration = r.generation
             let facts = speech.lastFacts?.generation == r.generation ? speech.lastFacts : nil
@@ -2513,7 +2518,7 @@ import ServiceManagement
         CaptureExecution.interrupt(clipTask, permit: clipPermit)
         quitting = true; speech.shutdown(); keys.close()
         Task { await destination.close() }
-        keys.receive = nil; keys.stale = nil; keys.unavailable = nil; timer?.invalidate(); timer = nil
+        keys.receive = nil; keys.unavailable = nil; timer?.invalidate(); timer = nil
         for (center, token) in tokens { center.removeObserver(token) }; tokens.removeAll()
         writingTools?.clearSession(); retryTask?.cancel(); history.removeAll(); namesSeen.removeAll(); AudioOutbox.shared.purge()
         cardStorage?.flush(); clipboard.dropDictations(); clipboard.flush()
