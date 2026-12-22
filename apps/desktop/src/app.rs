@@ -25,7 +25,7 @@ const KEEP_LAST: Duration = Duration::from_secs(600);
 /// Runs until `quit`. `show` hears every change worth showing.
 pub struct App {
     pub events: Sender<Event>,
-    last: Arc<Mutex<Option<(String, Instant)>>>,
+    last: Last,
     desktop: Arc<dyn Desktop>,
 }
 
@@ -45,7 +45,7 @@ impl App {
                 Ok(()) => Status::Ready(limits.clone().unwrap_or_else(|| "Ready.".into())),
             });
         });
-        let last = Arc::new(Mutex::new(None));
+        let last = Last::default();
         let typist = Typist {
             desktop: Arc::clone(&desktop),
             events: events.clone(),
@@ -63,6 +63,8 @@ impl App {
             changed: changed(),
             settings,
             released: HashMap::new(),
+            escape: false,
+            last: Arc::clone(&last),
         };
         thread::Builder::new()
             .name("app".into())
@@ -72,23 +74,22 @@ impl App {
     }
 
     pub fn copy_last(&self) -> Result<(), String> {
-        let mut last = self.last.lock().unwrap();
-        if last.as_ref().is_some_and(|(_, at)| at.elapsed() > KEEP_LAST) {
-            *last = None;
-        }
+        let last = self.last.lock().unwrap();
         let (text, _) = last.as_ref().ok_or("Nothing dictated in the last ten minutes.")?;
         self.desktop.copy(text)
     }
 }
 
 type Order = (Id, Text);
+/// The last dictation, and when it was typed.
+type Last = Arc<Mutex<Option<(String, Instant)>>>;
 
 /// Types one dictation at a time, in the order they were said.
 struct Typist {
     desktop: Arc<dyn Desktop>,
     events: Sender<Event>,
     dropped: Arc<Mutex<HashSet<Id>>>,
-    last: Arc<Mutex<Option<(String, Instant)>>>,
+    last: Last,
 }
 
 impl Typist {
@@ -123,6 +124,9 @@ struct Machine<S> {
     changed: Option<SystemTime>,
     settings: Settings,
     released: HashMap<Id, Instant>,
+    /// Whether Escape is being kept from other apps.
+    escape: bool,
+    last: Last,
 }
 
 fn changed() -> Option<SystemTime> {
@@ -136,6 +140,7 @@ impl<S: Fn(Status)> Machine<S> {
                 Ok(event) => event,
                 Err(RecvTimeoutError::Timeout) => {
                     self.reload();
+                    self.last.lock().unwrap().take_if(|(_, at)| at.elapsed() > KEEP_LAST);
                     Event::Tick
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -150,7 +155,10 @@ impl<S: Fn(Status)> Machine<S> {
             for action in self.policy.on(event, Instant::now()) {
                 self.act(action);
             }
-            self.desktop.catch_escape(self.policy.is_busy());
+            let busy = self.policy.is_busy();
+            if std::mem::replace(&mut self.escape, busy) != busy {
+                self.desktop.catch_escape(busy);
+            }
         }
     }
 

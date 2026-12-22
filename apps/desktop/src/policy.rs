@@ -20,6 +20,8 @@ pub enum Event {
     /// Another key while the shortcut is held: it was someone else's shortcut.
     OtherKey,
     Escape,
+    /// Nobody can let go of the keys any more.
+    ShortcutLost(String),
     /// Tray and command line.
     Start,
     Stop,
@@ -129,6 +131,13 @@ impl Policy {
                 }
             }
             Event::Escape => return self.cancel(),
+            Event::ShortcutLost(why) => {
+                (self.held, self.blocked) = (false, false);
+                // What was said is typed, not lost.
+                let mut actions = self.finish();
+                actions.push(Action::Show(Status::Problem(why)));
+                return actions;
+            }
             Event::Start if self.capture.is_none() => return self.start(true, now),
             Event::Start => {}
             Event::Stop => return self.finish(),
@@ -158,6 +167,8 @@ impl Policy {
                 }
             },
             Event::Heard(..) => {}
+            // A cancelled one has been reported as cancelled.
+            Event::Delivered(id, _) if !self.waiting.contains(&id) => {}
             Event::Delivered(id, result) => {
                 let message = match result {
                     Ok(Delivery::Pasted) => "Typed.".to_string(),
@@ -338,6 +349,7 @@ mod tests {
         b.talk(2);
         assert_eq!(dropped(&b.on(Event::Escape)), [1, 2]);
         assert_eq!(b.on(heard(1, "gone")), []);
+        assert_eq!(b.on(Event::Delivered(1, Ok(Delivery::Copied("Cancelled.".into())))), []);
         assert!(!b.policy.is_busy());
     }
 
@@ -373,6 +385,17 @@ mod tests {
         let shown = b.on(Event::CaptureFailed(1, "Unplugged.".into()));
         assert!(shown.contains(&Action::Show(Status::Problem("Unplugged.".into()))));
         assert_eq!(b.on(Event::Held(false)), []);
+    }
+
+    #[test]
+    fn losing_the_shortcut_types_what_was_said_and_says_so() {
+        let mut b = Bench::new();
+        let problem = Action::Show(Status::Problem("Gone.".into()));
+        assert_eq!(b.on(Event::ShortcutLost("Gone.".into())), vec![problem.clone()]);
+        b.talk(1);
+        let mut wanted = finish(1);
+        wanted.push(problem);
+        assert_eq!(b.on(Event::ShortcutLost("Gone.".into())), wanted);
     }
 
     #[test]

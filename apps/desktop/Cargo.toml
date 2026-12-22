@@ -3,6 +3,7 @@ name = "mercurius-desktop"
 version = "0.1.0"
 description = "Mercurius dictation for Linux and Windows"
 edition = "2024"
+rust-version = "1.95"
 license = "MIT"
 publish = false
 
@@ -47,3 +48,6 @@ windows = { version = "0.101", features = [
 
 [dev-dependencies]
 serde_json = "1"
+
+[profile.release]
+strip = true

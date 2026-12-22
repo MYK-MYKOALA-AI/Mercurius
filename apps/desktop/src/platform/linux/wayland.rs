@@ -74,7 +74,9 @@ fn listen(events: &Sender<Event>, ready: &Sender<()>) {
     let heard = runtime()
         .and_then(|r| r.block_on(portal_shortcuts(events, ready)).map_err(|e| e.to_string()));
     if let Err(why) = heard {
-        eprintln!("No shortcut from the desktop: {why}");
+        // Shown over "Ready", which would not be true of the shortcut. If the desktop has no
+        // such service at all, `limits` says what to do instead.
+        _ = events.send(Event::ShortcutLost(format!("The desktop gave no shortcut: {why}")));
     }
 }
 
