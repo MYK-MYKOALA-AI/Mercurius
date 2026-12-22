@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import Dispatch
 import Testing
+import CursusCore
 @testable import CursusVox
 
 @MainActor @Suite(.serialized) struct TapSafetyTests {
@@ -74,14 +75,15 @@ import Testing
 }
 
 extension TapSafetyTests {
-    @Test func staleTypingDoesNotDisableTheNextShortcut() async {
+    @Test func lateEventsArriveInOrderAndLeaveTheNextShortcutWorking() async {
         let relay = TapRelay(timeout: .seconds(1)) { Issue.record("Ordinary typing paused shortcuts") }
         let spy = Spy()
-        #expect(!relay.submit(needsReply: false) { _ in spy.actions += 1 })
+        #expect(!relay.submit(needsReply: false) { _ in spy.events.append(1) })
+        #expect(!relay.submit(needsReply: false) { _ in spy.events.append(2) })
         func holdTestUI() { Thread.sleep(forTimeInterval: 0.24) }
         holdTestUI()
         let next = await Task.detached { relay.submit(needsReply: true) { claim in _ = claim() } }.value
-        #expect(spy.actions == 0)
+        #expect(spy.events == [1, 2])
         #expect(next && relay.active)
     }
 
@@ -147,5 +149,84 @@ extension TapSafetyTests {
         await prompts.receive(.resumed)
         await prompts.receive(.resumed)
         #expect(resumes == 1)
+    }
+}
+
+// The real relay, key state and policy, with the main actor held for `busy` ms as each key lands.
+// 0 is a healthy app, 60 is past the 40 ms reply limit, 250 is a visible stall.
+@MainActor @Suite(.serialized) struct BusyAppDictationTests {
+    @MainActor private final class Clock: PolicyClock { var now: TimeInterval = 100 }
+    @MainActor private final class Rig {
+        let clock = Clock()
+        let policy: Policy
+        var revokedPastes = 0
+        private var input: TapInput!
+        private let tap = DispatchQueue(label: "tap")
+        private final class Box: @unchecked Sendable { let input: TapInput; init(_ input: TapInput) { self.input = input } }
+
+        // A healthy run waits longer for replies so a loaded test machine can't look busy.
+        init(busy: Int) {
+            policy = Policy(clock: clock)
+            policy.setListener(Listener(shortcutsEnabled: true, suppressingTapActive: true, competingBindingsAcknowledged: true))
+            input = TapInput(relay: TapRelay(timeout: .milliseconds(busy == 0 ? 2000 : 40)) {}) { [weak self] key, _, _, claim in
+                guard let self else { return }
+                if case .escape = key { revokedPastes += 1 }   // App.swift revokes before the policy sees Esc.
+                policy.key(key, context: Context(destination: nil), claim: claim)
+            }
+        }
+        // Returns whether the key was kept from the app in front.
+        @discardableResult func send(_ type: CGEventType, _ code: CGKeyCode, fn: Bool, busy: Int) async throws -> Bool {
+            let box = Box(input)
+            return try await withCheckedThrowingContinuation { done in
+                let go = DispatchSemaphore(value: 0)
+                tap.async {
+                    guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: type == .keyDown) else {
+                        done.resume(throwing: CancellationError()); return
+                    }
+                    event.flags = fn ? .maskSecondaryFn : []
+                    go.wait()
+                    let kept = box.input.consume(type, event)
+                    DispatchQueue.main.async { done.resume(returning: kept) }
+                }
+                DispatchQueue.main.async { go.signal(); Thread.sleep(forTimeInterval: Double(busy) / 1000) }
+            }
+        }
+        func holdFn() async throws {
+            try await send(.flagsChanged, 63, fn: true, busy: 0)
+            let ready = Availability(frameworkAvailable: true, localeSupported: true, assetsInstalled: true,
+                                     microphone: .authorized, speech: .authorized)
+            policy.send(.startupCompleted(try #require(policy.activeGeneration), ready, acquiredAdapter: true))
+            clock.now += 10
+        }
+    }
+
+    @Test(arguments: [0, 60, 250]) func releasingFnTranscribes(busy: Int) async throws {
+        let rig = Rig(busy: busy)
+        try await rig.holdFn()
+        try await rig.send(.flagsChanged, 63, fn: false, busy: busy)
+        #expect(rig.policy.state == .finalizing)
+    }
+
+    @Test(arguments: [0, 60, 250]) func spaceStartsAndStopsHandsFree(busy: Int) async throws {
+        let rig = Rig(busy: busy)
+        try await rig.holdFn()
+        let kept = try await rig.send(.keyDown, 49, fn: true, busy: busy)
+        #expect(rig.policy.state == .recordingToggle && kept == (busy == 0))
+        // Whoever saw the space go down also sees it come up.
+        #expect(try await rig.send(.keyUp, 49, fn: true, busy: 0) == kept)
+        try await rig.send(.flagsChanged, 63, fn: false, busy: 0)
+        #expect(rig.policy.state == .recordingToggle)
+        try await rig.send(.flagsChanged, 63, fn: true, busy: 0)
+        try await rig.send(.keyDown, 49, fn: true, busy: busy)
+        #expect(rig.policy.state == .finalizing)
+    }
+
+    @Test(arguments: [0, 60, 250]) func escapeCancelsAndRevokesAPendingPaste(busy: Int) async throws {
+        let rig = Rig(busy: busy)
+        try await rig.send(.keyDown, 53, fn: false, busy: busy)
+        #expect(rig.revokedPastes == 1)
+        try await rig.holdFn()
+        try await rig.send(.keyDown, 53, fn: true, busy: busy)
+        #expect(!rig.policy.isActive && rig.revokedPastes == 2)
     }
 }

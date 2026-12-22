@@ -3,18 +3,17 @@ import Synchronization
 
 // Regular typing never waits for the UI. A shortcut can be swallowed only
 // when the main actor claims it before the event thread releases it.
+// Every event is still delivered, in order, however late: a release that
+// arrives after a busy moment must finish the dictation, not lose it.
 final class TapRelay: Sendable {
     private let stopped = Atomic(false)
     private let controlOption = Atomic(false)
     private let unavailable: @MainActor @Sendable () -> Void
-    private let stale: @MainActor @Sendable () -> Void
     private let timeout: DispatchTimeInterval
 
     init(timeout: DispatchTimeInterval = .milliseconds(40),
-         stale: @escaping @MainActor @Sendable () -> Void = {},
          unavailable: @escaping @MainActor @Sendable () -> Void) {
         self.timeout = timeout
-        self.stale = stale
         self.unavailable = unavailable
     }
     var controlOptionChords: Bool {
@@ -52,12 +51,11 @@ final class TapRelay: Sendable {
 
     func submit(needsReply: Bool, _ handle: @escaping @MainActor @Sendable (_ claim: () -> Bool) -> Void) -> Bool {
         guard active else { return false }
-        let deadline = DispatchTime.now() + (needsReply ? timeout : .milliseconds(200))
+        let deadline = DispatchTime.now() + timeout
         let reply = needsReply ? Reply() : nil
         DispatchQueue.main.async { [self] in
             defer { reply?.ready.signal() }
             guard active else { return }
-            guard DispatchTime.now() < deadline else { stale(); return }
             handle {
                 guard let reply, active, DispatchTime.now() < deadline else { return false }
                 return reply.claim()

@@ -76,7 +76,6 @@ final class TapInput {
     private var port: CFMachPort?
     private var loop: TapLoop?
     var receive: ((KeyEvent, () -> Bool) -> Void)?
-    var stale: (() -> Void)?
     var chord: ((Int64, () -> Bool) -> Bool)?
     var controlOptionChords = false {
         didSet { loop?.input.relay.controlOptionChords = controlOptionChords }
@@ -99,7 +98,7 @@ final class TapInput {
     func enable() -> Bool {
         guard !paused else { return false }
         close()
-        let relay = TapRelay(stale: { [weak self] in self?.stale?() }) { [weak self] in
+        let relay = TapRelay { [weak self] in
             guard let self, loop?.input.relay.active == false else { return }
             pause()
         }

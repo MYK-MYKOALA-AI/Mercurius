@@ -691,11 +691,6 @@ import ServiceManagement
             }
             return false
         }
-        keys.stale = { [weak self] in
-            guard let self, !quitting else { return }
-            policy.discardStaleGesture()
-            schedulePump()
-        }
         keys.receive = { [weak self] event, claim in
             guard let self, !quitting else { return }
             let context = focusCache.read(at: ProcessInfo.processInfo.systemUptime,
@@ -2513,7 +2508,7 @@ import ServiceManagement
         CaptureExecution.interrupt(clipTask, permit: clipPermit)
         quitting = true; speech.shutdown(); keys.close()
         Task { await destination.close() }
-        keys.receive = nil; keys.stale = nil; keys.unavailable = nil; timer?.invalidate(); timer = nil
+        keys.receive = nil; keys.unavailable = nil; timer?.invalidate(); timer = nil
         for (center, token) in tokens { center.removeObserver(token) }; tokens.removeAll()
         writingTools?.clearSession(); retryTask?.cancel(); history.removeAll(); namesSeen.removeAll(); AudioOutbox.shared.purge()
         cardStorage?.flush(); clipboard.dropDictations(); clipboard.flush()
