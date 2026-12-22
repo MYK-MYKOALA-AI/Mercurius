@@ -29,6 +29,8 @@ pub fn cut(samples: &[f32]) -> Option<usize> {
     if samples.len() < SOFT_SECONDS * RATE {
         return None;
     }
+    // More may have come in than one stretch can hold.
+    let samples = &samples[..samples.len().min(HARD_SECONDS * RATE)];
     let levels = levels(samples);
     let mut sorted = levels.clone();
     sorted.sort_by(f32::total_cmp);
@@ -93,6 +95,13 @@ mod tests {
         assert_eq!(cut(&words.repeat(40)), None);
         let at = cut(&words.repeat(60)).unwrap();
         assert!(seconds(at) > 18.0);
+    }
+
+    #[test]
+    fn a_backlog_is_cut_into_stretches_the_model_can_take() {
+        let speech = [tone(5.0, 0.3), tone(0.6, 0.001)].concat().repeat(12);
+        let at = seconds(cut(&speech).unwrap());
+        assert!((20.0..28.0).contains(&at), "{at}");
     }
 
     #[test]
