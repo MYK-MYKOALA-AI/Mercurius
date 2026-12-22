@@ -129,6 +129,23 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
     #expect(PillPlacement().frame(size: size, areas: [], pointer: .zero) == nil)
 }
 
+// The common full-screen case: nothing but editor. The popup keeps to the edge away from the typing line.
+@Test func aMaximisedEditorShowsThePopupAwayFromTheTypingLine() throws {
+    for screen in [CGRect(x: 0, y: 30, width: 1440, height: 840), CGRect(x: 0, y: 30, width: 1728, height: 1055),
+                   CGRect(x: 0, y: 30, width: 2560, height: 1380)] {
+        var shown: CGRect?
+        for y in stride(from: screen.minY, through: screen.maxY - 18, by: 9) {
+            let caret = CGRect(x: screen.midX, y: y, width: 0, height: 18)
+            let placement = PillPlacement(caret: caret, editor: screen)
+            let frame = try #require(placement.frame(size: size, areas: [screen], pointer: .zero, previous: shown))
+            #expect(screen.contains(frame))
+            #expect(frame.minY >= caret.maxY + PillPlacement.lineGap || frame.maxY <= caret.minY - PillPlacement.lineGap)
+            shown = frame
+        }
+    }
+    #expect(PillPlacement(editor: area).frame(size: size, areas: [area], pointer: .zero) == nil)
+}
+
 @MainActor @Test func pointerIgnoredAndFieldRecheckedAcrossEveryStateWithoutInvokingAnAction() async throws {
     let pill = RecordingPill()
     defer { pill.hide() }

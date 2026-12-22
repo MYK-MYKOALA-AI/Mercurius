@@ -72,6 +72,15 @@ struct PillPlacement: Equatable, Sendable {
                 if let frame = candidate(x, y) { return frame }
             }
         }
+        // A maximised editor leaves no room outside it. With a known typing line the popup
+        // may sit over the editor's far edge; without one it stays hidden, as it could cover the caret.
+        guard let line, field != nil else { return nil }
+        avoid.removeFirst()
+        if let previous, let frame = candidate(previous.minX, previous.minY) { return frame }
+        let far = line.midY > room.midY ? [low, high] : [high, low]
+        for y in far {
+            if let frame = candidate(centre, y) { return frame }
+        }
         return nil
     }
 }
