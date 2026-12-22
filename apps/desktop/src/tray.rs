@@ -44,8 +44,9 @@ fn draw(status: &Status) -> Vec<u8> {
             let ringed = ring && (13.6..15.6).contains(&circle);
             let strike = struck && (fx + fy - 15.5).abs() < 1.6 && circle < 14.0;
             let on = capsule || arc || stem || foot || ringed || strike;
-            pixels.extend(colour);
-            pixels.push(if on { 255 } else { 0 });
+            // Some trays add up what is transparent, so nothing means no colour either.
+            let [red, green, blue] = if on { colour } else { [0; 3] };
+            pixels.extend([red, green, blue, if on { 255 } else { 0 }]);
         }
     }
     pixels

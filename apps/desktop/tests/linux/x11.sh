@@ -50,7 +50,7 @@ check() { # name, wanted pattern, text
     if grep -qiE -- "$2" <<<"$3"; then echo "ok    $1"; else echo "FAIL  $1: $3"; failed=1; fi
 }
 focus() { xdotool search --name "$1" windowactivate --sync; sleep 0.2; }
-say() { paplay --device=room "$1"; }
+say() { paplay --device=room "$1"; sleep 0.4; } # the last of it is still on its way
 quiet() { # until the app has nothing left to do
     for _ in $(seq 150); do
         tail -1 "$log" | grep -qE "Listening|Typing" || return
@@ -60,7 +60,7 @@ quiet() { # until the app has nothing left to do
 dictate() { xdotool keydown ctrl keydown alt; sleep 0.4; say "$1"; xdotool keyup alt keyup ctrl; sleep 0.3; quiet; }
 clear_editor() { focus "Test editor"; xdotool key ctrl+a key Delete; sleep 0.2; }
 
-words=${WORDS:-yellow lamps would light up}
+words=${WORDS:-yellow lamps would light up.*of the brothels}
 
 echo -n "copied before" | xclip -selection clipboard
 clear_editor; dictate "$speech"

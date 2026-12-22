@@ -1,5 +1,6 @@
 mod clipboard;
 mod keys;
+mod virtual_keys;
 mod wayland;
 
 use super::{Connection, Desktop, Text};

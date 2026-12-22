@@ -2,7 +2,7 @@
 //! shortcut on: through its shortcut settings (GNOME, KDE), or as a command bound in the
 //! compositor's own settings (Sway and others).
 
-use super::clipboard::Clipboard;
+use super::{clipboard::Clipboard, virtual_keys};
 use crate::{
     chord::Shortcut,
     platform::{Connection, Desktop, Text},
@@ -19,12 +19,11 @@ use std::{
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::PathBuf,
-    process::Command,
     sync::{
-        Arc,
+        Arc, Mutex,
         mpsc::{Receiver, Sender, channel},
     },
-    thread,
+    thread::{self, JoinHandle},
     time::Duration,
 };
 use wl_clipboard_rs::{
@@ -41,52 +40,49 @@ const HOLD: &str = "dictate";
 const HANDS_FREE: &str = "hands-free";
 
 pub fn connect(events: Sender<Event>) -> Result<Connection, String> {
-    let shortcuts = runtime()?.block_on(async { GlobalShortcuts::new().await }).is_ok();
-    let limits = if shortcuts {
-        thread::Builder::new()
-            .name("shortcut".into())
-            .spawn(move || listen(&events))
-            .map_err(|e| e.to_string())?;
-        None
-    } else {
-        Some(
-            "This desktop can't pass on the shortcut. Bind a key to \"mercurius toggle\" \
-              in its settings."
-                .into(),
-        )
-    };
+    let (ready, heard) = channel();
+    thread::Builder::new()
+        .name("shortcut".into())
+        .spawn(move || listen(&events, &ready))
+        .map_err(|e| e.to_string())?;
+    // Nothing to hear if the thread ended: this desktop has no such service.
+    let limits = heard.recv().is_err().then(|| {
+        "This desktop can't pass on the shortcut. Bind a key to \"mercurius toggle\" in its \
+         settings."
+            .into()
+    });
     let (writer, typist) =
         match paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified) {
             Err(paste::Error::MissingProtocol { .. }) => {
                 // GNOME shares the clipboard with X11 apps instead.
                 (Writer::X11(Clipboard::own()?), Typist::Portal(Portal::start()))
             }
-            _ if has_wtype() => (Writer::Wayland, Typist::Wtype),
+            _ if virtual_keys::supported() => (Writer::Wayland, Typist::VirtualKeys),
             _ => (Writer::Wayland, Typist::Portal(Portal::start())),
         };
-    Ok(Connection { desktop: Arc::new(Wayland { writer, typist }), limits })
+    Ok(Connection {
+        desktop: Arc::new(Wayland { writer, typist, restoring: Mutex::default() }),
+        limits,
+    })
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())
 }
 
-fn has_wtype() -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|folder| folder.join("wtype").is_file())
-}
-
-fn listen(events: &Sender<Event>) {
-    let heard =
-        runtime().and_then(|r| r.block_on(portal_shortcuts(events)).map_err(|e| e.to_string()));
+fn listen(events: &Sender<Event>, ready: &Sender<()>) {
+    let heard = runtime()
+        .and_then(|r| r.block_on(portal_shortcuts(events, ready)).map_err(|e| e.to_string()));
     if let Err(why) = heard {
-        eprintln!("The desktop's shortcut service stopped: {why}");
+        eprintln!("No shortcut from the desktop: {why}");
     }
 }
 
-async fn portal_shortcuts(events: &Sender<Event>) -> ashpd::Result<()> {
+async fn portal_shortcuts(events: &Sender<Event>, ready: &Sender<()>) -> ashpd::Result<()> {
     let portal = GlobalShortcuts::new().await?;
     let session = portal.create_session(Default::default()).await?;
+    // The desktop may now ask the user, which can take as long as it likes.
+    _ = ready.send(());
     let wanted = [
         NewShortcut::new(HOLD, "Hold to dictate").preferred_trigger("CTRL+ALT+space"),
         NewShortcut::new(HANDS_FREE, "Start or finish hands-free dictation")
@@ -120,12 +116,13 @@ enum Writer {
     X11(Clipboard),
 }
 enum Typist {
-    Wtype,
+    VirtualKeys,
     Portal(Portal),
 }
 struct Wayland {
     writer: Writer,
     typist: Typist,
+    restoring: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Desktop for Wayland {
@@ -137,6 +134,10 @@ impl Desktop for Wayland {
         // The shortcut's own keys can't be watched here; they are normally up by now.
         if cancelled() {
             return Ok(Delivery::Copied("Cancelled.".into()));
+        }
+        // The last dictation must not be kept as what was copied before this one.
+        if let Some(restoring) = self.restoring.lock().unwrap().take() {
+            _ = restoring.join();
         }
         // Shift+Insert works in terminals and editors alike, whichever clipboard they read.
         match &self.writer {
@@ -154,10 +155,15 @@ impl Desktop for Wayland {
                     return Ok(Delivery::Copied(why));
                 }
                 if let Some(before) = before {
-                    thread::sleep(PASTE);
-                    if kept().as_deref() == Some(&text.text) {
-                        put_back(&before)?;
-                    }
+                    let text = text.text.clone();
+                    let restore = thread::spawn(move || {
+                        thread::sleep(PASTE);
+                        // Someone may have copied something else meanwhile.
+                        if kept().as_deref() == Some(&text) {
+                            _ = put_back(&before);
+                        }
+                    });
+                    *self.restoring.lock().unwrap() = Some(restore);
                 }
                 Ok(Delivery::Sent)
             }
@@ -176,15 +182,7 @@ impl Wayland {
     fn press(&self) -> Result<(), String> {
         match &self.typist {
             Typist::Portal(portal) => portal.press(),
-            Typist::Wtype => {
-                let keys = ["-M", "shift", "-k", "Insert", "-m", "shift"];
-                let output = Command::new("wtype").args(keys).output();
-                match output {
-                    Ok(output) if output.status.success() => Ok(()),
-                    Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().into()),
-                    Err(e) => Err(format!("wtype can't be started: {e}")),
-                }
-            }
+            Typist::VirtualKeys => virtual_keys::press_paste(),
         }
     }
 }
