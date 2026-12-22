@@ -1,0 +1,296 @@
+//! Wayland keeps programs from hearing each other's keys, so the desktop has to pass the
+//! shortcut on: through its shortcut settings (GNOME, KDE), or as a command bound in the
+//! compositor's own settings (Sway and others).
+
+use super::clipboard::Clipboard;
+use crate::{
+    chord::Shortcut,
+    platform::{Connection, Desktop, Text},
+    policy::{Delivery, Event},
+};
+use ashpd::desktop::{
+    PersistMode, Session,
+    global_shortcuts::{GlobalShortcuts, NewShortcut},
+    remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions},
+};
+use futures_util::StreamExt;
+use std::{
+    fs::{self, OpenOptions},
+    io::{Read, Write},
+    os::unix::fs::OpenOptionsExt,
+    path::PathBuf,
+    process::Command,
+    sync::{
+        Arc,
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread,
+    time::Duration,
+};
+use wl_clipboard_rs::{
+    copy::{self, ClipboardType, MimeType, Options, Source},
+    paste,
+};
+
+/// Nothing says when the app in front has read the clipboard, so it gets this long.
+const PASTE: Duration = Duration::from_millis(1200);
+const SHIFT_L: i32 = 0xffe1;
+const INSERT: i32 = 0xff63;
+
+const HOLD: &str = "dictate";
+const HANDS_FREE: &str = "hands-free";
+
+pub fn connect(events: Sender<Event>) -> Result<Connection, String> {
+    let shortcuts = runtime()?.block_on(async { GlobalShortcuts::new().await }).is_ok();
+    let limits = if shortcuts {
+        thread::Builder::new()
+            .name("shortcut".into())
+            .spawn(move || listen(&events))
+            .map_err(|e| e.to_string())?;
+        None
+    } else {
+        Some(
+            "This desktop can't pass on the shortcut. Bind a key to \"mercurius toggle\" \
+              in its settings."
+                .into(),
+        )
+    };
+    let (writer, typist) =
+        match paste::get_mime_types(paste::ClipboardType::Regular, paste::Seat::Unspecified) {
+            Err(paste::Error::MissingProtocol { .. }) => {
+                // GNOME shares the clipboard with X11 apps instead.
+                (Writer::X11(Clipboard::own()?), Typist::Portal(Portal::start()))
+            }
+            _ if has_wtype() => (Writer::Wayland, Typist::Wtype),
+            _ => (Writer::Wayland, Typist::Portal(Portal::start())),
+        };
+    Ok(Connection { desktop: Arc::new(Wayland { writer, typist }), limits })
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())
+}
+
+fn has_wtype() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path).any(|folder| folder.join("wtype").is_file())
+}
+
+fn listen(events: &Sender<Event>) {
+    let heard =
+        runtime().and_then(|r| r.block_on(portal_shortcuts(events)).map_err(|e| e.to_string()));
+    if let Err(why) = heard {
+        eprintln!("The desktop's shortcut service stopped: {why}");
+    }
+}
+
+async fn portal_shortcuts(events: &Sender<Event>) -> ashpd::Result<()> {
+    let portal = GlobalShortcuts::new().await?;
+    let session = portal.create_session(Default::default()).await?;
+    let wanted = [
+        NewShortcut::new(HOLD, "Hold to dictate").preferred_trigger("CTRL+ALT+space"),
+        NewShortcut::new(HANDS_FREE, "Start or finish hands-free dictation")
+            .preferred_trigger("CTRL+ALT+Return"),
+    ];
+    let mut pressed = Box::pin(portal.receive_activated().await?).fuse();
+    let mut released = Box::pin(portal.receive_deactivated().await?).fuse();
+    portal.bind_shortcuts(&session, &wanted, None, Default::default()).await?.response()?;
+    loop {
+        let event = futures_util::select_biased! {
+            key = pressed.next() => match key {
+                Some(key) if key.shortcut_id() == HOLD => Event::Held(true),
+                Some(key) if key.shortcut_id() == HANDS_FREE => Event::Toggle,
+                Some(_) => continue,
+                None => return Ok(()),
+            },
+            key = released.next() => match key {
+                Some(key) if key.shortcut_id() == HOLD => Event::Held(false),
+                Some(_) => continue,
+                None => return Ok(()),
+            },
+        };
+        if events.send(event).is_err() {
+            return Ok(());
+        }
+    }
+}
+
+enum Writer {
+    Wayland,
+    X11(Clipboard),
+}
+enum Typist {
+    Wtype,
+    Portal(Portal),
+}
+struct Wayland {
+    writer: Writer,
+    typist: Typist,
+}
+
+impl Desktop for Wayland {
+    /// Chosen in the desktop's own settings.
+    fn set_shortcut(&self, _: Shortcut) {}
+    fn catch_escape(&self, _: bool) {}
+
+    fn deliver(&self, text: &Text, cancelled: &dyn Fn() -> bool) -> Result<Delivery, String> {
+        // The shortcut's own keys can't be watched here; they are normally up by now.
+        if cancelled() {
+            return Ok(Delivery::Copied("Cancelled.".into()));
+        }
+        // Shift+Insert works in terminals and editors alike, whichever clipboard they read.
+        match &self.writer {
+            Writer::X11(clipboard) => {
+                clipboard.copy(&text.text)?;
+                Ok(match self.press() {
+                    Ok(()) => Delivery::Sent,
+                    Err(why) => Delivery::Copied(why),
+                })
+            }
+            Writer::Wayland => {
+                let before = if text.restore_clipboard { kept() } else { None };
+                put(&text.text)?;
+                if let Err(why) = self.press() {
+                    return Ok(Delivery::Copied(why));
+                }
+                if let Some(before) = before {
+                    thread::sleep(PASTE);
+                    if kept().as_deref() == Some(&text.text) {
+                        put_back(&before)?;
+                    }
+                }
+                Ok(Delivery::Sent)
+            }
+        }
+    }
+
+    fn copy(&self, text: &str) -> Result<(), String> {
+        match &self.writer {
+            Writer::X11(clipboard) => clipboard.copy(text),
+            Writer::Wayland => put(text),
+        }
+    }
+}
+
+impl Wayland {
+    fn press(&self) -> Result<(), String> {
+        match &self.typist {
+            Typist::Portal(portal) => portal.press(),
+            Typist::Wtype => {
+                let keys = ["-M", "shift", "-k", "Insert", "-m", "shift"];
+                let output = Command::new("wtype").args(keys).output();
+                match output {
+                    Ok(output) if output.status.success() => Ok(()),
+                    Ok(output) => Err(String::from_utf8_lossy(&output.stderr).trim().into()),
+                    Err(e) => Err(format!("wtype can't be started: {e}")),
+                }
+            }
+        }
+    }
+}
+
+fn kept() -> Option<String> {
+    let (mut pipe, _) = paste::get_contents(
+        paste::ClipboardType::Regular,
+        paste::Seat::Unspecified,
+        paste::MimeType::Text,
+    )
+    .ok()?;
+    let mut text = String::new();
+    pipe.read_to_string(&mut text).ok()?;
+    Some(text)
+}
+
+fn put(text: &str) -> Result<(), String> {
+    let mut options = Options::new();
+    // Marked so that clipboard histories leave it out.
+    options.clipboard(ClipboardType::Both).sensitive(true);
+    write(options, text)
+}
+
+fn put_back(text: &str) -> Result<(), String> {
+    write(Options::new(), text)
+}
+
+fn write(options: Options, text: &str) -> Result<(), String> {
+    let source = Source::Bytes(text.as_bytes().into());
+    copy::copy(options, source, MimeType::Text).map_err(|e| format!("The clipboard refused: {e}"))
+}
+
+/// Presses keys through the desktop, which asks the user once for permission.
+struct Portal {
+    presses: Sender<Sender<Result<(), String>>>,
+}
+
+impl Portal {
+    fn start() -> Self {
+        let (presses, wanted) = channel();
+        thread::spawn(move || portal_keys(&wanted));
+        Self { presses }
+    }
+
+    fn press(&self) -> Result<(), String> {
+        let (reply, answer) = channel();
+        let stopped = "The desktop doesn't let this app paste.";
+        self.presses.send(reply).map_err(|_| stopped)?;
+        answer.recv().map_err(|_| stopped)?
+    }
+}
+
+fn portal_keys(wanted: &Receiver<Sender<Result<(), String>>>) {
+    let Ok(runtime) = runtime() else { return };
+    let mut open: Option<(RemoteDesktop, Session<RemoteDesktop>)> = None;
+    while let Ok(reply) = wanted.recv() {
+        let result = runtime.block_on(async {
+            // Asked for at the first paste, so the question makes sense when it appears.
+            if open.is_none() {
+                open = Some(open_keyboard().await?);
+            }
+            let (portal, session) = open.as_ref().unwrap();
+            for (key, state) in [
+                (SHIFT_L, KeyState::Pressed),
+                (INSERT, KeyState::Pressed),
+                (INSERT, KeyState::Released),
+                (SHIFT_L, KeyState::Released),
+            ] {
+                portal.notify_keyboard_keysym(session, key, state, Default::default()).await?;
+            }
+            ashpd::Result::Ok(())
+        });
+        if result.is_err() {
+            open = None;
+        }
+        let result = result.map_err(|e| format!("The desktop doesn't let this app paste: {e}."));
+        _ = reply.send(result);
+    }
+}
+
+fn permission() -> PathBuf {
+    dirs::state_dir().unwrap_or_default().join("mercurius").join("keyboard-permission")
+}
+
+async fn open_keyboard() -> ashpd::Result<(RemoteDesktop, Session<RemoteDesktop>)> {
+    let portal = RemoteDesktop::new().await?;
+    let session = portal.create_session(Default::default()).await?;
+    let before = fs::read_to_string(permission()).ok();
+    let options = SelectDevicesOptions::default()
+        .set_devices(DeviceType::KEYBOARD)
+        .set_persist_mode(PersistMode::ExplicitlyRevoked)
+        .set_restore_token(before.as_deref());
+    portal.select_devices(&session, options).await?.response()?;
+    let granted = portal.start(&session, None, Default::default()).await?.response()?;
+    if let Some(token) = granted.restore_token() {
+        // If it can't be kept, the desktop only asks again next time.
+        _ = keep(token);
+    }
+    Ok((portal, session))
+}
+
+fn keep(token: &str) -> std::io::Result<()> {
+    let path = permission();
+    fs::create_dir_all(path.parent().unwrap_or(&path))?;
+    // It lets a program press keys, so only this user may read it.
+    let mut file =
+        OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.write_all(token.as_bytes())
+}

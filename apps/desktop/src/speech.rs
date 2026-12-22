@@ -1,0 +1,183 @@
+//! Turns audio into cleaned-up text on its own thread. Audio arrives while the user is
+//! still talking, so most of a long dictation is done before the keys come up.
+
+use crate::{
+    cleanup,
+    models::Model,
+    policy::{Event, Id},
+    settings::Settings,
+    split,
+    vocabulary::Vocabulary,
+};
+use sherpa_onnx::{LinearResampler, OfflineRecognizer};
+use std::{
+    collections::HashMap,
+    sync::mpsc::{Receiver, Sender, channel},
+    thread,
+};
+
+pub enum Job {
+    Settings(Box<Settings>),
+    Audio(Id, u32, Vec<f32>),
+    End(Id),
+    Drop(Id),
+}
+
+/// One recording so far: sound still to be heard, at the models' rate, and the text of
+/// what came before it.
+#[derive(Default)]
+struct Take {
+    resampler: Option<LinearResampler>,
+    samples: Vec<f32>,
+    text: Vec<String>,
+}
+
+impl Take {
+    fn add(&mut self, rate: u32, samples: &[f32]) -> Result<(), String> {
+        if self.resampler.is_none() {
+            let made = LinearResampler::create(rate as i32, split::RATE as i32);
+            self.resampler = Some(made.ok_or("This microphone's sound can't be used.")?);
+        }
+        let resampler = self.resampler.as_ref().expect("just made");
+        self.samples.extend(resampler.resample(samples, false));
+        Ok(())
+    }
+}
+
+pub struct Transcriber {
+    recognizer: Result<OfflineRecognizer, String>,
+    model: String,
+    words: Vocabulary,
+}
+
+impl Transcriber {
+    pub fn new(settings: &Settings) -> Self {
+        let mut transcriber = Self {
+            recognizer: Err("No speech model loaded.".into()),
+            model: String::new(),
+            words: Vocabulary::default(),
+        };
+        transcriber.configure(settings);
+        transcriber
+    }
+
+    fn configure(&mut self, settings: &Settings) {
+        self.words = settings.vocabulary();
+        if self.recognizer.is_err() || self.model != settings.model {
+            self.model = settings.model.clone();
+            self.recognizer = load(&settings.model);
+        }
+    }
+
+    pub fn ready(&self) -> Result<(), String> {
+        self.recognizer.as_ref().map(|_| ()).map_err(Clone::clone)
+    }
+
+    fn hear(&self, samples: &[f32]) -> Result<String, String> {
+        let recognizer = self.recognizer.as_ref().map_err(Clone::clone)?;
+        if split::is_silent(samples) {
+            return Ok(String::new());
+        }
+        let stream = recognizer.create_stream();
+        stream.accept_waveform(split::RATE as i32, samples);
+        recognizer.decode(&stream);
+        let result = stream.get_result().ok_or("The speech model gave no answer.")?;
+        Ok(result.text.trim().to_string())
+    }
+
+    /// Everything at once, for a file.
+    pub fn transcribe(&self, samples: &[f32], rate: u32) -> Result<String, String> {
+        let mut take = Take::default();
+        take.add(rate, samples)?;
+        while self.advance(&mut take)? {}
+        self.complete(take)
+    }
+
+    fn advance(&self, take: &mut Take) -> Result<bool, String> {
+        let Some(at) = split::cut(&take.samples) else { return Ok(false) };
+        let rest = take.samples.split_off(at);
+        let ready = std::mem::replace(&mut take.samples, rest);
+        take.text.push(self.hear(&ready)?);
+        Ok(true)
+    }
+
+    fn complete(&self, mut take: Take) -> Result<String, String> {
+        let resampler = take.resampler.as_ref().ok_or("The microphone sent no sound.")?;
+        take.samples.extend(resampler.resample(&[], true));
+        take.text.push(self.hear(&take.samples)?);
+        take.text.retain(|t| !t.is_empty());
+        Ok(cleanup::clean(&take.text.join(" "), &self.words))
+    }
+}
+
+fn load(id: &str) -> Result<OfflineRecognizer, String> {
+    let model = Model::find(id).ok_or("Choose a speech model in Settings.")?;
+    if !model.is_installed() {
+        return Err(format!("Download {} in Settings to start dictating.", model.name));
+    }
+    OfflineRecognizer::create(&model.config())
+        .ok_or_else(|| format!("{} can't be loaded. Download it again in Settings.", model.name))
+}
+
+/// `loaded` hears whether dictation can start each time the settings change.
+pub fn spawn(
+    settings: Settings,
+    events: Sender<Event>,
+    loaded: impl Fn(Result<(), String>) + Send + 'static,
+) -> Sender<Job> {
+    let (sender, jobs) = channel();
+    thread::Builder::new()
+        .name("speech".into())
+        .spawn(move || {
+            let transcriber = Transcriber::new(&settings);
+            loaded(transcriber.ready());
+            run(transcriber, &jobs, &events, &loaded);
+        })
+        .expect("a thread");
+    sender
+}
+
+fn run(
+    mut transcriber: Transcriber,
+    jobs: &Receiver<Job>,
+    events: &Sender<Event>,
+    loaded: &dyn Fn(Result<(), String>),
+) {
+    let mut takes: HashMap<Id, Result<Take, String>> = HashMap::new();
+    while let Ok(first) = jobs.recv() {
+        // Take in everything that has arrived first: a cancel must not wait behind audio.
+        for job in std::iter::once(first).chain(jobs.try_iter()).collect::<Vec<_>>() {
+            match job {
+                Job::Settings(settings) => {
+                    transcriber.configure(&settings);
+                    loaded(transcriber.ready());
+                }
+                Job::Audio(id, rate, samples) => {
+                    let take = takes.entry(id).or_insert_with(|| Ok(Take::default()));
+                    if let Ok(open) = take
+                        && let Err(why) = open.add(rate, &samples)
+                    {
+                        *take = Err(why);
+                    }
+                }
+                Job::Drop(id) => {
+                    takes.remove(&id);
+                }
+                Job::End(id) => {
+                    let take = takes.remove(&id).unwrap_or_else(|| Ok(Take::default()));
+                    let heard = take.and_then(|take| transcriber.complete(take));
+                    if events.send(Event::Heard(id, heard)).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        for take in takes.values_mut() {
+            if let Ok(open) = take
+                && let Err(why) = transcriber.advance(open)
+            {
+                *take = Err(why);
+            }
+        }
+    }
+}

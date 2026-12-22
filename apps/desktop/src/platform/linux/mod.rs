@@ -1,0 +1,46 @@
+mod clipboard;
+mod keys;
+mod wayland;
+
+use super::{Connection, Desktop, Text};
+use crate::{
+    chord::Shortcut,
+    policy::{Delivery, Event},
+};
+use clipboard::Clipboard;
+use keys::Keys;
+use std::sync::{Arc, mpsc::Sender};
+
+pub fn connect(events: Sender<Event>, shortcut: Shortcut) -> Result<Connection, String> {
+    // XWayland also answers on DISPLAY, but it only hears keys meant for its own windows.
+    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        return wayland::connect(events);
+    }
+    let desktop = X11 { keys: Keys::listen(events, shortcut)?, clipboard: Clipboard::own()? };
+    Ok(Connection { desktop: Arc::new(desktop), limits: None })
+}
+
+struct X11 {
+    keys: Keys,
+    clipboard: Clipboard,
+}
+
+impl Desktop for X11 {
+    fn set_shortcut(&self, shortcut: Shortcut) {
+        self.keys.set_shortcut(shortcut);
+    }
+    fn catch_escape(&self, on: bool) {
+        self.keys.catch_escape(on);
+    }
+    fn deliver(&self, text: &Text, cancelled: &dyn Fn() -> bool) -> Result<Delivery, String> {
+        if !self.keys.wait_until_up(cancelled)? {
+            return Ok(Delivery::Copied("Cancelled.".into()));
+        }
+        let target = self.keys.target()?;
+        let keys = self.keys.clone();
+        self.clipboard.paste(text, target.client, target.terminal, move || keys.paste(target))
+    }
+    fn copy(&self, text: &str) -> Result<(), String> {
+        self.clipboard.copy(text)
+    }
+}

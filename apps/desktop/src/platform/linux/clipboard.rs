@@ -1,0 +1,388 @@
+//! The X11 clipboard. This app answers for it itself, so it knows whether the app in front
+//! really asked for the text, and only then puts the old contents back.
+
+use crate::{platform::Text, policy::Delivery};
+use std::{
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, Sender, channel},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+use x11rb::{
+    COPY_DEPTH_FROM_PARENT, CURRENT_TIME, NONE,
+    connection::{Connection as _, RequestConnection as _},
+    protocol::{
+        Event,
+        xproto::{
+            Atom, AtomEnum, ClientMessageEvent, ConnectionExt as _, CreateWindowAux, EventMask,
+            PropMode, Property, SELECTION_NOTIFY_EVENT, SelectionNotifyEvent,
+            SelectionRequestEvent, Window, WindowClass,
+        },
+    },
+    rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
+};
+
+/// How long the app in front gets to ask for the text.
+const PASTE: Duration = Duration::from_millis(1500);
+/// Some apps ask twice. The old contents wait until they have gone quiet.
+const SETTLE: Duration = Duration::from_millis(150);
+/// How long the old owner gets to hand its contents over.
+const HAND_OVER: Duration = Duration::from_millis(300);
+const LARGEST_KEPT: usize = 32 * 1024 * 1024;
+
+x11rb::atom_manager! {
+    Atoms: AtomsCookie {
+        CLIPBOARD, TARGETS, UTF8_STRING, TEXT, INCR, MERCURIUS,
+        PLAIN: b"text/plain;charset=utf-8",
+        PNG: b"image/png",
+        // Asks clipboard histories not to keep dictated text.
+        SECRET: b"x-kde-passwordManagerHint",
+    }
+}
+
+type PressKeys = Box<dyn FnOnce() -> Result<(), String> + Send>;
+enum Command {
+    Copy(String),
+    Paste { text: String, restore: bool, client: Option<u32>, terminal: bool, press: PressKeys },
+}
+type Reply = Result<Delivery, String>;
+
+/// Something the clipboard can hold, as handed over by its last owner.
+#[derive(Clone, PartialEq)]
+struct Contents {
+    kind: Atom,
+    bytes: Vec<u8>,
+    dictated: bool,
+}
+
+pub struct Clipboard {
+    conn: Arc<RustConnection>,
+    window: Window,
+    wake: Atom,
+    commands: Mutex<(Sender<Command>, Receiver<Reply>)>,
+}
+
+fn x11(error: impl std::fmt::Display) -> String {
+    format!("The clipboard refused: {error}")
+}
+
+impl Clipboard {
+    pub fn own() -> Result<Self, String> {
+        let (conn, screen) =
+            x11rb::connect(None).map_err(|e| format!("No desktop to connect to: {e}"))?;
+        let conn = Arc::new(conn);
+        let window = conn.generate_id().map_err(x11)?;
+        let root = conn.setup().roots[screen].root;
+        let changes = CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE);
+        conn.create_window(
+            COPY_DEPTH_FROM_PARENT,
+            window,
+            root,
+            0,
+            0,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &changes,
+        )
+        .map_err(x11)?
+        .check()
+        .map_err(x11)?;
+        let atoms = Atoms::new(&*conn).map_err(x11)?.reply().map_err(x11)?;
+
+        let (sender, commands) = channel();
+        let (replies, receiver) = channel();
+        let owner = Owner { conn: Arc::clone(&conn), window, atoms, regular: None, primary: None };
+        thread::Builder::new()
+            .name("clipboard".into())
+            .spawn(move || owner.run(&commands, &replies))
+            .map_err(|e| e.to_string())?;
+        let commands = Mutex::new((sender, receiver));
+        Ok(Self { conn, window, wake: atoms.MERCURIUS, commands })
+    }
+
+    fn ask(&self, command: Command) -> Reply {
+        let commands = self.commands.lock().unwrap();
+        commands.0.send(command).map_err(|_| "The clipboard has stopped.")?;
+        let wake = ClientMessageEvent::new(32, self.window, self.wake, [0; 5]);
+        self.conn.send_event(false, self.window, EventMask::NO_EVENT, wake).map_err(x11)?;
+        self.conn.flush().map_err(x11)?;
+        commands.1.recv().map_err(|_| "The clipboard has stopped.")?
+    }
+
+    pub fn copy(&self, text: &str) -> Result<(), String> {
+        self.ask(Command::Copy(text.into())).map(|_| ())
+    }
+
+    pub fn paste(
+        &self,
+        text: &Text,
+        client: Option<u32>,
+        terminal: bool,
+        press: impl FnOnce() -> Result<(), String> + Send + 'static,
+    ) -> Reply {
+        let press = Box::new(press);
+        let (text, restore) = (text.text.clone(), text.restore_clipboard);
+        self.ask(Command::Paste { text, restore, client, terminal, press })
+    }
+}
+
+struct Owner {
+    conn: Arc<RustConnection>,
+    window: Window,
+    atoms: Atoms,
+    regular: Option<Contents>,
+    primary: Option<Contents>,
+}
+
+impl Owner {
+    /// Answers other apps for as long as this one runs: what was put back is served from here.
+    fn run(mut self, commands: &Receiver<Command>, replies: &Sender<Reply>) {
+        while let Ok(event) = self.conn.wait_for_event() {
+            if !matches!(&event, Event::ClientMessage(e) if e.type_ == self.atoms.MERCURIUS) {
+                self.answer(&event);
+                continue;
+            }
+            let Ok(command) = commands.try_recv() else { continue };
+            let mut before = None;
+            let mut mine: Box<dyn Fn(Window) -> bool> = Box::new(|_| true);
+            let reply = match command {
+                Command::Copy(text) => {
+                    let text = self.dictated(text);
+                    self.set(self.atoms.CLIPBOARD, Some(text)).map(|()| Delivery::Sent)
+                }
+                Command::Paste { text, restore, client, terminal, press } => {
+                    let mask = self.conn.setup().resource_id_mask;
+                    mine = Box::new(move |by| client.is_none_or(|client| by & !mask == client));
+                    let kept = if restore { self.current() } else { Ok(None) };
+                    kept.and_then(|kept| {
+                        before = kept;
+                        self.paste(text, terminal, press, &mine)
+                    })
+                }
+            };
+            let pasted = reply == Ok(Delivery::Pasted);
+            // The text is in place; tidying up can wait until nobody is waiting for it.
+            if replies.send(reply).is_err() {
+                return;
+            }
+            if pasted && self.put_back(before, &mine).is_err() {
+                return;
+            }
+        }
+    }
+
+    fn dictated(&self, text: String) -> Contents {
+        Contents { kind: self.atoms.UTF8_STRING, bytes: text.into_bytes(), dictated: true }
+    }
+
+    /// `mine` recognises the windows of the app in front.
+    fn paste(
+        &mut self,
+        text: String,
+        terminal: bool,
+        press: PressKeys,
+        mine: &dyn Fn(Window) -> bool,
+    ) -> Reply {
+        let text = self.dictated(text);
+        if terminal {
+            self.set(AtomEnum::PRIMARY.into(), Some(text.clone()))?;
+        }
+        self.set(self.atoms.CLIPBOARD, Some(text))?;
+        // Clipboard histories ask at once; that is not the paste.
+        self.pump(Duration::from_millis(10), |_| false)?;
+        press()?;
+        Ok(if self.pump(PASTE, mine)? {
+            Delivery::Pasted
+        } else {
+            // Left on the clipboard: the words are not lost.
+            Delivery::Copied("The app in front didn't take the paste.".into())
+        })
+    }
+
+    fn put_back(
+        &mut self,
+        before: Option<Contents>,
+        mine: &dyn Fn(Window) -> bool,
+    ) -> Result<(), String> {
+        while self.pump(SETTLE, mine)? {}
+        // Someone may have copied something else meanwhile.
+        if before.is_some() && self.regular.as_ref().is_some_and(|c| c.dictated) {
+            self.set(self.atoms.CLIPBOARD, before)?;
+        }
+        Ok(())
+    }
+
+    fn slot(&mut self, selection: Atom) -> &mut Option<Contents> {
+        if selection == self.atoms.CLIPBOARD { &mut self.regular } else { &mut self.primary }
+    }
+
+    fn set(&mut self, selection: Atom, contents: Option<Contents>) -> Result<(), String> {
+        *self.slot(selection) = contents;
+        self.conn.set_selection_owner(self.window, selection, CURRENT_TIME).map_err(x11)?;
+        self.conn.sync().map_err(x11)
+    }
+
+    /// Answers other apps until `done` recognises one of them, or time runs out.
+    fn pump(&mut self, time: Duration, done: impl Fn(Window) -> bool) -> Result<bool, String> {
+        let end = Instant::now() + time;
+        while Instant::now() < end {
+            match self.conn.poll_for_event().map_err(x11)? {
+                Some(event) => {
+                    if self.answer(&event).is_some_and(&done) {
+                        return Ok(true);
+                    }
+                }
+                None => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        Ok(false)
+    }
+
+    /// The window that was handed the contents, if that is what the event was about.
+    fn answer(&mut self, event: &Event) -> Option<Window> {
+        match event {
+            Event::SelectionClear(lost) => *self.slot(lost.selection) = None,
+            Event::SelectionRequest(request) => {
+                let property = self.hand_over(request).unwrap_or(None);
+                let notify = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: request.time,
+                    requestor: request.requestor,
+                    selection: request.selection,
+                    target: request.target,
+                    property: property.unwrap_or(NONE),
+                };
+                let to = request.requestor;
+                _ = self.conn.send_event(false, to, EventMask::NO_EVENT, notify);
+                _ = self.conn.flush();
+                let read = property.is_some()
+                    && request.target != self.atoms.TARGETS
+                    && request.target != self.atoms.SECRET;
+                return read.then_some(to);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn hand_over(&mut self, request: &SelectionRequestEvent) -> Result<Option<Atom>, String> {
+        let atoms = self.atoms;
+        let Some(contents) = self.slot(request.selection).clone() else { return Ok(None) };
+        // Very old apps leave the property out and mean the target.
+        let property = if request.property == NONE { request.target } else { request.property };
+        let text = [atoms.UTF8_STRING, atoms.PLAIN, atoms.TEXT];
+        let is_text = contents.kind == atoms.UTF8_STRING;
+        let to = request.requestor;
+        let sent = if request.target == atoms.TARGETS {
+            let mut kinds = vec![atoms.TARGETS];
+            if is_text {
+                kinds.extend(text)
+            } else {
+                kinds.push(contents.kind)
+            }
+            if contents.dictated {
+                kinds.push(atoms.SECRET);
+            }
+            self.conn.change_property32(PropMode::REPLACE, to, property, AtomEnum::ATOM, &kinds)
+        } else if request.target == atoms.SECRET && contents.dictated {
+            let kind = atoms.SECRET;
+            self.conn.change_property8(PropMode::REPLACE, to, property, kind, b"secret")
+        } else if request.target == contents.kind || (is_text && text.contains(&request.target)) {
+            if contents.bytes.len() + 64 > self.conn.maximum_request_bytes() {
+                return Ok(None);
+            }
+            let kind = if request.target == atoms.TEXT { contents.kind } else { request.target };
+            self.conn.change_property8(PropMode::REPLACE, to, property, kind, &contents.bytes)
+        } else {
+            return Ok(None);
+        };
+        // The other app may have closed in the meantime.
+        Ok(sent.map_err(x11)?.check().is_ok().then_some(property))
+    }
+
+    /// What is on the clipboard now, if it is text or a picture.
+    fn current(&mut self) -> Result<Option<Contents>, String> {
+        let owner = self.conn.get_selection_owner(self.atoms.CLIPBOARD).map_err(x11)?;
+        let owner = owner.reply().map_err(x11)?.owner;
+        if owner == self.window {
+            // Dictated text that was left there on purpose stays worth keeping.
+            return Ok(self.regular.clone());
+        }
+        if owner == NONE {
+            return Ok(None);
+        }
+        let Some(kinds) = self.convert(self.atoms.TARGETS)? else { return Ok(None) };
+        let kinds: Vec<Atom> =
+            kinds.chunks_exact(4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())).collect();
+        for kind in [self.atoms.UTF8_STRING, self.atoms.PNG] {
+            if kinds.contains(&kind) {
+                let bytes = self.convert(kind)?;
+                return Ok(bytes.map(|bytes| Contents { kind, bytes, dictated: false }));
+            }
+        }
+        Ok(None)
+    }
+
+    fn convert(&mut self, target: Atom) -> Result<Option<Vec<u8>>, String> {
+        let (window, property) = (self.window, self.atoms.MERCURIUS);
+        self.conn.delete_property(window, property).map_err(x11)?;
+        self.conn
+            .convert_selection(window, self.atoms.CLIPBOARD, target, property, CURRENT_TIME)
+            .map_err(x11)?;
+        self.conn.flush().map_err(x11)?;
+        let told = self.wait(|e| matches!(e, Event::SelectionNotify(e) if e.target == target))?;
+        if !matches!(told, Some(Event::SelectionNotify(e)) if e.property != NONE) {
+            return Ok(None);
+        }
+        let (kind, first) = self.take_property()?;
+        if kind != self.atoms.INCR {
+            return Ok(Some(first));
+        }
+        // Too big for one go: it comes in pieces, and an empty one is the end.
+        let mut whole = Vec::new();
+        loop {
+            let arrived = self.wait(|e| {
+                matches!(e, Event::PropertyNotify(e)
+                if e.atom == property && e.state == Property::NEW_VALUE)
+            })?;
+            let piece = if arrived.is_some() { self.take_property()?.1 } else { return Ok(None) };
+            if piece.is_empty() {
+                return Ok(Some(whole));
+            }
+            whole.extend(piece);
+            if whole.len() > LARGEST_KEPT {
+                return Ok(None);
+            }
+        }
+    }
+
+    fn take_property(&self) -> Result<(Atom, Vec<u8>), String> {
+        let (window, property) = (self.window, self.atoms.MERCURIUS);
+        let value = self
+            .conn
+            .get_property(true, window, property, AtomEnum::ANY, 0, u32::MAX / 4)
+            .map_err(x11)?
+            .reply()
+            .map_err(x11)?;
+        Ok((value.type_, value.value))
+    }
+
+    fn wait(&mut self, wanted: impl Fn(&Event) -> bool) -> Result<Option<Event>, String> {
+        let end = Instant::now() + HAND_OVER;
+        while Instant::now() < end {
+            match self.conn.poll_for_event().map_err(x11)? {
+                Some(event) if wanted(&event) => return Ok(Some(event)),
+                Some(event) => _ = self.answer(&event),
+                None => thread::sleep(Duration::from_millis(1)),
+            }
+        }
+        Ok(None)
+    }
+}

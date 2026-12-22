@@ -230,7 +230,10 @@ fn join(pieces: &[Piece]) -> String {
 
 /// Reads as code, a command, a path or a quotation rather than prose.
 pub fn is_technical(text: &str) -> bool {
-    if has_any(text, "\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}\t`$|&{}[]<>=\\/*#~^_;\"\u{201c}\u{201d}()") {
+    if has_any(
+        text,
+        "\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}\t`$|&{}[]<>=\\/*#~^_;\"\u{201c}\u{201d}()",
+    ) {
         return true;
     }
     let trimmed = text.trim();
