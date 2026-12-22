@@ -73,7 +73,7 @@ quiet() { # until the app has nothing left to do
         sleep 0.1
     done
 }
-words=${WORDS:-yellow lamps would light up.*of the brothels}
+words=${WORDS:-yellow lamps would light up.*of the brothel}
 
 check "says that this desktop needs a key bound to a command" "mercurius toggle" "$(tail -1 "$log")"
 echo -n "copied before" | wl-copy
@@ -91,6 +91,16 @@ check "types into a terminal" "$words" "$(cat "$work/terminal.txt")"
 
 "$app" start; sleep 0.4; "$app" cancel; sleep 0.3
 check "\"mercurius cancel\" cancels" "Cancelled" "$(tail -1 "$log")"
+
+menu() { gdbus call --session --dest "$tray" --object-path /MenuBar --method "com.canonical.dbusmenu.$1" "${@:2}"; }
+tray=$(gdbus call --session --dest org.freedesktop.DBus --object-path / --method org.freedesktop.DBus.ListNames | grep -o "org.kde.StatusNotifierItem[^']*")
+items=$(menu GetLayout 0 -- -1 '[]')
+check "the tray menu is there" "Copy last dictation.*Settings.*Quit Mercurius" "$items"
+item() { grep -oP "\((?:int32 )?\K\d+(?=, \{[^}]*'label': <'$1')" <<<"$items"; }
+menu Event "$(item "Copy last dictation")" clicked '<0>' 0 >/dev/null; sleep 1.5
+check "the tray can copy the last dictation" "$words" "$(wl-paste -n)"
+menu Event "$(item "Quit Mercurius")" clicked '<0>' 0 >/dev/null; sleep 0.5
+check "the tray can quit the app" "isn't running" "$("$app" cancel 2>&1)"
 
 echo; grep "ms after" "$log"
 [ -n "${KEEP_LOG:-}" ] && cp "$log" "$KEEP_LOG"

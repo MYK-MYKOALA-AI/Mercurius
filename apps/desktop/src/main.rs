@@ -16,7 +16,7 @@ use std::{process::ExitCode, sync::mpsc::channel};
 const HELP: &str = "\
 Mercurius: hold Ctrl + Alt, talk, let go.
 
-mercurius                    start, with an icon in the tray
+mercurius                    start, or open Settings if it is running
 mercurius settings           open the settings window
 mercurius start|stop|toggle  dictate from a key bound elsewhere (Linux)
 mercurius cancel             forget what is being said
@@ -71,6 +71,10 @@ fn fail(why: &str) {
 }
 
 fn run() -> Result<(), String> {
+    // Not every desktop shows tray icons, so starting it again is another way to Settings.
+    if control::is_running() {
+        return window::open();
+    }
     let (messages, inbox) = channel();
     let tray = Tray::new(messages.clone())?;
     let app = App::start(move |status: Status| {

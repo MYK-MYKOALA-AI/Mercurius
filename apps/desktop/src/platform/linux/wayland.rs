@@ -135,10 +135,7 @@ impl Desktop for Wayland {
         if cancelled() {
             return Ok(Delivery::Copied("Cancelled.".into()));
         }
-        // The last dictation must not be kept as what was copied before this one.
-        if let Some(restoring) = self.restoring.lock().unwrap().take() {
-            _ = restoring.join();
-        }
+        self.wait_until_restored();
         // Shift+Insert works in terminals and editors alike, whichever clipboard they read.
         match &self.writer {
             Writer::X11(clipboard) => {
@@ -171,6 +168,7 @@ impl Desktop for Wayland {
     }
 
     fn copy(&self, text: &str) -> Result<(), String> {
+        self.wait_until_restored();
         match &self.writer {
             Writer::X11(clipboard) => clipboard.copy(text),
             Writer::Wayland => put(text),
@@ -179,6 +177,14 @@ impl Desktop for Wayland {
 }
 
 impl Wayland {
+    /// Otherwise the last dictation could be taken for what was copied before it, or a new
+    /// copy be overwritten.
+    fn wait_until_restored(&self) {
+        if let Some(restoring) = self.restoring.lock().unwrap().take() {
+            _ = restoring.join();
+        }
+    }
+
     fn press(&self) -> Result<(), String> {
         match &self.typist {
             Typist::Portal(portal) => portal.press(),

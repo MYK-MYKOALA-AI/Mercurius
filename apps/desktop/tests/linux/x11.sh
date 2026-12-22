@@ -5,7 +5,7 @@
 #   tests/linux/x11.sh target/release/mercurius SPEECH.wav LONG.wav
 #
 # Needs a speech model ("mercurius download moonshine-tiny"), xvfb, openbox, pulseaudio,
-# libasound2-plugins, xdotool, xclip, xterm, dbus and python3-gi with GTK 3.
+# libasound2-plugins, libxkbcommon-x11-0, xdotool, xclip, xterm, dbus and python3-gi with GTK 3.
 set -u
 app=$(realpath "$1") speech=$(realpath "$2") long=$(realpath "$3")
 here=$(dirname "$(realpath "$0")")
@@ -60,7 +60,7 @@ quiet() { # until the app has nothing left to do
 dictate() { xdotool keydown ctrl keydown alt; sleep 0.4; say "$1"; xdotool keyup alt keyup ctrl; sleep 0.3; quiet; }
 clear_editor() { focus "Test editor"; xdotool key ctrl+a key Delete; sleep 0.2; }
 
-words=${WORDS:-yellow lamps would light up.*of the brothels}
+words=${WORDS:-yellow lamps would light up.*of the brothel}
 
 echo -n "copied before" | xclip -selection clipboard
 clear_editor; dictate "$speech"
@@ -98,13 +98,24 @@ check "a long dictation arrives whole" "${LONG_WORDS:-lovely child.*blessed soul
 
 clear_editor; "$app" toggle; sleep 0.4; say "$speech"; "$app" toggle; sleep 0.3; quiet
 check "\"mercurius toggle\" works from a key bound elsewhere" "$words" "$(cat "$work/editor.txt")"
-check "a second copy refuses to start" "already running" "$(timeout 5 "$app" 2>&1)"
+
+run "$app"
+wait_for "a second copy, as Settings" xdotool search --name "Mercurius settings"
+check "starting it again opens Settings" "1" "$(xdotool search --name "Mercurius settings" | wc -l)"
+kill "${started[-1]}"
+
+printf '[replacements]\n"yellow lamps" = "GREEN LAMPS"\n' >>"$MERCURIUS_SETTINGS"
+sed -i '1i shortcut = "right-ctrl"' "$MERCURIUS_SETTINGS"; sleep 1.5
+clear_editor
+xdotool keydown Control_R; sleep 0.4; say "$speech"; xdotool keyup Control_R; sleep 0.3; quiet
+check "changed settings are used at once" "the GREEN LAMPS would" "$(cat "$work/editor.txt")"
+sed -i 1d "$MERCURIUS_SETTINGS"; sleep 1.5
 
 xdotool search --name "Test editor" windowunmap; focus "Test terminal"
 xdotool search --name "Test terminal" windowunmap; sleep 0.5
 echo -n "older" | xclip -selection clipboard
 dictate "$speech"
-check "with nowhere to type, the words stay on the clipboard" "$words" "$(xclip -o -selection clipboard)"
+check "with nowhere to type, the words stay on the clipboard" "GREEN LAMPS" "$(xclip -o -selection clipboard)"
 check "and the app says so" "Copied; press Ctrl" "$(tail -1 "$log")"
 
 echo; grep "ms after" "$log"

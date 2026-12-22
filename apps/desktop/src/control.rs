@@ -32,11 +32,15 @@ mod imp {
         Ok(folder.join("mercurius.sock"))
     }
 
+    pub fn is_running() -> bool {
+        path().is_ok_and(|path| UnixStream::connect(path).is_ok())
+    }
+
     pub fn serve(events: Sender<Event>) -> Result<(), String> {
         let path = path()?;
         let listener = match UnixListener::bind(&path) {
             Err(e) if e.kind() == ErrorKind::AddrInUse => {
-                if UnixStream::connect(&path).is_ok() {
+                if is_running() {
                     return Err("Mercurius is already running.".into());
                 }
                 // Left behind by a copy that was stopped.
@@ -81,16 +85,23 @@ mod imp {
     use windows::{
         Win32::{
             Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
-            System::Threading::CreateMutexW,
+            System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
         },
-        core::w,
+        core::{PCWSTR, w},
     };
+
+    const NAME: PCWSTR = w!("Local\\Mercurius");
+
+    pub fn is_running() -> bool {
+        // SAFETY: a constant name. The handle is closed when this copy ends, which is soon.
+        unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, NAME) }.is_ok()
+    }
 
     pub fn serve(_: Sender<Event>) -> Result<(), String> {
         // SAFETY: plain calls with a constant name. The handle stays open on purpose, for
         // as long as this copy runs.
         let taken = unsafe {
-            CreateMutexW(None, true, w!("Local\\Mercurius")).map_err(|e| e.message())?;
+            CreateMutexW(None, true, NAME).map_err(|e| e.message())?;
             GetLastError() == ERROR_ALREADY_EXISTS
         };
         if taken { Err("Mercurius is already running.".into()) } else { Ok(()) }
@@ -101,4 +112,4 @@ mod imp {
     }
 }
 
-pub use imp::{send, serve};
+pub use imp::{is_running, send, serve};

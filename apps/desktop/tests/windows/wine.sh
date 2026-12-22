@@ -62,7 +62,7 @@ quiet() {
 # Notepad's own copy, read from the X11 clipboard that Wine shares.
 typed() { xdotool key ctrl+a; sleep 0.2; xdotool key ctrl+c; sleep 0.5; xclip -o -selection clipboard; }
 clear_notepad() { xdotool key ctrl+a; sleep 0.1; xdotool key Delete; sleep 0.2; }
-words=${WORDS:-yellow lamps would light up.*of the brothels}
+words=${WORDS:-yellow lamps would light up.*of the brothel}
 
 echo -n "copied before" | xclip -selection clipboard; sleep 0.5
 xdotool keydown ctrl keydown alt; sleep 0.5; say "$speech"; xdotool keyup alt keyup ctrl; sleep 0.3; quiet
