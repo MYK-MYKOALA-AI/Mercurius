@@ -51,7 +51,7 @@ Needs Rust 1.95 or later. On Debian and Ubuntu:
 
 ```sh
 sudo apt install build-essential pkg-config libasound2-dev
-sudo apt install libasound2-plugins libxkbcommon-x11-0   # to run it
+sudo apt install libxkbcommon-x11-0   # to run it
 cd apps/desktop
 cargo build --release
 ./target/release/mercurius

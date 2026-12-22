@@ -66,19 +66,19 @@ failed=0
 check() { # name, wanted pattern, text
     if grep -qiE -- "$2" <<<"$3"; then echo "ok    $1"; else echo "FAIL  $1: $3"; failed=1; fi
 }
-say() { paplay --device=room "$1"; sleep 0.4; } # the last of it is still on its way
+say() { paplay --device=room "$1"; } # and let go at once: the last word must not be lost
 quiet() { # until the app has nothing left to do
     for _ in $(seq 100); do
         tail -1 "$log" | grep -qE "Listening|Typing" || return
         sleep 0.1
     done
 }
-words=${WORDS:-yellow lamps would light up.*of the brothel}
+words=${WORDS:-yellow lamps would light up.*of the brothels}
 
 check "says that this desktop needs a key bound to a command" "mercurius toggle" "$(tail -1 "$log")"
 echo -n "copied before" | wl-copy
 focus "Test editor"
-wtype -M ctrl -M alt -P space -s 7800 -p space -m alt -m ctrl & sleep 0.5; say "$speech"; wait $!; sleep 0.3; quiet
+wtype -M ctrl -M alt -P space -s 8000 -p space -m alt -m ctrl & sleep 0.5; say "$speech"; wait $!; sleep 0.3; quiet
 check "a held key bound in the compositor dictates into an editor" "$words" "$(cat "$work/editor.txt")"
 sleep 0.3
 check "the clipboard is put back" "^copied before$" "$(wl-paste -n)"

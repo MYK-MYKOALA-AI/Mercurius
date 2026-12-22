@@ -56,14 +56,14 @@ key() {
     gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop \
         --method test.Keys.Press "$1" "$2" >/dev/null
 }
-say() { paplay --device=room "$1"; sleep 0.4; }
+say() { paplay --device=room "$1"; } # and let go at once: the last word must not be lost
 quiet() {
     for _ in $(seq 100); do
         tail -1 "$log" | grep -qE "Listening|Typing" || return
         sleep 0.1
     done
 }
-words=${WORDS:-yellow lamps would light up.*of the brothel}
+words=${WORDS:-yellow lamps would light up.*of the brothels}
 
 check "asks the desktop for both shortcuts" "dictate CTRL.*hands-free CTRL" "$(grep bound "$work/portal.log" | tr '\n' ' ')"
 key dictate true; sleep 0.4; say "$speech"; key dictate false; sleep 0.3; quiet; sleep 0.3

@@ -6,17 +6,24 @@ use crate::{
     speech::Job,
 };
 use cpal::{
-    Data, ErrorKind, FromSample, Sample, SampleFormat, SizedSample, Stream,
+    Data, ErrorKind, FromSample, Host, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
+    StreamInstant,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
 use std::{
-    sync::mpsc::{Sender, channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Sender, channel},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-/// People let go of the keys on the last syllable, and sound is still on its way in.
-const TAIL: Duration = Duration::from_millis(120);
+/// People let go of the keys on the last syllable.
+const TAIL: Duration = Duration::from_millis(80);
+/// Sound takes time to arrive, from milliseconds to most of a second. It is waited for, up
+/// to this long.
+const LATEST: Duration = Duration::from_millis(1000);
 
 pub enum Command {
     Start(Id, String),
@@ -24,8 +31,36 @@ pub enum Command {
     Drop(Id),
 }
 
+/// PipeWire and PulseAudio answer within milliseconds when asked directly. Through ALSA,
+/// their sound can come most of a second late.
+fn host() -> Host {
+    #[cfg(target_os = "linux")]
+    if let Ok(host) = cpal::host_from_id(cpal::HostId::PulseAudio) {
+        return host;
+    }
+    cpal::default_host()
+}
+
+/// An open microphone, and how far its sound has come in.
+struct Recording {
+    id: Id,
+    stream: Stream,
+    heard_until: Arc<Mutex<Option<StreamInstant>>>,
+}
+
+impl Recording {
+    /// Returns when everything up to now has been heard.
+    fn catch_up(&self) {
+        let wanted = self.stream.now() + TAIL;
+        let end = Instant::now() + LATEST;
+        while Instant::now() < end && self.heard_until.lock().unwrap().is_none_or(|t| t < wanted) {
+            thread::sleep(Duration::from_millis(4));
+        }
+    }
+}
+
 pub fn microphones() -> Vec<String> {
-    let names = cpal::default_host().input_devices().map(|devices| {
+    let names = host().input_devices().map(|devices| {
         devices.filter_map(|d| Some(d.description().ok()?.name().to_string())).collect()
     });
     let mut names: Vec<String> = names.unwrap_or_default();
@@ -39,27 +74,24 @@ pub fn spawn(events: Sender<Event>, speech: Sender<Job>) -> Sender<Command> {
     thread::Builder::new()
         .name("microphone".into())
         .spawn(move || {
-            let mut open: Option<(Id, Stream)> = None;
+            let mut open: Option<Recording> = None;
             while let Ok(command) = commands.recv() {
                 match command {
                     Command::Start(id, name) => {
                         open = None;
                         match record(id, &name, events.clone(), speech.clone()) {
-                            Ok(stream) => open = Some((id, stream)),
+                            Ok(recording) => open = Some(recording),
                             Err(why) => _ = events.send(Event::CaptureFailed(id, why)),
                         }
                     }
                     Command::Finish(id) => {
-                        if open.as_ref().is_some_and(|(current, _)| *current == id) {
-                            thread::sleep(TAIL);
-                            open = None;
+                        if let Some(recording) = open.take_if(|open| open.id == id) {
+                            recording.catch_up();
                         }
                         _ = speech.send(Job::End(id));
                     }
                     Command::Drop(id) => {
-                        if open.as_ref().is_some_and(|(current, _)| *current == id) {
-                            open = None;
-                        }
+                        open.take_if(|open| open.id == id);
                         _ = speech.send(Job::Drop(id));
                     }
                 }
@@ -75,8 +107,8 @@ fn record(
     name: &str,
     events: Sender<Event>,
     speech: Sender<Job>,
-) -> Result<Stream, String> {
-    let host = cpal::default_host();
+) -> Result<Recording, String> {
+    let host = host();
     let device = if name.is_empty() {
         host.default_input_device().ok_or("No microphone found.")?
     } else {
@@ -89,17 +121,30 @@ fn record(
     let (format, rate) = (config.sample_format(), config.sample_rate());
     let channels = usize::from(config.channels()).max(1);
 
+    #[allow(unused_mut)]
+    let mut config: StreamConfig = config.into();
+    // Without a size, PulseAudio picks one that is far too big for this.
+    #[cfg(target_os = "linux")]
+    if host.id() == cpal::HostId::PulseAudio {
+        config.buffer_size = cpal::BufferSize::Fixed(rate / 50);
+    }
+
+    let heard_until = Arc::new(Mutex::new(None));
+    let until = Arc::clone(&heard_until);
     let failed = events.clone();
     let mut started = false;
     let stream = device
         .build_input_stream_raw(
-            config.into(),
+            config,
             format,
-            move |data, _| {
+            move |data, info| {
                 if !std::mem::replace(&mut started, true) {
                     _ = events.send(Event::CaptureStarted(id));
                 }
-                _ = speech.send(Job::Audio(id, rate, mono(data, channels)));
+                let samples = mono(data, channels);
+                let length = Duration::from_secs_f64(samples.len() as f64 / f64::from(rate));
+                _ = speech.send(Job::Audio(id, rate, samples));
+                *until.lock().unwrap() = Some(info.timestamp().capture + length);
             },
             move |error| {
                 use ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
@@ -112,7 +157,7 @@ fn record(
         )
         .map_err(|e| format!("The microphone can't be opened: {e}"))?;
     stream.play().map_err(|e| format!("The microphone can't be started: {e}"))?;
-    Ok(stream)
+    Ok(Recording { id, stream, heard_until })
 }
 
 fn mono(data: &Data, channels: usize) -> Vec<f32> {
