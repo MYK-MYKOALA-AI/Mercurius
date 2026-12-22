@@ -2,6 +2,8 @@
 
 Apple Silicon, macOS 26+, Swift 6.2 package manifest. CursusCore owns policy and cleanup rules; CursusVox/CursusPlatform adapt native APIs. Internal target names retain the project's CursusVox heritage.
 
+`apps/desktop` is the Linux and Windows app, in Rust. Its cleanup rules copy CursusCore's: after changing either, run the Swift and Rust tests that read `Tests/Shared/cleanup-cases.json`. See its README for the desktop tests.
+
 Target feature and fix PRs at `staging`. Review and test the exact staged candidate, then use a separate staging-to-main promotion PR. Do not directly push features to `main`; recheck the candidate after changes. Follow CONTRIBUTING.md for evidence and release boundaries.
 
 Run `swift test --jobs 2 --no-parallel`, `python3 Tests/ScriptTests/public_export.test.py`, `python3 Tests/ScriptTests/build.test.py`, `python3 Tests/ScriptTests/site.test.py`, `python3 Tests/ScriptTests/input_safety.test.py` and `python3 scripts/check-public.py`. Use the existing build script with your own Apple signing identity. Do not install, launch a diagnostic mode or change a contributor's settings as part of tests.

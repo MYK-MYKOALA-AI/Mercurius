@@ -14,6 +14,8 @@ Mercurius is an open-source Mac dictation app from [MyKoala](https://mykoala.com
 
 *Website design preview. The live site carries the current publication-status wording; this image is not a native-app demo.*
 
+An early version for [Linux and Windows](apps/desktop/README.md) is in `apps/desktop`. It is a separate app with fewer features.
+
 ## What it does
 
 As you speak, Koa and a waveform appear beside the live words. The popup stays put when you move the mouse. Mercurius keeps the detected text box clear. If the editor fills the screen, the popup moves to the edge away from the line you're typing on, or hides when that line can't be found. On release, Mercurius transcribes the recording, applies your cleanup choices and tries to paste the final text into the focused editor. If it cannot paste, check Activity for recovery options.

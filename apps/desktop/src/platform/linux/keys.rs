@@ -1,0 +1,263 @@
+//! The keyboard on X11: hears the shortcut whatever window is in front, and presses the
+//! paste keys.
+
+use crate::{
+    chord::{Chord, Key, Shortcut},
+    policy::Event,
+};
+use std::{
+    sync::{Arc, Mutex, mpsc::Sender},
+    thread,
+    time::Duration,
+};
+use x11rb::{
+    CURRENT_TIME, NONE,
+    connection::Connection as _,
+    errors::ReplyError,
+    protocol::{
+        Event as XEvent,
+        xinput::{self, ConnectionExt as _, KeyEventFlags, XIEventMask},
+        xproto::{self, AtomEnum, ConnectionExt as _, GrabMode, ModMask, Window},
+        xtest::ConnectionExt as _,
+    },
+    rust_connection::RustConnection,
+    wrapper::ConnectionExt as _,
+};
+
+const CONTROL_L: u32 = 0xffe3;
+const CONTROL_R: u32 = 0xffe4;
+const ALT_L: u32 = 0xffe9;
+const ALT_R: u32 = 0xffea;
+const SHIFT_L: u32 = 0xffe1;
+const ESCAPE: u32 = 0xff1b;
+const SPACE: u32 = 0x20;
+const INSERT: u32 = 0xff63;
+const SMALL_V: u32 = 0x76;
+
+/// Terminals use Ctrl+V for something else, so they get Shift+Insert.
+const TERMINALS: [&str; 17] = [
+    "alacritty",
+    "deepin-terminal",
+    "foot",
+    "ghostty",
+    "gnome-terminal",
+    "guake",
+    "kgx",
+    "kitty",
+    "konsole",
+    "ptyxis",
+    "st",
+    "terminator",
+    "tilix",
+    "urxvt",
+    "wezterm",
+    "xfce4-terminal",
+    "xterm",
+];
+
+/// The window that will get the text.
+#[derive(Clone, Copy)]
+pub struct Target {
+    pub client: Option<u32>,
+    pub terminal: bool,
+}
+
+/// The keys as they are laid out now: `keysyms[keycode - first]`.
+struct Layout {
+    first: u8,
+    keysyms: Vec<Vec<u32>>,
+}
+
+impl Layout {
+    fn read(conn: &RustConnection) -> Result<Self, ReplyError> {
+        let setup = conn.setup();
+        let (first, count) = (setup.min_keycode, setup.max_keycode - setup.min_keycode + 1);
+        let map = conn.get_keyboard_mapping(first, count)?.reply()?;
+        let per_key = usize::from(map.keysyms_per_keycode).max(1);
+        let keysyms = map.keysyms.chunks(per_key).map(<[u32]>::to_vec).collect();
+        Ok(Self { first, keysyms })
+    }
+    fn code(&self, keysym: u32) -> Option<u8> {
+        let at = self.keysyms.iter().position(|k| k.first() == Some(&keysym))?;
+        Some(self.first + at as u8)
+    }
+    fn key(&self, code: u32) -> Key {
+        let at = (code as usize).checked_sub(self.first.into());
+        let keysym = at.and_then(|at| self.keysyms.get(at)?.first());
+        match keysym.copied().unwrap_or_default() {
+            CONTROL_L => Key::Ctrl,
+            CONTROL_R => Key::RightCtrl,
+            ALT_L | ALT_R => Key::Alt,
+            SPACE => Key::Space,
+            ESCAPE => Key::Escape,
+            // Shift, locks, Super, Hyper and the keys that switch layouts.
+            0 | 0xffe1..=0xffee | 0xfe00..=0xfeff | 0xff7e | 0xff7f => Key::Quiet,
+            _ => Key::Other,
+        }
+    }
+}
+
+struct Shared {
+    conn: RustConnection,
+    root: Window,
+    layout: Mutex<Layout>,
+    chord: Mutex<Chord>,
+}
+
+#[derive(Clone)]
+pub struct Keys(Arc<Shared>);
+
+fn x11(error: impl std::fmt::Display) -> String {
+    format!("The desktop refused: {error}")
+}
+
+impl Keys {
+    pub fn listen(events: Sender<Event>, shortcut: Shortcut) -> Result<Self, String> {
+        let (conn, screen) =
+            x11rb::connect(None).map_err(|e| format!("No desktop to connect to: {e}"))?;
+        let root = conn.setup().roots[screen].root;
+        // From 2.1 on these events arrive even while another program has grabbed the keys.
+        let version = conn.xinput_xi_query_version(2, 2).map_err(x11)?.reply().map_err(x11)?;
+        if (version.major_version, version.minor_version) < (2, 1) {
+            return Err("This X server is too old to hear a shortcut.".into());
+        }
+        let mask = XIEventMask::RAW_KEY_PRESS | XIEventMask::RAW_KEY_RELEASE;
+        let masters =
+            xinput::EventMask { deviceid: xinput::Device::ALL_MASTER.into(), mask: vec![mask] };
+        conn.xinput_xi_select_events(root, &[masters]).map_err(x11)?.check().map_err(x11)?;
+        let layout = Mutex::new(Layout::read(&conn).map_err(x11)?);
+        let chord = Mutex::new(Chord::new(shortcut));
+        let shared = Arc::new(Shared { conn, root, layout, chord });
+        let listener = Arc::clone(&shared);
+        thread::Builder::new()
+            .name("shortcut".into())
+            .spawn(move || {
+                // Ends only when the desktop session does.
+                while let Ok(event) = listener.conn.wait_for_event() {
+                    if let Some(event) = listener.hear(event)
+                        && events.send(event).is_err()
+                    {
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(Self(shared))
+    }
+
+    pub fn set_shortcut(&self, shortcut: Shortcut) {
+        *self.0.chord.lock().unwrap() = Chord::new(shortcut);
+    }
+
+    pub fn catch_escape(&self, on: bool) {
+        self.0.grab(ESCAPE, on);
+    }
+
+    /// False if cancelled first. The shortcut's own keys would turn a paste into something else.
+    pub fn wait_until_up(&self, cancelled: &dyn Fn() -> bool) -> Result<bool, String> {
+        let conn = &self.0.conn;
+        let modifiers = conn.get_modifier_mapping().map_err(x11)?.reply().map_err(x11)?.keycodes;
+        // Eight rows: Shift, Lock, Control, then Mod1 to Mod5. A lock may stay on.
+        let row = (modifiers.len() / 8).max(1);
+        let codes: Vec<u8> = modifiers
+            .chunks(row)
+            .enumerate()
+            .filter(|(i, _)| *i != 1)
+            .flat_map(|(_, codes)| codes.iter().copied())
+            .filter(|&code| code != 0)
+            .collect();
+        loop {
+            if cancelled() {
+                return Ok(false);
+            }
+            let down = conn.query_keymap().map_err(x11)?.reply().map_err(x11)?.keys;
+            if !codes.iter().any(|&c| down[usize::from(c / 8)] & (1 << (c % 8)) != 0) {
+                return Ok(true);
+            }
+            thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    pub fn target(&self) -> Result<Target, String> {
+        let conn = &self.0.conn;
+        let focus = conn.get_input_focus().map_err(x11)?.reply().map_err(x11)?.focus;
+        // 0 and 1 mean "nothing" and "whatever is under the pointer".
+        let client = (focus > 1).then(|| focus & !conn.setup().resource_id_mask);
+        let class = self.active_class().unwrap_or_default();
+        let terminal = class.iter().any(|name| TERMINALS.contains(&name.as_str()));
+        Ok(Target { client, terminal })
+    }
+
+    fn active_class(&self) -> Option<Vec<String>> {
+        let conn = &self.0.conn;
+        let name = b"_NET_ACTIVE_WINDOW";
+        let active = conn.intern_atom(true, name).ok()?.reply().ok()?.atom;
+        let window = conn.get_property(false, self.0.root, active, AtomEnum::WINDOW, 0, 1).ok()?;
+        let window = window.reply().ok()?.value32()?.next().filter(|&w| w != NONE)?;
+        let class = AtomEnum::WM_CLASS;
+        let class = conn.get_property(false, window, class, AtomEnum::STRING, 0, 64).ok()?;
+        let class = String::from_utf8_lossy(&class.reply().ok()?.value).to_lowercase();
+        Some(class.split('\0').map(|name| name.trim_end_matches("-server").to_string()).collect())
+    }
+
+    pub fn paste(&self, target: Target) -> Result<(), String> {
+        let layout = self.0.layout.lock().unwrap();
+        // A layout with no V, such as Greek, gets Shift+Insert as well.
+        let letter = layout.code(SMALL_V).filter(|_| !target.terminal);
+        let keys = match letter {
+            Some(v) => layout.code(CONTROL_L).map(|control| (control, v)),
+            None => layout.code(SHIFT_L).zip(layout.code(INSERT)),
+        };
+        let (modifier, key) = keys.ok_or("This keyboard layout has no paste keys.")?;
+        let conn = &self.0.conn;
+        for (kind, code) in [
+            (xproto::KEY_PRESS_EVENT, modifier),
+            (xproto::KEY_PRESS_EVENT, key),
+            (xproto::KEY_RELEASE_EVENT, key),
+            (xproto::KEY_RELEASE_EVENT, modifier),
+        ] {
+            conn.xtest_fake_input(kind, code, CURRENT_TIME, NONE, 0, 0, 0).map_err(x11)?;
+        }
+        conn.sync().map_err(x11)
+    }
+}
+
+impl Shared {
+    fn hear(&self, event: XEvent) -> Option<Event> {
+        let (code, down) = match event {
+            XEvent::XinputRawKeyPress(e) if e.flags.contains(KeyEventFlags::KEY_REPEAT) => {
+                return None;
+            }
+            XEvent::XinputRawKeyPress(e) => (e.detail, true),
+            XEvent::XinputRawKeyRelease(e) => (e.detail, false),
+            XEvent::MappingNotify(_) => {
+                if let Ok(layout) = Layout::read(&self.conn) {
+                    *self.layout.lock().unwrap() = layout;
+                }
+                return None;
+            }
+            _ => return None,
+        };
+        let key = self.layout.lock().unwrap().key(code);
+        let event = self.chord.lock().unwrap().key(key, down);
+        // Space only belongs to the shortcut while the shortcut is held.
+        if let Some(Event::Held(held)) = event {
+            self.grab(SPACE, held);
+        }
+        event
+    }
+
+    /// Takes a key away from the app in front, or gives it back. If another program has
+    /// it already, that program keeps it and the shortcut still works.
+    fn grab(&self, keysym: u32, on: bool) {
+        let Some(code) = self.layout.lock().unwrap().code(keysym) else { return };
+        let (root, any) = (self.root, ModMask::ANY);
+        let sent = if on {
+            let mode = GrabMode::ASYNC;
+            self.conn.grab_key(false, root, any, code, mode, mode).map(|c| c.ignore_error())
+        } else {
+            self.conn.ungrab_key(code, root, any).map(|c| c.ignore_error())
+        };
+        _ = sent.and_then(|()| self.conn.flush());
+    }
+}
