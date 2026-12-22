@@ -46,10 +46,11 @@ import CursusCore
         #expect(spy.events == [1, 2, 3])
     }
 
-    @Test func interruptedListenerStaysPausedUntilManualRetry() {
-        let keys = GlobalKeys()
-        keys.pause()
-        #expect(keys.paused)
+    @Test func aListenerWithoutPermissionStaysPausedUntilManualRetry() {
+        let keys = GlobalKeys(permitted: { false })
+        keys.checkHealth()
+        keys.checkHealth()
+        #expect(keys.paused && !keys.mayStart)
         #expect(!keys.active)
         keys.resume()
         #expect(!keys.paused)
@@ -130,11 +131,15 @@ extension TapSafetyTests {
     }
 
     @Test func oneFailedHealthCheckDoesNotLatchAPause() {
-        let keys = GlobalKeys()
+        var clock = 100.0, losses = 0
+        let keys = GlobalKeys(permitted: { true }, now: { clock })
+        keys.unavailable = { losses += 1 }
         keys.checkHealth()
-        #expect(!keys.paused)
+        #expect(losses == 0 && keys.mayStart)
         keys.checkHealth()
-        #expect(keys.paused)
+        #expect(losses == 1 && !keys.paused && !keys.mayStart)
+        clock += 1
+        #expect(keys.mayStart)
     }
 
     @Test func onlyReturningFromKeyboardSetupOffersRearming() async {

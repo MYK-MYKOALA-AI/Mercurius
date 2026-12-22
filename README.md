@@ -60,7 +60,7 @@ If you have multiple identities, set `MERCURIUS_SIGNING_IDENTITY` to the fingerp
 3. For the global shortcut, enable **Accessibility** and **Input Monitoring** for Mercurius, one at a time. Accessibility also lets Mercurius paste. If macOS uses the Globe key for another action, set **Press 🌐 key to** to **Do Nothing** in Keyboard settings.
 4. Return to your editor and click a blank text field. Hold **Fn**, say a sentence, then release. With live preview enabled, the words update inside the popup while you speak. Check the final text in your editor.
 
-If a prompt does not appear, choose **Continue setup** when shown, then **Open Settings** beside the missing permission. Shortcuts pause during a request and while System Settings is in front. Return to the editor before testing. If the checklist shows **Keyboard shortcuts paused**, choose **Retry** or use **Record**.
+If a prompt does not appear, choose **Continue setup** when shown, then **Open Settings** beside the missing permission. Shortcuts pause during a request and while System Settings is in front. If you were dictating, Mercurius transcribes what you said and keeps it in Activity. Return to the editor before testing. If macOS stops the shortcut listener, Mercurius restarts it. If that keeps failing, the menu bar icon gets a slash and the checklist shows **Keyboard shortcuts paused**. Choose **Retry**.
 
 ## Update an existing install
 
