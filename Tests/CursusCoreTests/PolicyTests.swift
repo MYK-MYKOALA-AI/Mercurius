@@ -608,8 +608,10 @@ private func effects(_ actions: [Action]) -> [Effect] {
     let id = h.policy.activeGeneration!
     h.policy.send(.startupCompleted(id, h.ready, acquiredAdapter: true))
     h.policy.setListener(Listener())
-    #expect(!h.policy.isActive)
-    #expect(closes(h.policy.drainActions(), id))
+    #expect(h.policy.state == .finalizing && h.policy.activeGeneration == id)
+    h.policy.send(.final(id, "spoken words"))
+    #expect(h.policy.recovery?.text == "spoken words")
+    h.policy.cancel()
     #expect(h.policy.start(context: h.context))
     h.policy.stop()
     #expect(!h.policy.isActive)
@@ -981,4 +983,38 @@ private actor DeliveryGate {
     h.clock.now += 10
     #expect(h.policy.state == .recordingHeld)
     return id
+}
+
+// System Settings coming forward, or macOS stopping the key listener, takes the shortcut away.
+// It must not take the words away.
+@MainActor @Test func losingTheListenerFinishesDictationInsteadOfDiscardingIt() {
+    for mode in [Mode.held, .toggle] {
+        let h = Harness()
+        #expect(h.policy.offerRecovery("earlier words", expectedGeneration: h.policy.generation))
+        let id = h.begin(mode)
+        h.clock.now += 10
+        _ = h.policy.drainActions()
+        h.policy.setListener(Listener())
+        #expect(h.policy.state == .finalizing && h.policy.activeGeneration == id)
+        #expect(h.policy.drainActions().contains(.finalizeRequested(id, timed: false)))
+        #expect(h.policy.recovery?.text == "earlier words")
+        // A second loss while the text is on its way changes nothing.
+        h.policy.setListener(Listener())
+        #expect(h.policy.state == .finalizing)
+        h.policy.send(.final(id, "new words"))
+        #expect(h.policy.state == .delivering)
+        h.policy.setListener(Listener())
+        #expect(h.policy.state == .delivering && h.policy.recovery?.text == "new words")
+    }
+}
+
+@MainActor @Test func losingTheListenerBeforeCaptureStartsKeepsTheEarlierWords() {
+    let h = Harness()
+    #expect(h.policy.offerRecovery("earlier words", expectedGeneration: h.policy.generation))
+    h.policy.start(mode: .held, context: h.context)
+    let id = h.policy.activeGeneration!
+    h.policy.setListener(Listener())
+    #expect(!h.policy.isActive && closes(h.policy.drainActions(), id))
+    #expect(h.policy.recovery?.text == "earlier words")
+    #expect(h.policy.message == "Shortcuts off")
 }

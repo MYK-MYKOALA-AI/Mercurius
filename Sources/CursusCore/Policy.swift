@@ -115,11 +115,12 @@ import Foundation
     }
     public func setListener(_ value: Listener) {
         listener = value
-        if !value.selected {
-            if isActive { cancel(reason: "Global listener unavailable") }
-            forgetGesture()
-            status("Shortcuts off")
-        }
+        guard !value.selected else { return }
+        // Nobody can press stop any more, so finish with what was said. Work past
+        // capture needs no shortcut and carries on.
+        stop()
+        forgetGesture()
+        if !isActive { status("Shortcuts off") }
     }
     public static func validateBinding(_ value: String) -> Bool {
         value == Binding.fn.rawValue || value == Binding.controlOption.rawValue
