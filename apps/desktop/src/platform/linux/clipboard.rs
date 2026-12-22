@@ -320,7 +320,7 @@ impl Owner {
         }
         let Some(kinds) = self.convert(self.atoms.TARGETS)? else { return Ok(None) };
         let kinds: Vec<Atom> =
-            kinds.chunks_exact(4).map(|b| u32::from_ne_bytes(b.try_into().unwrap())).collect();
+            kinds.as_chunks::<4>().0.iter().map(|b| u32::from_ne_bytes(*b)).collect();
         for kind in [self.atoms.UTF8_STRING, self.atoms.PNG] {
             if kinds.contains(&kind) {
                 let bytes = self.convert(kind)?;
