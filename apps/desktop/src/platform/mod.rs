@@ -49,9 +49,11 @@ fn next_command<T>(
     mut wait: impl FnMut() -> Option<()>,
 ) -> Option<T> {
     loop {
-        wait()?;
-        if let Ok(command) = commands.try_recv() {
-            return Some(command);
+        // A previous paste may have consumed the wake while restoring the clipboard.
+        match commands.try_recv() {
+            Ok(command) => return Some(command),
+            Err(std::sync::mpsc::TryRecvError::Empty) => wait()?,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
         }
     }
 }
