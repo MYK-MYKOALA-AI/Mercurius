@@ -10,6 +10,7 @@ import Foundation
     // Shorter held taps are discarded: Fn was used for something else.
     public nonisolated static let minimumHeld: TimeInterval = 0.25
     public nonisolated static let startupLifetime: TimeInterval = 15
+    public nonisolated static let finalizationLifetime: TimeInterval = 15
     public private(set) var state: State = .idle
     public private(set) var generation: UInt64 = 0
     public private(set) var partialText = ""
@@ -44,6 +45,7 @@ import Foundation
         var captured = false
         var captureAt: TimeInterval?
         var stopAt: TimeInterval?
+        var recognized: (raw: String, vocabulary: Vocabulary)?
         var outcomes: [Outcome] = []
     }
     private enum Intent { case autoCopy, autoInsert, manualCopy, manualPaste }
@@ -318,8 +320,8 @@ import Foundation
             guard let s = session else { return }
             if (state == .startingHeld || state == .startingToggle), clock.now - s.startupAt >= Self.startupLifetime {
                 invalidate(clear: false, error: true, reason: "Recording setup timed out; check permissions and try again")
-            } else if let stop = s.stopAt, state == .finalizing, clock.now - stop >= 15 {
-                invalidate(clear: false, error: true, reason: "Finalization timed out; incomplete text cleared")
+            } else if let stop = s.stopAt, state == .finalizing, clock.now - stop >= Self.finalizationLifetime {
+                finalizationTimedOut(s)
             } else if let start = s.captureAt,
                       (state == .recordingHeld || state == .recordingToggle), clock.now - start >= 60 {
                 stop(timed: true)
@@ -352,19 +354,33 @@ import Foundation
             guard session?.id == id,
                   state == .recordingHeld || state == .recordingToggle || state == .finalizing else { return }
             if text.utf8.count <= Self.textLimit { partialText = text }
+        case let .recognizedSpeech(id, raw, vocabulary):
+            guard session?.id == id, state == .finalizing, let stop = session?.stopAt,
+                  clock.now - stop < Self.finalizationLifetime, raw.utf8.count <= Self.textLimit else { return }
+            session?.recognized = (raw, vocabulary)
         case let .recognitionFailed(id, reason):
             guard session?.id == id else { return }
             invalidate(clear: false, error: true, reason: reason)
-        case let .final(id, text): receiveFinal(id, text)
+        case let .final(id, text):
+            guard let s = session, s.id == id, s.captured, state == .finalizing else { return }
+            // The final callback can beat a delayed watchdog tick.
+            if let stop = s.stopAt, clock.now - stop >= Self.finalizationLifetime {
+                finalizationTimedOut(s)
+            } else {
+                receiveFinal(id, text)
+            }
         }
     }
-    private func receiveFinal(_ id: UInt64, _ text: String) {
-        guard session?.id == id, session?.captured == true, state == .finalizing else { return }
-        // A watchdog also applies when its tick callback was delayed.
-        if let stop = session?.stopAt, clock.now - stop >= 15 {
+    private func finalizationTimedOut(_ s: Session) {
+        actions.append(.saveTimedOutAudio(s.id))
+        guard let recognized = s.recognized else {
             invalidate(clear: false, error: true, reason: "Finalization timed out")
             return
         }
+        receiveFinal(s.id, TranscriptCleanup.rules(recognized.raw, vocabulary: recognized.vocabulary))
+    }
+    private func receiveFinal(_ id: UInt64, _ text: String) {
+        session?.recognized = nil
         actions.append(.closeAdapters(id))
         buffers.removeAll(); queuedAudioBytes = 0; partialText = ""
         if text.utf8.count > Self.textLimit {

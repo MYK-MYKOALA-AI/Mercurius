@@ -63,8 +63,9 @@ struct LocalSpeechReadiness {
     private(set) var cleanupContext = CleanupContext()
     private var recognizing: UInt64?
     func isFinalizing(_ generation: UInt64) -> Bool { recognizing == generation }
+    // A reference to the same bounded batch, released on close or timeout.
+    private var pendingAudio: AudioBatch?
     // Margin kept between cleanup and the policy's 15-second finalisation deadline.
-    static let finalizeLimit: TimeInterval = 15
     static let deliveryMargin: TimeInterval = 1
     // What happened to the latest recording, for History and the delivery log.
     // It holds transcript text, so it expires with the recovery window.
@@ -557,6 +558,7 @@ struct LocalSpeechReadiness {
         let stoppedAt = ProcessInfo.processInfo.systemUptime
         let context = cleanupContext
         recognizing = generation
+        if retention == .recoverable { pendingAudio = batch }
         recognitionTask = Task { [weak self] in
             guard let self else { return }
             defer { recognitionTask = nil; recognizing = nil; updated?() }
@@ -569,7 +571,7 @@ struct LocalSpeechReadiness {
                     at: ProcessInfo.processInfo.systemUptime, speechCost: engine == .cloud ? lastSpeechCost : nil,
                     speechModel: engine == .cloud ? lastSpeechModel : nil,
                     usageRecordingID: cleanupContext.recordingID, speechCredits: engine == .cloud && ScribeSpeech.isDirect(lastSpeechModel))
-                let left = Self.finalizeLimit - Self.deliveryMargin - (ProcessInfo.processInfo.systemUptime - stoppedAt)
+                let left = Policy.finalizationLifetime - Self.deliveryMargin - (ProcessInfo.processInfo.systemUptime - stoppedAt)
                 guard let text = await finishRecognized(facts, context: context, budget: left,
                     isCurrent: { self.valid(generation) }) else { return }
                 guard text.utf8.count <= Policy.textLimit else {
@@ -591,6 +593,11 @@ struct LocalSpeechReadiness {
                 }
             }
         }
+    }
+    func saveTimedOutAudio(_ generation: UInt64) {
+        guard admitted == generation, let batch = pendingAudio else { return }
+        pendingAudio = nil
+        _ = retainFailedAudio(batch)
     }
     // Command audio must never enter ordinary dictation recovery.
     func retainFailedAudio(_ batch: AudioBatch, outbox: AudioOutbox = .shared) -> Bool {
@@ -705,6 +712,9 @@ struct LocalSpeechReadiness {
                           isCurrent: () -> Bool) async -> String? {
         var facts = recognized
         facts.dictionaryCorrections = context.vocabulary?.appliedCorrections(in: facts.raw) ?? []
+        if retention == .recoverable, isCurrent() {
+            event?(.recognizedSpeech(facts.generation, facts.raw, context.vocabulary ?? Vocabulary(terms: [])))
+        }
         if isCurrent(), !facts.raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let cleanup {
             // Only an on-device fallback skips AI cleanup; a cloud backup (Scribe) still gets it.
             facts.cleanup = await cleanup(facts.raw, budget, facts.fallback != nil && facts.engine != .cloud, context)
@@ -736,6 +746,7 @@ struct LocalSpeechReadiness {
     func close(_ generation: UInt64) {
         guard admitted == generation else { return }
         admitted = nil
+        pendingAudio = nil
         running = false
         preview.end()
         // Retain owners until their SDK operation actually returns. A canceled

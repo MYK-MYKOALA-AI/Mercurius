@@ -337,9 +337,43 @@ private func effects(_ actions: [Action]) -> [Effect] {
     let h = Harness()
     let id = h.begin(); h.policy.stop()
     h.clock.now = 15
+    h.policy.send(.recognizedSpeech(id, "late speech", Vocabulary(terms: [])))
     h.policy.send(.final(id, "late without tick"))
     #expect(h.policy.state == .recoverableError)
     #expect(h.policy.recovery == nil)
+    #expect(h.policy.drainActions().contains(.saveTimedOutAudio(id)))
+}
+
+@MainActor @Test func timeoutSavesAudioBeforeCloseButEscapeDiscards() {
+    for escape in [false, true] {
+        let h = Harness()
+        let id = h.begin()
+        h.policy.stop()
+        h.policy.send(.partial(id, "unfinished preview"))
+        _ = h.policy.drainActions()
+        if escape {
+            h.policy.send(.recognizedSpeech(id, "discard these words", Vocabulary(terms: [])))
+            _ = h.policy.key(.escape(repeated: false), context: h.context)
+        }
+        h.clock.now = 15
+        h.policy.send(.tick)
+        h.policy.send(.tick)
+        let actions = h.policy.drainActions().filter { $0 == .saveTimedOutAudio(id) || $0 == .closeAdapters(id) }
+        let expected: [Action] = escape ? [.closeAdapters(id)] : [.saveTimedOutAudio(id), .closeAdapters(id)]
+        #expect(actions == expected)
+        #expect(h.policy.recovery == nil)
+    }
+}
+
+@MainActor @Test func delayedTickUsesOnlyWordsReadyBeforeTheDeadline() {
+    let h = Harness()
+    let id = h.begin()
+    h.policy.stop()
+    h.policy.send(.recognizedSpeech(id, "um first words", Vocabulary(terms: [])))
+    h.clock.now = 15
+    h.policy.send(.final(id, "late cleanup"))
+    #expect(h.policy.recovery?.text == "first words")
+    #expect(h.policy.drainActions().contains(.saveTimedOutAudio(id)))
 }
 
 @MainActor @Test func aggregateBufferCapAndRelease() {
