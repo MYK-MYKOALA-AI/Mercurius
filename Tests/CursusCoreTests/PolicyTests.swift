@@ -687,6 +687,20 @@ private func effects(_ actions: [Action]) -> [Effect] {
     #expect(h.commit(oldToken, result: .copied(attributableCounter: 11)) == nil)
 }
 
+@MainActor @Test func changedInputFinishesOnlyTheCurrentRecordingOnce() {
+    let h = Harness()
+    let id = h.begin(.held)
+    h.clock.now = Policy.minimumHeld
+    h.policy.send(.inputChanged(id + 1))
+    #expect(h.policy.state == .recordingHeld)
+    h.policy.send(.inputChanged(id))
+    h.policy.send(.inputChanged(id))
+    #expect(h.policy.drainActions().filter { $0 == .finalizeRequested(id, timed: false) }.count == 1)
+    h.policy.send(.final(id, "kept words"))
+    h.policy.send(.inputChanged(id))
+    #expect(h.policy.recovery?.text == "kept words")
+}
+
 @MainActor @Test func captureLimitFinalizesOnceAndIgnoresStaleGenerations() {
     let h = Harness()
     let id = h.begin()

@@ -148,6 +148,28 @@ private func fixture(rate: Double = 16_000, frames: UInt32 = 1600) throws -> AVA
     #expect(budget.highWater < AudioBudget.limit)
 }
 
+@Test func inputFormatChangePreservesOnlyTheOriginalRecording() throws {
+    let original = try fixture(rate: 48_000, frames: 4800)
+    let accumulator = try AudioAccumulator(source: original.format, budget: AudioBudget())
+    accumulator.append(original)
+    accumulator.append(try fixture(rate: 16_000))
+    #expect(accumulator.error == .device)
+    accumulator.append(original)
+    let batch = try accumulator.seal()
+    #expect(batch.frames == 1600)
+    #expect(!batch.durationLimitReached)
+}
+
+@Test func engineChangeStopsAcceptingSamplesEvenAtTheSameRate() throws {
+    let chunk = try fixture()
+    let accumulator = try AudioAccumulator(source: chunk.format, budget: AudioBudget())
+    accumulator.append(chunk)
+    accumulator.inputChanged()
+    accumulator.append(chunk)
+    #expect(accumulator.error == .device)
+    #expect(try accumulator.seal().frames == 1600)
+}
+
 @Test func sixtySecondBoundaryKeepsTheCompleteDeclaredSegment() throws {
     let chunk = try fixture(frames: 1024)
     let budget = AudioBudget()

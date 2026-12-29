@@ -533,6 +533,10 @@ struct LocalSpeechReadiness {
             return
         }
         if let error = audio.failure {
+            if error == .device, retention == .recoverable {
+                event?(.inputChanged(admitted))
+                return
+            }
             fail(admitted, error == .limit || error == .overflow
                 ? "Audio capacity exceeded; recording cancelled without a transcript"
                 : "Microphone or audio conversion failed; recording cancelled")
@@ -543,7 +547,7 @@ struct LocalSpeechReadiness {
         running = false
         preview.end()
         let batch: AudioBatch
-        do { batch = try audio.finish() }
+        do { batch = try audio.finish(allowInterruptedInput: retention == .recoverable) }
         catch {
             fail(generation, "Audio capture could not be finalized; no transcript was produced")
             return

@@ -154,10 +154,19 @@ final class AudioAccumulator: @unchecked Sendable {
             accepting = false
         }
     }
+    func inputChanged() {
+        lock.withLock {
+            guard accepting else { return }
+            accepting = false
+            failure = .device
+        }
+    }
     func seal() throws -> AudioBatch {
         try lock.withLock {
             accepting = false
-            if let failure { throw failure }
+            // A changed input was never fed to the original converter. Its
+            // buffered tail and the samples already converted are still valid.
+            if let failure, failure != .device { throw failure }
             if !durationLimited { try convert(nil, ending: true) }
             guard length > 0 else { throw AudioFailure.empty }
             pcm.frameLength = length
@@ -214,10 +223,9 @@ enum AudioTap {
     private var engine: AVAudioEngine?
     private var accumulator: AudioAccumulator?
     private var configurationObserver: NSObjectProtocol?
-    private var deviceChanged = false
     private var tapInstalled = false
     let budget = AudioBudget()
-    var failure: AudioFailure? { deviceChanged ? .device : accumulator?.error }
+    var failure: AudioFailure? { accumulator?.error }
     var durationLimitReached: Bool { accumulator?.durationLimitReached == true }
     var level: Float { tapInstalled ? accumulator?.level ?? 0 : 0 }
 
@@ -231,12 +239,10 @@ enum AudioTap {
         self.accumulator = accumulator
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.deviceChanged = true }
-        }
+        ) { [weak accumulator] _ in accumulator?.inputChanged() }
     }
     func start() throws {
-        guard let engine, let accumulator, !tapInstalled, !deviceChanged else {
+        guard let engine, let accumulator, !tapInstalled, accumulator.error == nil else {
             throw AudioFailure.device
         }
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024,
@@ -248,11 +254,11 @@ enum AudioTap {
         catch { close(); throw AudioFailure.device }
     }
     func setPreviewTap(_ tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?) { accumulator?.setTap(tap) }
-    func finish() throws -> AudioBatch {
+    func finish(allowInterruptedInput: Bool = false) throws -> AudioBatch {
         guard let accumulator else { throw AudioFailure.device }
         accumulator.setTap(nil)
         stopEngine()
-        if deviceChanged { close(); throw AudioFailure.device }
+        if !allowInterruptedInput, accumulator.error == .device { close(); throw AudioFailure.device }
         do {
             let batch = try accumulator.seal()
             self.accumulator = nil
@@ -271,7 +277,6 @@ enum AudioTap {
         accumulator?.cancel()
         stopEngine()
         accumulator = nil
-        deviceChanged = false
     }
 
     // One complete bounded batch is converted to the provider-discovered format.

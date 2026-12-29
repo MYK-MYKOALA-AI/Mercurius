@@ -1909,7 +1909,8 @@ import ServiceManagement
         watch(workspace, NSWorkspace.sessionDidResignActiveNotification, "Session resign cancelled session")
         watch(workspace, NSWorkspace.screensDidSleepNotification, "Screen sleep cancelled session")
         watch(DistributedNotificationCenter.default(), Notification.Name("com.apple.screenIsLocked"), "Screen lock cancelled session")
-        watch(.default, AVCaptureDevice.wasDisconnectedNotification, "Microphone disconnected")
+        // NativeAudio observes its own engine. A camera or unused microphone
+        // disconnecting must not cancel dictation or an in-flight delivery.
         let token = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
                                            object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {

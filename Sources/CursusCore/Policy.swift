@@ -304,6 +304,9 @@ import Foundation
     }
     public func send(_ event: Event) {
         switch event {
+        case let .inputChanged(id):
+            guard session?.id == id, state == .recordingHeld || state == .recordingToggle else { return }
+            stop()
         case let .captureLimitReached(id):
             guard session?.id == id else { return }
             if state == .recordingHeld || state == .recordingToggle { stop(timed: true) }

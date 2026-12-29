@@ -180,6 +180,7 @@ public enum Action: Equatable, Sendable {
     case recoveryCleared
 }
 public enum Event: Sendable {
+    case inputChanged(UInt64)
     case captureLimitReached(UInt64)
     case startupCompleted(UInt64, Availability, acquiredAdapter: Bool)
     case startClipboardSample(UInt64, Int)
