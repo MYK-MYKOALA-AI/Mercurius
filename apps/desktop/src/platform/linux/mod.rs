@@ -43,7 +43,7 @@ impl Desktop for X11 {
         let target = self.keys.target()?;
         let keys = self.keys.clone();
         let guard = text.guard.clone();
-        self.clipboard.paste(text, target.client, target.terminal, move || {
+        self.clipboard.paste(text, target.client, target.paste.primary, move || {
             guard.press(keys.focus(), || keys.paste(target))
         })
     }

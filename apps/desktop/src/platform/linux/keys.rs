@@ -59,7 +59,13 @@ const TERMINALS: [&str; 17] = [
 #[derive(Clone, Copy)]
 pub struct Target {
     pub client: Option<u32>,
-    pub terminal: bool,
+    pub paste: PasteKeys,
+}
+
+#[derive(Clone, Copy)]
+pub struct PasteKeys {
+    pub primary: bool,
+    codes: Option<(u8, u8)>,
 }
 
 /// The keys as they are laid out now: `keysyms[keycode - first]`.
@@ -81,6 +87,15 @@ impl Layout {
         let at = self.keysyms.iter().position(|k| k.first() == Some(&keysym))?;
         Some(self.first + at as u8)
     }
+    fn paste(&self, terminal: bool) -> PasteKeys {
+        let letter = self.code(SMALL_V).filter(|_| !terminal);
+        let codes = match letter {
+            Some(v) => self.code(CONTROL_L).map(|control| (control, v)),
+            None => self.code(SHIFT_L).zip(self.code(INSERT)),
+        };
+        PasteKeys { primary: terminal, codes }
+    }
+
     fn key(&self, code: u32) -> Key {
         let at = (code as usize).checked_sub(self.first.into());
         let keysym = at.and_then(|at| self.keysyms.get(at)?.first());
@@ -190,7 +205,8 @@ impl Keys {
         let client = (focus > 1).then(|| focus & !conn.setup().resource_id_mask);
         let class = self.active_class().unwrap_or_default();
         let terminal = class.iter().any(|name| TERMINALS.contains(&name.as_str()));
-        Ok(Target { client, terminal })
+        let paste = self.0.layout.lock().unwrap().paste(terminal);
+        Ok(Target { client, paste })
     }
 
     fn active_class(&self) -> Option<Vec<String>> {
@@ -206,13 +222,7 @@ impl Keys {
     }
 
     pub fn paste(&self, target: Target) -> Result<(), String> {
-        let layout = self.0.layout.lock().unwrap();
-        // A layout with no V, such as Greek, gets Shift+Insert as well.
-        let letter = layout.code(SMALL_V).filter(|_| !target.terminal);
-        let keys = match letter {
-            Some(v) => layout.code(CONTROL_L).map(|control| (control, v)),
-            None => layout.code(SHIFT_L).zip(layout.code(INSERT)),
-        };
+        let keys = target.paste.codes;
         let (modifier, key) = keys.ok_or("This keyboard layout has no paste keys.")?;
         let conn = &self.0.conn;
         for (kind, code) in [
@@ -265,4 +275,16 @@ impl Shared {
         };
         _ = sent.and_then(|()| self.conn.flush());
     }
+}
+
+#[test]
+fn shift_insert_needs_primary_even_outside_terminals() {
+    let mut layout = Layout { first: 8, keysyms: vec![vec![SHIFT_L], vec![INSERT]] };
+    let paste = layout.paste(false);
+    assert_eq!(paste.codes, Some((8, 9)));
+    assert!(paste.primary);
+    layout.keysyms.extend([vec![CONTROL_L], vec![SMALL_V]]);
+    assert_eq!(layout.paste(false).codes, Some((10, 11)));
+    assert!(!layout.paste(false).primary);
+    assert!(layout.paste(true).primary);
 }
