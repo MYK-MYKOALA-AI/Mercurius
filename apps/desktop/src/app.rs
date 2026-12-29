@@ -2,7 +2,7 @@
 
 use crate::{
     audio, control,
-    platform::{self, Desktop, Text},
+    platform::{self, Desktop, PasteGuard, Text},
     policy::{Action, Delivery, Event, Id, Policy, Status},
     settings::{self, Settings},
     speech::{self, Job},
@@ -63,6 +63,7 @@ impl App {
             changed: changed(),
             settings,
             released: HashMap::new(),
+            targets: HashMap::new(),
             escape: false,
             last: Arc::clone(&last),
         };
@@ -124,6 +125,7 @@ struct Machine<S> {
     changed: Option<SystemTime>,
     settings: Settings,
     released: HashMap<Id, Instant>,
+    targets: HashMap<Id, usize>,
     /// Whether Escape is being kept from other apps.
     escape: bool,
     last: Last,
@@ -145,6 +147,11 @@ impl<S: Fn(Status)> Machine<S> {
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             };
+            if let Event::Heard(id, heard) = &event
+                && heard.as_ref().map_or(true, |text| text.trim().is_empty())
+            {
+                self.targets.remove(id);
+            }
             if let Event::Delivered(id, result) = &event {
                 let released = self.released.remove(id);
                 if let (Some(at), Ok(Delivery::Pasted | Delivery::Sent)) = (released, result) {
@@ -165,6 +172,9 @@ impl<S: Fn(Status)> Machine<S> {
     fn act(&mut self, action: Action) {
         match action {
             Action::StartCapture(id) => {
+                if let Some(window) = self.desktop.focus() {
+                    self.targets.insert(id, window);
+                }
                 let microphone = self.settings.microphone.clone();
                 _ = self.microphone.send(audio::Command::Start(id, microphone));
             }
@@ -173,13 +183,19 @@ impl<S: Fn(Status)> Machine<S> {
                 _ = self.microphone.send(audio::Command::Finish(id));
             }
             Action::Drop(id) => {
+                self.targets.remove(&id);
                 self.released.remove(&id);
                 self.dropped.lock().unwrap().insert(id);
                 _ = self.microphone.send(audio::Command::Drop(id));
             }
             Action::Deliver(id, text) => {
                 let restore_clipboard = self.settings.restore_clipboard;
-                _ = self.typist.send((id, Text { text, restore_clipboard }));
+                let dropped = Arc::clone(&self.dropped);
+                let guard = PasteGuard {
+                    window: self.targets.remove(&id),
+                    cancelled: Arc::new(move || dropped.lock().unwrap().contains(&id)),
+                };
+                _ = self.typist.send((id, Text { text, restore_clipboard, guard }));
             }
             Action::Show(status) => (self.show)(status),
         }

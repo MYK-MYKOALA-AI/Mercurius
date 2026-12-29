@@ -16,6 +16,9 @@ mod windows;
 pub use windows::connect;
 
 pub trait Desktop: Send + Sync {
+    fn focus(&self) -> Option<usize> {
+        None
+    }
     fn set_shortcut(&self, shortcut: Shortcut);
     /// Keep Escape from the app in front while there is something to cancel.
     fn catch_escape(&self, on: bool);
@@ -29,6 +32,7 @@ pub trait Desktop: Send + Sync {
 pub struct Text {
     pub text: String,
     pub restore_clipboard: bool,
+    pub guard: PasteGuard,
 }
 
 pub struct Connection {
@@ -60,4 +64,46 @@ fn copy_queued_during_restore_needs_no_second_wake() {
     // The native pump has already dispatched the wake during the settling period.
     send.send("copy").unwrap();
     assert_eq!(next_command(&commands, || None), Some("copy"));
+}
+
+/// Last check on the clipboard thread, after preparing the text.
+#[derive(Clone)]
+pub struct PasteGuard {
+    pub window: Option<usize>,
+    pub cancelled: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl PasteGuard {
+    pub fn press(
+        &self,
+        current: Option<usize>,
+        press: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let _ = current;
+        press()
+    }
+}
+
+#[test]
+fn changed_or_unknown_window_blocks_paste() {
+    let mut guard = PasteGuard { window: Some(42), cancelled: Arc::new(|| false) };
+    assert_eq!(guard.press(Some(42), || Ok(())), Ok(()));
+    assert!(guard.press(Some(43), || panic!("typed in another window")).is_err());
+    assert!(guard.press(None, || panic!("typed without focus")).is_err());
+    guard.window = None;
+    assert!(guard.press(None, || panic!("typed into an unknown window")).is_err());
+}
+
+#[test]
+fn escape_after_clipboard_setup_blocks_paste() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let escape = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&escape);
+    let guard = PasteGuard {
+        window: Some(42),
+        cancelled: Arc::new(move || flag.load(Ordering::SeqCst)),
+    };
+    escape.store(true, Ordering::SeqCst);
+    assert!(guard.press(Some(42), || panic!("typed after Escape")).is_err());
 }

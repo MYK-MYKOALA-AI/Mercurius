@@ -3,7 +3,7 @@
 //! the old contents back.
 
 use super::keys::press_paste;
-use crate::policy::Delivery;
+use crate::{platform::PasteGuard, policy::Delivery};
 use std::{
     cell::RefCell,
     sync::{
@@ -45,7 +45,7 @@ const SETTLE: Duration = Duration::from_millis(300);
 
 enum Command {
     Copy(String),
-    Paste { text: String, restore: bool },
+    Paste { text: String, restore: bool, guard: PasteGuard },
 }
 type Reply = Result<Delivery, String>;
 type Contents = Vec<(u32, Vec<u8>)>;
@@ -101,8 +101,8 @@ impl Clipboard {
         self.ask(Command::Copy(text.into())).map(|_| ())
     }
 
-    pub fn paste(&self, text: &str, restore: bool) -> Reply {
-        self.ask(Command::Paste { text: text.into(), restore })
+    pub fn paste(&self, text: &str, restore: bool, guard: PasteGuard) -> Reply {
+        self.ask(Command::Paste { text: text.into(), restore, guard })
     }
 }
 
@@ -163,11 +163,11 @@ fn run(window: HWND, commands: &Receiver<Command>, replies: &Sender<Reply>) {
             Command::Copy(text) => {
                 put(window, &[(TEXT, wide(&text))], true).map(|()| Delivery::Sent)
             }
-            Command::Paste { text, restore } => {
+            Command::Paste { text, restore, guard } => {
                 let kept = if restore { current(window).map(Some) } else { Ok(None) };
                 kept.and_then(|kept| {
                     before = kept.filter(|kept| !kept.is_empty());
-                    paste(window, &text)
+                    paste(window, &text, guard)
                 })
             }
         };
@@ -185,7 +185,7 @@ fn run(window: HWND, commands: &Receiver<Command>, replies: &Sender<Reply>) {
     }
 }
 
-fn paste(window: HWND, text: &str) -> Reply {
+fn paste(window: HWND, text: &str, guard: PasteGuard) -> Reply {
     let text = wide(text);
     PROMISE.set(Promise { text: text.clone(), asked: false });
     put(window, &[(TEXT, Vec::new())], true)?;
@@ -195,7 +195,7 @@ fn paste(window: HWND, text: &str) -> Reply {
         PROMISE.with_borrow_mut(|p| p.asked = false);
         put(window, &[(TEXT, Vec::new())], true)?;
     }
-    press_paste()?;
+    guard.press(super::foreground(), press_paste)?;
     if pump(PASTE, || PROMISE.with_borrow(|p| p.asked)) {
         return Ok(Delivery::Pasted);
     }

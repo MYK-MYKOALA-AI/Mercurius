@@ -20,7 +20,16 @@ struct Windows {
     clipboard: Clipboard,
 }
 
+fn foreground() -> Option<usize> {
+    // SAFETY: reads the foreground handle without dereferencing it.
+    let window = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+    (!window.0.is_null()).then_some(window.0 as usize)
+}
+
 impl Desktop for Windows {
+    fn focus(&self) -> Option<usize> {
+        foreground()
+    }
     fn set_shortcut(&self, shortcut: Shortcut) {
         self.keys.set_shortcut(shortcut);
     }
@@ -31,7 +40,7 @@ impl Desktop for Windows {
         if !keys::wait_until_up(cancelled) {
             return Ok(Delivery::Copied("Cancelled.".into()));
         }
-        self.clipboard.paste(&text.text, text.restore_clipboard)
+        self.clipboard.paste(&text.text, text.restore_clipboard, text.guard.clone())
     }
     fn copy(&self, text: &str) -> Result<(), String> {
         self.clipboard.copy(text)

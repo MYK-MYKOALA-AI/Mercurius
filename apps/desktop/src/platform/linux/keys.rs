@@ -178,6 +178,11 @@ impl Keys {
         }
     }
 
+    pub fn focus(&self) -> Option<usize> {
+        let focus = self.0.conn.get_input_focus().ok()?.reply().ok()?.focus;
+        (focus > 1 && focus != self.0.root).then_some(focus as usize)
+    }
+
     pub fn target(&self) -> Result<Target, String> {
         let conn = &self.0.conn;
         let focus = conn.get_input_focus().map_err(x11)?.reply().map_err(x11)?.focus;

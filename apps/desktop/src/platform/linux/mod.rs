@@ -27,6 +27,9 @@ struct X11 {
 }
 
 impl Desktop for X11 {
+    fn focus(&self) -> Option<usize> {
+        self.keys.focus()
+    }
     fn set_shortcut(&self, shortcut: Shortcut) {
         self.keys.set_shortcut(shortcut);
     }
@@ -39,7 +42,10 @@ impl Desktop for X11 {
         }
         let target = self.keys.target()?;
         let keys = self.keys.clone();
-        self.clipboard.paste(text, target.client, target.terminal, move || keys.paste(target))
+        let guard = text.guard.clone();
+        self.clipboard.paste(text, target.client, target.terminal, move || {
+            guard.press(keys.focus(), || keys.paste(target))
+        })
     }
     fn copy(&self, text: &str) -> Result<(), String> {
         self.clipboard.copy(text)
