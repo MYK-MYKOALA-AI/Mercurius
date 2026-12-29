@@ -12,7 +12,7 @@ public enum TranscriptCleanup {
     // other character comes back exactly as spoken.
     public static func rules(_ text: String, vocabulary: Vocabulary) -> String {
         // Code, commands, paths and quotes are left exactly as spoken.
-        if isTechnical(text) { return vocabulary.apply(text) }
+        if isTechnical(text, localRules: true) { return vocabulary.apply(text) }
         // A word (any run of non-space characters) and the whitespace before it.
         struct Piece {
             var gap: String, word: String
@@ -53,6 +53,9 @@ public enum TranscriptCleanup {
         }
         // A spaced hyphen may be a minus ("x - x"), so only a long dash marks a stutter.
         func isDash(_ piece: Piece) -> Bool { ["\u{2014}", "\u{2013}"].contains(piece.word) }
+        // A comma alone can join complete clauses or mark emphasis. Only
+        // collapse an unfinished fragment ("we, we", "I want to, I want to").
+        let unfinished: Set<String> = ["i", "we", "he", "she", "they", "the", "a", "an", "my", "our", "your", "to"]
         var sentence = [Int](repeating: 0, count: pieces.count), current = 0
         for index in pieces.indices {
             sentence[index] = current
@@ -70,6 +73,7 @@ public enum TranscriptCleanup {
                       first.dropLast().allSatisfy({ pieces[$0].trail.isEmpty }),
                       ["", ","].contains(pieces[first.upperBound - 1].trail) else { continue }
                 var next = first.upperBound, marked = pieces[next - 1].trail == ","
+                    && unfinished.contains(pieces[next - 1].core.lowercased())
                 while next < pieces.count, pieces[next].isFiller || isDash(pieces[next]) {
                     if pieces[next].trail.contains(where: sentenceEnd.contains) { break }
                     marked = true; next += 1
@@ -96,7 +100,7 @@ public enum TranscriptCleanup {
             let carried = String(pieces[index].trail.filter(pause.contains))
             let core = pieces[kept].core
             guard !carried.isEmpty, !pieces[kept].trail.contains(where: sentenceEnd.contains),
-                  !core.isEmpty, core.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "'" || $0 == "\u{2019}" })
+                  let last = core.last, last.isLetter || last.isNumber || last == "'" || last == "\u{2019}"
             else { continue }
             if pieces[kept].trail.hasSuffix(",") { pieces[kept].word.removeLast(); pieces[kept].trail.removeLast() }
             pieces[kept].word += carried; pieces[kept].trail += carried
@@ -704,11 +708,22 @@ public enum TranscriptCleanup {
         }.joined(separator: " ")
     }
     public static func isTechnical(_ text: String) -> Bool {
-        if text.contains(where: { $0.isNewline || "\t`$|&{}[]<>=\\/*#~^_;\"\u{201c}\u{201d}()".contains($0) }) { return true }
+        isTechnical(text, localRules: false)
+    }
+    // Keep the provider gate unchanged. Only the local pass can clean around
+    // prices and clock abbreviations. Shell variables and versions stay literal.
+    private static func isTechnical(_ text: String, localRules: Bool) -> Bool {
+        if text.contains(where: { $0.isNewline || "\t`|&{}[]<>=\\/*#~^_;\"\u{201c}\u{201d}()".contains($0) }) { return true }
         let proseSentence = text.first(where: { !$0.isWhitespace })?.isUppercase == true
             && text.trimmingCharacters(in: .whitespacesAndNewlines).last.map { ".!?".contains($0) } == true
             && text.split(whereSeparator: \.isWhitespace).count >= 4
         for piece in text.split(whereSeparator: \.isWhitespace) {
+            if localRules, piece.contains("$") || piece.contains(".") {
+                let bare = strippedTrailing(String(piece))
+                if ["a.m", "p.m"].contains(bare.lowercased())
+                    || bare.wholeMatch(of: /[$€£¥][0-9]+(,[0-9]{3})*(\.[0-9]{2})?/) != nil { continue }
+            }
+            if piece.contains("$") { return true }
             let word = Array(piece)
             for (index, c) in word.enumerated() where "'\u{2018}\u{2019}".contains(c) {
                 let inside = index > 0 && index < word.count - 1 && word[index - 1].isLetter && word[index + 1].isLetter

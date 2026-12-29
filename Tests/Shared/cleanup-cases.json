@@ -1,6 +1,71 @@
 {
   "cases" : [
     {
+      "heard" : "If you can, can you send it?",
+      "typed" : "If you can, can you send it?",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "What will be, will be.",
+      "typed" : "What will be, will be.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "When we win, we win together.",
+      "typed" : "When we win, we win together.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "It is very, very cold.",
+      "typed" : "It is very, very cold.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "I want to, I want to go.",
+      "typed" : "I want to go.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "Give me the, uh, the book.",
+      "typed" : "Give me the book.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "It is well-known, um.",
+      "typed" : "It is well-known.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "It costs $25, um, today.",
+      "typed" : "It costs $25, today.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "It costs $12.50, um.",
+      "typed" : "It costs $12.50.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "Meet at 3:30, um.",
+      "typed" : "Meet at 3:30.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "Meet at, uh, 3 p.m.",
+      "typed" : "Meet at, 3 p.m.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "echo $HOME, um.",
+      "typed" : "echo $HOME, um.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "Use $5.00/file, um.",
+      "typed" : "Use $5.00/file, um.",
+      "vocabulary" : "plain"
+    },
+    {
       "heard" : "super base",
       "typed" : "super base",
       "vocabulary" : "plain"
@@ -1272,7 +1337,7 @@
     },
     {
       "heard" : " go, go",
-      "typed" : " go",
+      "typed" : " go, go",
       "vocabulary" : "plain"
     },
     {
@@ -1937,7 +2002,7 @@
     },
     {
       "heard" : "BlueRiver   BlueRiver, BlueRiver!",
-      "typed" : "BlueRiver BlueRiver!",
+      "typed" : "BlueRiver   BlueRiver, BlueRiver!",
       "vocabulary" : "plain"
     },
     {
@@ -2742,7 +2807,7 @@
     },
     {
       "heard" : "café 2, hmm? like, base, base.",
-      "typed" : "café 2? like, base.",
+      "typed" : "café 2? like, base, base.",
       "vocabulary" : "plain"
     },
     {
@@ -3842,7 +3907,7 @@
     },
     {
       "heard" : "Um… want, want HMM? super a, api want.",
-      "typed" : "want HMM? super a, api want.",
+      "typed" : "want, want HMM? super a, api want.",
       "vocabulary" : "plain"
     },
     {
@@ -5532,7 +5597,7 @@
     },
     {
       "heard" : " go, go",
-      "typed" : " go",
+      "typed" : " go, go",
       "vocabulary" : "personal"
     },
     {
@@ -6197,7 +6262,7 @@
     },
     {
       "heard" : "BlueRiver   BlueRiver, BlueRiver!",
-      "typed" : "BlueRiver BlueRiver!",
+      "typed" : "BlueRiver   BlueRiver, BlueRiver!",
       "vocabulary" : "personal"
     },
     {
@@ -7002,7 +7067,7 @@
     },
     {
       "heard" : "café 2, hmm? like, base, base.",
-      "typed" : "café 2? like, BASE.",
+      "typed" : "café 2? like, BASE, BASE.",
       "vocabulary" : "personal"
     },
     {
@@ -8102,7 +8167,7 @@
     },
     {
       "heard" : "Um… want, want HMM? super a, api want.",
-      "typed" : "want HMM? super a, api want.",
+      "typed" : "want, want HMM? super a, api want.",
       "vocabulary" : "personal"
     },
     {

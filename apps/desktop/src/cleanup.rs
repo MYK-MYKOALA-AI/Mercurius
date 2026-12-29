@@ -71,7 +71,7 @@ fn is_filler(core: &str) -> bool {
 
 pub fn clean(text: &str, vocabulary: &Vocabulary) -> String {
     // Code, commands, paths and quotes are left exactly as spoken.
-    if is_technical(text) {
+    if technical_text(text, true) {
         return vocabulary.apply(text);
     }
     let (mut pieces, tail) = split(text);
@@ -154,7 +154,11 @@ fn find_twin(pieces: &[Piece], sentence: &[usize], start: usize, length: usize) 
     if !last.is_empty() && last != "," {
         return None;
     }
-    let (mut next, mut marked) = (start + length, last == ",");
+    // A comma alone can join clauses or mark emphasis. Require an unfinished fragment.
+    let unfinished = ["i", "we", "he", "she", "they", "the", "a", "an", "my", "our", "your", "to"];
+    let mut next = start + length;
+    let ending = first[length - 1].core.to_lowercase();
+    let mut marked = last == "," && unfinished.contains(&ending.as_str());
     while let Some(piece) = pieces.get(next).filter(|p| p.filler || is_long_dash(&p.word)) {
         if piece.ends_sentence() {
             break;
@@ -181,8 +185,7 @@ fn move_punctuation(pieces: &mut [Piece]) {
         let kept = &mut pieces[kept];
         if carried.is_empty()
             || kept.ends_sentence()
-            || kept.core.is_empty()
-            || !kept.core.chars().all(|c| c.is_alphanumeric() || is_apostrophe(c))
+            || !kept.core.ends_with(|c: char| c.is_alphanumeric() || is_apostrophe(c))
         {
             continue;
         }
@@ -230,9 +233,29 @@ fn join(pieces: &[Piece]) -> String {
 
 /// Reads as code, a command, a path or a quotation rather than prose.
 pub fn is_technical(text: &str) -> bool {
+    technical_text(text, false)
+}
+
+fn price_or_time(piece: &str) -> bool {
+    let bare = piece.trim_end_matches([',', '.', ':', '!', '?']);
+    if bare.eq_ignore_ascii_case("a.m") || bare.eq_ignore_ascii_case("p.m") {
+        return true;
+    }
+    let Some(amount) = bare.strip_prefix(['$', '€', '£', '¥']) else { return false };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let whole = match amount.split_once('.') {
+        Some((whole, cents)) if cents.len() == 2 && digits(cents) => whole,
+        Some(_) => return false,
+        None => amount,
+    };
+    let mut groups = whole.split(',');
+    groups.next().is_some_and(digits) && groups.all(|g| g.len() == 3 && digits(g))
+}
+
+fn technical_text(text: &str, local_rules: bool) -> bool {
     if has_any(
         text,
-        "\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}\t`$|&{}[]<>=\\/*#~^_;\"\u{201c}\u{201d}()",
+        "\n\r\u{b}\u{c}\u{85}\u{2028}\u{2029}\t`|&{}[]<>=\\/*#~^_;\"\u{201c}\u{201d}()",
     ) {
         return true;
     }
@@ -240,7 +263,10 @@ pub fn is_technical(text: &str) -> bool {
     let sentence = trimmed.starts_with(char::is_uppercase)
         && trimmed.ends_with(['.', '!', '?'])
         && text.split_whitespace().count() >= 4;
-    text.split_whitespace().any(|word| technical_word(word, sentence))
+    text.split_whitespace().any(|word| {
+        let literal = local_rules && price_or_time(word);
+        !literal && (word.contains('$') || technical_word(word, sentence))
+    })
 }
 
 fn technical_word(piece: &str, sentence: bool) -> bool {
