@@ -193,14 +193,30 @@ impl<S: Fn(Status)> Machine<S> {
         }
         self.changed = changed;
         match Settings::load() {
-            Ok(settings) if settings != self.settings => {
-                self.desktop.set_shortcut(settings.shortcut);
-                _ = self.speech.send(Job::Settings(Box::new(settings.clone())));
-                self.settings = settings;
+            Ok(settings) => {
+                if settings.shortcut != self.settings.shortcut {
+                    self.desktop.set_shortcut(settings.shortcut);
+                }
+                apply_settings(&mut self.settings, settings, &self.speech);
             }
-            Ok(_) => {}
             // The settings in use stay as they are.
             Err(why) => (self.show)(Status::Problem(why)),
         }
     }
+}
+
+fn apply_settings(current: &mut Settings, settings: Settings, speech: &Sender<Job>) {
+    if settings != *current {
+        _ = speech.send(Job::Settings(Box::new(settings.clone())));
+        *current = settings;
+    }
+}
+
+#[test]
+fn first_download_retries_speech_with_unchanged_settings() {
+    let (speech, jobs) = channel();
+    let mut current = Settings::default();
+    // The settings window saves the same values after downloading the default model.
+    apply_settings(&mut current, Settings::default(), &speech);
+    assert!(matches!(jobs.try_recv(), Ok(Job::Settings(settings)) if *settings == current));
 }
