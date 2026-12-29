@@ -151,12 +151,13 @@ extern "system" fn answer(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> L
 fn run(window: HWND, commands: &Receiver<Command>, replies: &Sender<Reply>) {
     let mut message = MSG::default();
     // SAFETY: the usual message loop.
-    while unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
-        if message.message != WM_APP {
-            unsafe { DispatchMessageW(&message) };
-            continue;
+    while let Some(command) = super::super::next_command(commands, || {
+        if !unsafe { GetMessageW(&mut message, None, 0, 0) }.as_bool() {
+            return None;
         }
-        let Ok(command) = commands.try_recv() else { continue };
+        unsafe { DispatchMessageW(&message) };
+        Some(())
+    }) {
         let mut before = None;
         let reply = match command {
             Command::Copy(text) => {

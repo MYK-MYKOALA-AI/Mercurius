@@ -143,12 +143,11 @@ struct Owner {
 impl Owner {
     /// Answers other apps for as long as this one runs: what was put back is served from here.
     fn run(mut self, commands: &Receiver<Command>, replies: &Sender<Reply>) {
-        while let Ok(event) = self.conn.wait_for_event() {
-            if !matches!(&event, Event::ClientMessage(e) if e.type_ == self.atoms.MERCURIUS) {
-                self.answer(&event);
-                continue;
-            }
-            let Ok(command) = commands.try_recv() else { continue };
+        while let Some(command) = super::super::next_command(commands, || {
+            let event = self.conn.wait_for_event().ok()?;
+            self.answer(&event);
+            Some(())
+        }) {
             let mut before = None;
             let mut mine: Box<dyn Fn(Window) -> bool> = Box::new(|_| true);
             let reply = match command {

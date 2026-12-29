@@ -38,3 +38,26 @@ pub struct Connection {
 }
 
 pub type Connect = fn(Sender<Event>, Shortcut) -> Result<Connection, String>;
+
+/// Wait for a clipboard command, servicing native events on the owner thread.
+fn next_command<T>(
+    commands: &std::sync::mpsc::Receiver<T>,
+    mut wait: impl FnMut() -> Option<()>,
+) -> Option<T> {
+    loop {
+        wait()?;
+        if let Ok(command) = commands.try_recv() {
+            return Some(command);
+        }
+    }
+}
+
+#[test]
+fn copy_queued_during_restore_needs_no_second_wake() {
+    let (send, commands) = std::sync::mpsc::channel();
+    send.send("paste").unwrap();
+    assert_eq!(next_command(&commands, || Some(())), Some("paste"));
+    // The native pump has already dispatched the wake during the settling period.
+    send.send("copy").unwrap();
+    assert_eq!(next_command(&commands, || None), Some("copy"));
+}
