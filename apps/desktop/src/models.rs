@@ -6,7 +6,7 @@ use sherpa_onnx::{OfflineRecognizerConfig, OfflineTransducerModelConfig};
 use std::{
     fs::{self, File},
     io::{self, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
@@ -70,7 +70,11 @@ impl Model {
     }
 
     pub fn is_installed(&self) -> bool {
-        self.files.iter().all(|f| folder().join(self.archive).join(f).is_file())
+        self.installed_in(&folder())
+    }
+
+    fn installed_in(&self, root: &Path) -> bool {
+        self.files.iter().all(|f| root.join(self.archive).join(f).is_file())
     }
 
     pub(crate) fn config(&self) -> OfflineRecognizerConfig {
@@ -104,13 +108,22 @@ impl Model {
 
     /// Downloads, checks and unpacks. `progress` gets a share from 0 to 1.
     pub fn install(&self, progress: impl Fn(f32)) -> Result<(), String> {
-        self.fetch(progress).map_err(|e| format!("{} can't be downloaded: {e}", self.name))
+        let agent = client();
+        self.fetch(&folder(), progress, |url| {
+            Ok(agent.get(url).call().map_err(io::Error::other)?.into_body().into_reader())
+        })
+        .map_err(|e| format!("{} can't be downloaded: {e}", self.name))
     }
 
-    fn fetch(&self, progress: impl Fn(f32)) -> io::Result<()> {
-        fs::create_dir_all(folder())?;
+    fn fetch<R: Read>(
+        &self,
+        root: &Path,
+        progress: impl Fn(f32),
+        mut get: impl FnMut(&str) -> io::Result<R>,
+    ) -> io::Result<()> {
+        fs::create_dir_all(root)?;
         // Unpacked beside the others and moved in whole, so a stopped download is never used.
-        let work = folder().join(format!("{}.partial", self.archive));
+        let work = root.join(format!("{}.partial", self.archive));
         if work.exists() {
             fs::remove_dir_all(&work)?;
         }
@@ -118,8 +131,7 @@ impl Model {
         let packed = work.join("archive.tar.bz2");
 
         let url = format!("{RELEASES}/{}.tar.bz2", self.archive);
-        let mut body =
-            client().get(&url).call().map_err(io::Error::other)?.into_body().into_reader();
+        let mut body = get(&url)?;
         let (mut file, mut hash) = (File::create(&packed)?, Sha256::new());
         let (mut buffer, mut done) = (vec![0; 1 << 16], 0);
         loop {
@@ -139,7 +151,7 @@ impl Model {
         }
         tar::Archive::new(bzip2::read::BzDecoder::new(BufReader::new(File::open(&packed)?)))
             .unpack(&work)?;
-        let home = folder().join(self.archive);
+        let home = root.join(self.archive);
         if home.exists() {
             fs::remove_dir_all(&home)?;
         }
@@ -153,4 +165,43 @@ fn client() -> ureq::Agent {
     let tls =
         ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
     ureq::Agent::config_builder().tls_config(tls).build().into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parakeet_requests_a_pinned_encoder_and_rejects_wrong_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let model = &ALL[0];
+        let mut requested = String::new();
+        let result = model.fetch(
+            root.path(),
+            |_| {},
+            |url| {
+                requested = url.to_owned();
+                Ok(&b"truncated"[..])
+            },
+        );
+        assert!(result.is_err());
+        assert!(!model.installed_in(root.path()));
+        assert!(requested.ends_with(concat!(
+            "/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/",
+            "encoder.int8.onnx"
+        )));
+    }
+
+    #[test]
+    fn missing_or_empty_model_files_are_not_installed() {
+        let root = tempfile::tempdir().unwrap();
+        for model in &ALL {
+            let home = root.path().join(model.archive);
+            fs::create_dir(&home).unwrap();
+            for name in model.files {
+                fs::write(home.join(name), []).unwrap();
+            }
+            assert!(!model.installed_in(root.path()));
+        }
+    }
 }

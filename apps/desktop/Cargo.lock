@@ -2195,6 +2195,7 @@ dependencies = [
  "sha2",
  "sherpa-onnx",
  "tar",
+ "tempfile",
  "tokio",
  "toml",
  "tray-icon",
