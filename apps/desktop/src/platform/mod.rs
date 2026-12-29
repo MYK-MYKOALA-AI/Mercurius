@@ -100,10 +100,8 @@ fn escape_after_clipboard_setup_blocks_paste() {
 
     let escape = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&escape);
-    let guard = PasteGuard {
-        window: Some(42),
-        cancelled: Arc::new(move || flag.load(Ordering::SeqCst)),
-    };
+    let guard =
+        PasteGuard { window: Some(42), cancelled: Arc::new(move || flag.load(Ordering::SeqCst)) };
     escape.store(true, Ordering::SeqCst);
     assert!(guard.press(Some(42), || panic!("typed after Escape")).is_err());
 }
