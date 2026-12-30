@@ -1942,6 +1942,12 @@ import ServiceManagement
             smart: defaults.string(forKey: "cleanupStyle") != "strict")
     }
     private var currentRecoveryConfiguration: RecoveryConfiguration { globalRecordingConfiguration }
+    static func beginRetryProgress(_ pill: RecordingPill, now: TimeInterval) -> @MainActor (Bool) -> Void {
+        pill.show(.transcribing, now: now)
+        return { current in
+            if current, pill.content == .transcribing { pill.hide() }
+        }
+    }
     private func retryRecording(_ saved: AudioOutbox.Item, useCurrent: Bool = false) {
         guard retryTask == nil, !policy.isActive else { return }
         var item = saved
@@ -1954,17 +1960,25 @@ import ServiceManagement
         let startedAt = policy.generation
         let group = UUID(), vocab = vocabulary
         retryID += 1; let id = retryID
-        pill.show(.transcribing, now: ProcessInfo.processInfo.systemUptime)
+        let finishProgress = Self.beginRetryProgress(pill, now: ProcessInfo.processInfo.systemUptime)
         retryTask = Task { [weak self] in
             guard let self else { return }
-            defer { if retryID == id { retryTask = nil } }
+            @MainActor func current() -> Bool { retryID == id && policy.generation == startedAt && !policy.isActive }
+            @MainActor func failure(_ message: String) {
+                if current() && !quitting { pill.show(.failed(message), now: ProcessInfo.processInfo.systemUptime) }
+            }
+            defer {
+                finishProgress(current())
+                if retryID == id { retryTask = nil }
+            }
             let result = await speech.retry(item, oneStep: config.engine == .oneStep, recordingID: group, vocabulary: vocab)
             guard let result, !Task.isCancelled, !quitting else {
-                if !policy.isActive { pill.show(.failed(AudioOutbox.shared.problem ?? "Retry failed; recording remains available until expiry"), now: ProcessInfo.processInfo.systemUptime) }
+                if !Task.isCancelled { failure(AudioOutbox.shared.problem ?? "Retry failed; recording remains available until expiry") }
                 refreshHome(); return
             }
             let heard = result.text
-            guard !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, heard.utf8.count <= Policy.textLimit else { refreshHome(); return }
+            if Self.handleEmptyRetry(heard, failure: failure, refresh: { refreshHome() }) { return }
+            guard heard.utf8.count <= Policy.textLimit else { refreshHome(); return }
             var context = cleanupContext(); context.recordingID = group; context.savedConfiguration = config
             if useCurrent && config.engine == .local { context.localRetryGeneration = startedAt }
             context.style = config.smart ? .smart : .strict; context.oneStep = config.engine == .oneStep
@@ -1974,9 +1988,9 @@ import ServiceManagement
                 ?? CleanupOutcome(text: TranscriptCleanup.rules(heard, vocabulary: vocab), model: nil, millis: 0, note: "rules")
             guard !Task.isCancelled, !quitting else { return }
             let text = cleaned.text; let at = Date()
-            if Self.handleEmptyRetry(text, failure: { pill.show(.failed($0), now: ProcessInfo.processInfo.systemUptime) }, refresh: { refreshHome() }) { return }
+            if Self.handleEmptyRetry(text, failure: failure, refresh: { refreshHome() }) { return }
             guard text.utf8.count <= Policy.textLimit else {
-                pill.show(.failed("Retry result exceeded the text limit. The recording remains available until expiry."), now: ProcessInfo.processInfo.systemUptime); refreshHome(); return
+                failure("Retry result exceeded the text limit. The recording remains available until expiry."); refreshHome(); return
             }
             guard Date().timeIntervalSince(item.at) < AudioOutbox.lifetime else { refreshHome(); return }
             AudioOutbox.shared.discard(saved)
