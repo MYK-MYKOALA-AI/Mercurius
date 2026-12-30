@@ -155,10 +155,19 @@ fn find_twin(pieces: &[Piece], sentence: &[usize], start: usize, length: usize) 
         return None;
     }
     // A comma alone can join clauses or mark emphasis. Require an unfinished fragment.
-    let unfinished = ["i", "we", "he", "she", "they", "the", "a", "an", "my", "our", "your", "to"];
+    let unfinished = "i we he she they the a an my our your to and but or because if their";
+    let contractions = "i'm it's we're they're you're he's she's";
+    let subjects = ["i", "we", "you", "he", "she", "it", "they"];
     let mut next = start + length;
-    let ending = first[length - 1].core.to_lowercase();
-    let mut marked = last == "," && unfinished.contains(&ending.as_str());
+    let ending = first[length - 1].core.to_lowercase().replace('’', "'");
+    let after = next + length;
+    let restart = length > 1
+        && (start == 0 || sentence[start - 1] != sentence[start])
+        && subjects.contains(&first[0].core.to_lowercase().as_str())
+        && sentence.get(after) == Some(&sentence[start]);
+    let fragment = unfinished.split_whitespace().any(|s| s == ending)
+        || contractions.split_whitespace().any(|s| s == ending);
+    let mut marked = last == "," && (fragment || restart);
     while let Some(piece) = pieces.get(next).filter(|p| p.filler || is_long_dash(&p.word)) {
         if piece.ends_sentence() {
             break;
@@ -183,10 +192,8 @@ fn move_punctuation(pieces: &mut [Piece]) {
         let Some(kept) = last_kept.filter(|_| pieces[index].filler) else { continue };
         let carried: String = pieces[index].trail.chars().filter(|c| PAUSE.contains(*c)).collect();
         let kept = &mut pieces[kept];
-        if carried.is_empty()
-            || kept.ends_sentence()
-            || !kept.core.ends_with(|c: char| c.is_alphanumeric() || is_apostrophe(c))
-        {
+        let can_end = |c: char| c.is_alphanumeric() || is_apostrophe(c) || c == '%';
+        if carried.is_empty() || kept.ends_sentence() || !kept.core.ends_with(can_end) {
             continue;
         }
         if kept.trail.ends_with(',') {
