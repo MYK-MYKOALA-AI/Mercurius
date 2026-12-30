@@ -403,6 +403,14 @@ fn closed_shortcut_session_reports_loss_and_reconnects() {
 }
 
 #[test]
+fn present_portal_reports_binding_refusal() {
+    let (events, inbox) = channel();
+    supervise(&events, |_| Err("permission refused".into()));
+    let lost = matches!(inbox.try_recv(), Ok(Event::ShortcutLost(msg)) if msg.contains("toggle"));
+    assert!(lost);
+}
+
+#[test]
 fn unavailable_portal_leaves_initial_model_message_alone() {
     let (events, inbox) = channel();
     supervise(&events, |_| Err("missing portal".into()));
