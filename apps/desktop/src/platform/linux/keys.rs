@@ -181,7 +181,9 @@ impl Keys {
     }
 
     pub fn set_shortcut(&self, shortcut: Shortcut) {
-        *self.0.chord.lock().unwrap() = Chord::new(shortcut);
+        let mut chord = self.0.chord.lock().unwrap();
+        self.0.report(chord.reset());
+        *chord = Chord::new(shortcut);
     }
 
     pub fn catch_escape(&self, on: bool) {
@@ -289,6 +291,9 @@ impl Shared {
             XEvent::XinputRawKeyRelease(e) => (e.sourceid, e.detail, false),
             XEvent::MappingNotify(_) => {
                 if let Ok(layout) = Layout::read(&self.conn) {
+                    // Release the old Space keycode before replacing the layout.
+                    let mut chord = self.chord.lock().unwrap();
+                    self.report(chord.reset());
                     *self.layout.lock().unwrap() = layout;
                 }
                 return;

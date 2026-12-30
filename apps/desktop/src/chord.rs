@@ -73,8 +73,14 @@ impl Chord {
 
     /// Reconcile missed releases without treating a query as a new key press.
     pub fn reconcile(&mut self, down: impl Fn(Key) -> bool) -> Option<Event> {
-        let _ = down;
-        None
+        self.ctrl &= down(Key::Ctrl);
+        self.right_ctrl &= down(Key::RightCtrl);
+        self.alt &= down(Key::Alt);
+        let held = match self.shortcut {
+            Shortcut::CtrlAlt => (self.ctrl || self.right_ctrl) && self.alt,
+            Shortcut::RightCtrl => self.right_ctrl,
+        };
+        if self.held && !held { self.reset() } else { None }
     }
 
     /// The listener lost track (a lock screen, another session): nothing is down any more.
