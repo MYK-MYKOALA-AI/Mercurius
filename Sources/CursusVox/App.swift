@@ -1920,15 +1920,34 @@ import ServiceManagement
             }
         }
         tokens.append((workspace, token))
+        tokens += Self.observeDesktopChanges(workspace: workspace, distributed: DistributedNotificationCenter.default(),
+            keys: keys, retry: { [weak self] in self?.ensureShortcuts() },
+            attachPill: { [weak self] in self?.pill?.reattach() })
+    }
+    static func observeDesktopChanges(workspace: NotificationCenter, distributed: NotificationCenter,
+        keys: GlobalKeys, retry: @escaping @MainActor @Sendable () -> Void,
+        attachPill: @escaping @MainActor @Sendable () -> Void) -> [(NotificationCenter, NSObjectProtocol)] {
         // The pill can drop out of WindowServer across these while AppKit still calls it visible.
         let reattach: [(NotificationCenter, Notification.Name)] = [
             (workspace, NSWorkspace.didWakeNotification), (workspace, NSWorkspace.screensDidWakeNotification),
             (workspace, NSWorkspace.activeSpaceDidChangeNotification), (.default, NSApplication.didChangeScreenParametersNotification)]
-        for (center, name) in reattach {
-            let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.pill?.reattach() }
+        let returns: [(NotificationCenter, Notification.Name)] = [
+            (workspace, NSWorkspace.didWakeNotification), (workspace, NSWorkspace.screensDidWakeNotification),
+            (workspace, NSWorkspace.sessionDidBecomeActiveNotification),
+            (distributed, Notification.Name("com.apple.screenIsUnlocked"))]
+        let pillTokens = reattach.map { center, name in
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated { attachPill() }
             }
-            tokens.append((center, token))
+            return (center, token)
+        }
+        return pillTokens + returns.map { center, name in
+            let token = center.addObserver(forName: name, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    if keys.resumeAfterSessionReturn() { retry() }
+                }
+            }
+            return (center, token)
         }
     }
     // Retry processes text normally; delivery requires another explicit action. One retry at a time.

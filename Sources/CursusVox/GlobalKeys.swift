@@ -109,6 +109,12 @@ final class TapInput {
 
     func resume() { recovery.resume() }
 
+    func resumeAfterSessionReturn() -> Bool {
+        guard paused, !active, permitted() else { return false }
+        resume()
+        return true
+    }
+
     func enable() -> Bool {
         guard mayStart else { return false }
         close()
