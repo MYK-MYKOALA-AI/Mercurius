@@ -325,3 +325,10 @@ fn closed_shortcut_session_reports_loss_and_reconnects() {
     assert!(matches!(inbox.try_recv(), Ok(Event::ShortcutLost(_))));
     assert_eq!(attempts, 2);
 }
+
+#[test]
+fn unavailable_portal_leaves_initial_model_message_alone() {
+    let (events, inbox) = channel();
+    supervise(&events, |_| Err("missing portal".into()));
+    assert!(inbox.try_recv().is_err());
+}
