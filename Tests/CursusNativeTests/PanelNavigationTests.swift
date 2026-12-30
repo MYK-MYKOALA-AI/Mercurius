@@ -16,7 +16,7 @@ import Testing
         try #require(descendants(view).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == name || $0.title == name })
     }
 
-    private func renderPanel(_ panel: HomePanel, name: String) throws {
+    private func renderPanel(_ panel: HomePanel, name: String, reveal: NSView? = nil) throws {
         guard let dir = ProcessInfo.processInfo.environment["CURSUS_RENDER_UI"],
               let stage = ProcessInfo.processInfo.environment["CURSUS_RENDER_STAGE"] else { return }
         let host = NSWindow(contentRect: NSRect(origin: .zero, size: HomePanel.size),
@@ -24,6 +24,7 @@ import Testing
         let view = try root(panel)
         host.contentView = view
         view.layoutSubtreeIfNeeded()
+        if let reveal { reveal.scrollToVisible(reveal.bounds) }
         view.displayIfNeeded()
         let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
         view.cacheDisplay(in: view.bounds, to: rep)
@@ -44,6 +45,24 @@ import Testing
         #expect(!notice.isHiddenOrHasHiddenAncestor)
         panel.approvalFirstNotice = false
         #expect(notice.isHidden)
+    }
+
+    @Test func takeBacksAndCustomModelFollowCleanupAvailability() throws {
+        let panel = HomePanel(), view = try root(panel)
+        panel.select(.takeBacks)
+        let labels = descendants(view).compactMap { $0 as? NSTextField }
+        #expect(!labels.contains { $0.stringValue.contains("Needs Grok") })
+        try renderPanel(panel, name: "take-backs")
+        panel.select(.settings)
+        let use = try button("Use Model", in: view)
+        for (index, enabled, expected) in [(0, false, false), (2, true, false), (3, true, true)] {
+            panel.engine.selectItem(at: index)
+            panel.aiCleanup.state = enabled ? .on : .off
+            panel.refreshPrices()
+            #expect(use.isEnabled == expected)
+            #expect(panel.customModelField.isEnabled == expected)
+            if !enabled { try renderPanel(panel, name: "disabled", reveal: use) }
+        }
     }
 
     @Test func primaryNavigationHasThreeTabsAndDictionaryRemainsInSettings() throws {

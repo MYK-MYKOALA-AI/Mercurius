@@ -56,6 +56,7 @@ struct HistoryEntry: Equatable {
     }
     let cleanupStyle = NSPopUpButton(frame: .zero, pullsDown: false)
     let customModelField = NSTextField(string: "")
+    private lazy var useCustom = ActionButton(title: "Use Model") { [weak self] in self?.applyCustomModel() }
     let quickWordField = NSTextField(string: "")
     var saveCustomCleanupModel: ((String) -> Void)?
     var rerunCleanup: ((HistoryEntry) -> Void)?
@@ -688,7 +689,7 @@ struct HistoryEntry: Equatable {
         takeBackNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let saveRow = NSStackView(views: [save, reset, takeBackNote]); saveRow.orientation = .horizontal
         takeBackChips.orientation = .horizontal; takeBackChips.spacing = 6
-        let toggle = Card(switchRow("Drop words I take back", "Needs Grok and Clean up with AI.", dropTakeBacks),
+        let toggle = Card(switchRow("Drop words I take back", "Requires Clean up with AI.", dropTakeBacks),
                           inset: NSEdgeInsets(top: 2, left: 12, bottom: 2, right: 12))
         let stack = NSStackView(views: [intro, toggle, listLabel, scroll, saveRow, takeBackChips])
         stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 6
@@ -837,7 +838,6 @@ struct HistoryEntry: Equatable {
         customModelField.font = .systemFont(ofSize: 11.5); customModelField.controlSize = .small
         customModelField.target = self; customModelField.action = #selector(applyCustomModel)
         customModelField.setAccessibilityLabel("Custom OpenRouter cleanup model ID")
-        let useCustom = ActionButton(title: "Use Model") { [weak self] in self?.applyCustomModel() }
         useCustom.controlSize = .small
         let customStack = NSStackView(views: [customModelField, useCustom])
         customStack.orientation = .horizontal; customStack.spacing = 6; customStack.alignment = .centerY
@@ -1069,6 +1069,7 @@ struct HistoryEntry: Equatable {
         let cleanupActive = selected != 2 && aiCleanup.state == .on
         cleanupModel.isEnabled = cleanupActive
         customModelField.isEnabled = cleanupActive
+        useCustom.isEnabled = cleanupActive
         modelNote.setAccessibilityLabel("Cleanup model details")
         modelNote.toolTip = nil
         modelNote.setAccessibilityHelp(nil)
