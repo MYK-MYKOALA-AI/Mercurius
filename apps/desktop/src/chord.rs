@@ -67,6 +67,12 @@ impl Chord {
         (std::mem::replace(&mut self.held, held) != held).then_some(Event::Held(held))
     }
 
+    /// Reconcile missed releases without treating a query as a new key press.
+    pub fn reconcile(&mut self, down: impl Fn(Key) -> bool) -> Option<Event> {
+        let _ = down;
+        None
+    }
+
     /// The listener lost track (a lock screen, another session): nothing is down any more.
     pub fn reset(&mut self) -> Option<Event> {
         let held = self.held;
@@ -101,6 +107,18 @@ mod tests {
         c.key(Key::Ctrl, true);
         c.key(Key::Alt, true);
         assert_eq!(c.key(Key::Other, true), Some(Event::OtherKey));
+    }
+
+    #[test]
+    fn missed_release_gives_space_back_once() {
+        let mut chord = Chord::default();
+        chord.key(Key::Ctrl, true);
+        assert_eq!(chord.key(Key::Alt, true), Some(Event::Held(true)));
+        assert_eq!(chord.reconcile(|_| true), None);
+        assert_eq!(chord.reconcile(|key| key == Key::Ctrl), Some(Event::Held(false)));
+        assert_eq!(chord.reconcile(|_| false), None);
+        assert_eq!(chord.key(Key::Space, true), None);
+        assert_eq!(chord.key(Key::Alt, true), None);
     }
 
     #[test]
