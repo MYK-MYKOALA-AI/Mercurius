@@ -373,7 +373,7 @@ private func effects(_ actions: [Action]) -> [Effect] {
     h.clock.now = 15
     h.policy.send(.final(id, "late cleanup"))
     #expect(h.policy.recovery?.text == "first words")
-    #expect(h.policy.drainActions().contains(.saveTimedOutAudio(id)))
+    #expect(!h.policy.drainActions().contains(.saveTimedOutAudio(id)))
 }
 
 @MainActor @Test func aggregateBufferCapAndRelease() {

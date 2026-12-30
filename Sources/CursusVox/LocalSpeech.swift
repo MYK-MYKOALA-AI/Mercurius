@@ -630,10 +630,10 @@ extension NativeAudio: SpeechInput {}
             }
         }
     }
-    func saveTimedOutAudio(_ generation: UInt64) {
-        guard admitted == generation, let batch = pendingAudio else { return }
+    func saveTimedOutAudio(_ generation: UInt64) -> Bool {
+        guard admitted == generation, let batch = pendingAudio else { return false }
         pendingAudio = nil
-        _ = retainFailedAudio(batch)
+        return retainFailedAudio(batch)
     }
     // Command audio must never enter ordinary dictation recovery.
     func retainFailedAudio(_ batch: AudioBatch, outbox: AudioOutbox = .shared) -> Bool {
