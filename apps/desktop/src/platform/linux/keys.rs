@@ -118,6 +118,8 @@ struct Shared {
     root: Window,
     layout: Mutex<Layout>,
     chord: Mutex<Chord>,
+    echoes: Mutex<Echoes>,
+    xtest: Option<u16>,
 }
 
 #[derive(Clone)]
@@ -143,14 +145,23 @@ impl Keys {
         conn.xinput_xi_select_events(root, &[masters]).map_err(x11)?.check().map_err(x11)?;
         let layout = Mutex::new(Layout::read(&conn).map_err(x11)?);
         let chord = Mutex::new(Chord::new(shortcut));
-        let shared = Arc::new(Shared { conn, root, layout, chord });
+        let devices = conn.xinput_xi_query_device(xinput::Device::ALL).map_err(x11)?;
+        let xtest = devices
+            .reply()
+            .map_err(x11)?
+            .infos
+            .into_iter()
+            .find(|d| d.name == b"Virtual core XTEST keyboard")
+            .map(|d| d.deviceid);
+        let echoes = Mutex::default();
+        let shared = Arc::new(Shared { conn, root, layout, chord, echoes, xtest });
         let listener = Arc::clone(&shared);
         thread::Builder::new()
             .name("shortcut".into())
             .spawn(move || {
                 // Ends only when the desktop session does.
-                while let Ok(event) = listener.conn.wait_for_event() {
-                    if let Some(event) = listener.hear(event)
+                while let Ok((event, sequence)) = listener.conn.wait_for_event_with_sequence() {
+                    if let Some(event) = listener.hear(event, sequence)
                         && events.send(event).is_err()
                     {
                         return;
@@ -228,26 +239,29 @@ impl Keys {
         }
         let (modifier, key) = keys.codes.ok_or("This keyboard layout has no paste keys.")?;
         let conn = &self.0.conn;
+        let mut echoes = self.0.echoes.lock().unwrap();
         for (kind, code) in [
             (xproto::KEY_PRESS_EVENT, modifier),
             (xproto::KEY_PRESS_EVENT, key),
             (xproto::KEY_RELEASE_EVENT, key),
             (xproto::KEY_RELEASE_EVENT, modifier),
         ] {
-            conn.xtest_fake_input(kind, code, CURRENT_TIME, NONE, 0, 0, 0).map_err(x11)?;
+            let sent = conn.xtest_fake_input(kind, code, CURRENT_TIME, NONE, 0, 0, 0);
+            let sequence = sent.map_err(x11)?.sequence_number();
+            echoes.expect(sequence, code, kind == xproto::KEY_PRESS_EVENT);
         }
         conn.sync().map_err(x11)
     }
 }
 
 impl Shared {
-    fn hear(&self, event: XEvent) -> Option<Event> {
-        let (code, down) = match event {
+    fn hear(&self, event: XEvent, sequence: u64) -> Option<Event> {
+        let (source, code, down) = match event {
             XEvent::XinputRawKeyPress(e) if e.flags.contains(KeyEventFlags::KEY_REPEAT) => {
                 return None;
             }
-            XEvent::XinputRawKeyPress(e) => (e.detail, true),
-            XEvent::XinputRawKeyRelease(e) => (e.detail, false),
+            XEvent::XinputRawKeyPress(e) => (e.sourceid, e.detail, true),
+            XEvent::XinputRawKeyRelease(e) => (e.sourceid, e.detail, false),
             XEvent::MappingNotify(_) => {
                 if let Ok(layout) = Layout::read(&self.conn) {
                     *self.layout.lock().unwrap() = layout;
@@ -256,6 +270,10 @@ impl Shared {
             }
             _ => return None,
         };
+        let synthetic = Some(source) == self.xtest;
+        if self.echoes.lock().unwrap().consume(synthetic, sequence, code, down) {
+            return None;
+        }
         let key = self.layout.lock().unwrap().key(code);
         let event = self.chord.lock().unwrap().key(key, down);
         // Space only belongs to the shortcut while the shortcut is held.
@@ -290,4 +308,35 @@ fn shift_insert_needs_primary_even_outside_terminals() {
     assert_eq!(layout.paste(false).codes, Some((10, 11)));
     assert!(!layout.paste(false).primary);
     assert!(layout.paste(true).primary);
+}
+
+#[derive(Default)]
+struct Echoes {
+    pending: std::collections::VecDeque<(u64, u32, bool)>,
+}
+
+impl Echoes {
+    fn expect(&mut self, sequence: u64, code: u8, down: bool) {
+        if self.pending.len() == 16 {
+            self.pending.pop_front();
+        }
+        self.pending.push_back((sequence, code.into(), down));
+    }
+
+    fn consume(&mut self, synthetic: bool, sequence: u64, code: u32, down: bool) -> bool {
+        let _ = (synthetic, sequence, code, down);
+        false
+    }
+}
+
+#[test]
+fn only_the_matching_paste_echo_is_ignored() {
+    let mut echoes = Echoes::default();
+    echoes.expect(42, 55, true);
+    assert!(!echoes.consume(false, 42, 55, true));
+    assert!(!echoes.consume(true, 41, 55, true));
+    assert!(!echoes.consume(true, 42, 56, true));
+    assert!(!echoes.consume(true, 42, 55, false));
+    assert!(echoes.consume(true, 42, 55, true));
+    assert!(!echoes.consume(true, 42, 55, true));
 }
