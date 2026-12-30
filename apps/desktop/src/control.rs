@@ -93,8 +93,25 @@ mod imp {
     const NAME: PCWSTR = w!("Local\\Mercurius");
 
     pub fn is_running() -> bool {
-        // SAFETY: a constant name. The handle is closed when this copy ends, which is soon.
-        unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, NAME) }.is_ok()
+        running(NAME)
+    }
+
+    fn running(name: PCWSTR) -> bool {
+        // SAFETY: the name is a null-terminated string for this call.
+        unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) }.is_ok()
+    }
+
+    #[test]
+    fn settings_probe_does_not_keep_the_app_running() {
+        use windows::{Win32::Foundation::CloseHandle, core::HSTRING};
+
+        let name = HSTRING::from(format!("Local\\MercuriusTest{}", std::process::id()));
+        let marker = PCWSTR(name.as_ptr());
+        // SAFETY: name outlives both probes, and we close only the test handle.
+        let app = unsafe { CreateMutexW(None, false, marker) }.unwrap();
+        assert!(running(marker));
+        unsafe { CloseHandle(app) }.unwrap();
+        assert!(!running(marker));
     }
 
     pub fn serve(_: Sender<Event>) -> Result<(), String> {
