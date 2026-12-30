@@ -57,19 +57,23 @@ fn never_take_an_x_selection_too_large_to_serve_again() {
     assert!(!can_restore(LARGEST_KEPT + 1, usize::MAX));
 }
 
-fn formats(text: Atom, image: Atom) -> [Atom; 2] {
-    [text, image]
+fn preferred(offered: &[[u8; 4]], text: &[Atom], image: Atom) -> Option<Atom> {
+    text.iter().copied().chain([image]).find(|kind| offered.contains(&kind.to_ne_bytes()))
 }
 
 #[test]
 fn spreadsheet_offers_text_before_image() {
-    assert_eq!(formats(7, 8)[0], 7);
+    let offered = [8u32.to_ne_bytes(), 7u32.to_ne_bytes()];
+    assert_eq!(preferred(&offered, &[6, 7], 8), Some(7));
+    assert_eq!(preferred(&offered, &[6], 8), Some(8));
+    assert_eq!(preferred(&offered, &[6], 5), None);
 }
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
         CLIPBOARD, TARGETS, UTF8_STRING, TEXT, INCR, MERCURIUS,
         PLAIN: b"text/plain;charset=utf-8",
+        SIMPLE: b"text/plain",
         PNG: b"image/png",
         // Asks clipboard histories not to keep dictated text.
         SECRET: b"x-kde-passwordManagerHint",
@@ -388,13 +392,11 @@ impl Owner {
             return Ok(None);
         }
         let kinds = self.convert(selection, self.atoms.TARGETS)?.ok_or(KEEP)?;
-        for kind in formats(self.atoms.UTF8_STRING, self.atoms.PNG) {
-            if kinds.as_chunks::<4>().0.contains(&kind.to_ne_bytes()) {
-                let bytes = self.convert(selection, kind)?.ok_or(KEEP)?;
-                return Ok(Some(Contents { kind, bytes, dictated: false }));
-            }
-        }
-        Err(KEEP.into())
+        let a = self.atoms;
+        let text = [a.UTF8_STRING, a.PLAIN, a.SIMPLE, AtomEnum::STRING.into(), a.TEXT];
+        let kind = preferred(kinds.as_chunks::<4>().0, &text, a.PNG).ok_or(KEEP)?;
+        let bytes = self.convert(selection, kind)?.ok_or(KEEP)?;
+        Ok(Some(Contents { kind, bytes, dictated: false }))
     }
 
     fn convert(&mut self, selection: Atom, target: Atom) -> Result<Option<Vec<u8>>, String> {

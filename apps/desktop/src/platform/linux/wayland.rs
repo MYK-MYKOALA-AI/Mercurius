@@ -352,7 +352,7 @@ fn kept(selection: Selection) -> Result<Option<Saved>, String> {
 }
 
 fn preferred(types: &std::collections::HashSet<String>) -> paste::MimeType<'_> {
-    if types.iter().any(|s| s.starts_with("text/plain") || s == "UTF8_STRING") {
+    if types.iter().any(|s| wl_clipboard_rs::utils::is_text(s)) {
         paste::MimeType::Text
     } else if let Some(image) = types.iter().find(|s| s.starts_with("image/")) {
         paste::MimeType::Specific(image)
@@ -365,6 +365,8 @@ fn preferred(types: &std::collections::HashSet<String>) -> paste::MimeType<'_> {
 fn spreadsheet_keeps_text_when_an_image_is_also_offered() {
     let types = ["image/png", "text/plain;charset=utf-8"].map(String::from).into();
     assert_eq!(preferred(&types), paste::MimeType::Text);
+    let cells = ["image/png", "text/tab-separated-values"].map(String::from).into();
+    assert_eq!(preferred(&cells), paste::MimeType::Text);
 }
 
 fn read_saved(pipe: impl Read, limit: usize) -> Result<Vec<u8>, String> {
