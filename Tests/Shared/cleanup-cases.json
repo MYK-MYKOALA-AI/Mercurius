@@ -1931,8 +1931,8 @@
       "vocabulary" : "compounds"
     },
     {
-      "heard" : "Use git hub and you tube.",
-      "typed" : "Use GitHub and YouTube.",
+      "heard" : "Use git hub, you tube and snap chat.",
+      "typed" : "Use GitHub, YouTube and SnapChat.",
       "vocabulary" : "compounds"
     },
     {
@@ -8612,7 +8612,7 @@
     },
     "compounds" : {
       "replacements" : {},
-      "terms" : ["OneNote", "BigQuery", "NextStep", "PostHog", "FastAPI", "NewProjectPlan", "CleanUp", "LinkedIn", "StandUp", "PickUp", "TestFlight", "GitHub", "YouTube"]
+      "terms" : ["OneNote", "BigQuery", "NextStep", "PostHog", "FastAPI", "NewProjectPlan", "CleanUp", "LinkedIn", "StandUp", "PickUp", "TestFlight", "GitHub", "YouTube", "SnapChat"]
     },
     "explicit" : {
       "replacements" : {"one note" : "OneNote"},

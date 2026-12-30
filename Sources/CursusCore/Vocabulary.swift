@@ -54,7 +54,7 @@ public struct Vocabulary: Equatable, Sendable {
     // A shared, conservative list of common English words. Joining an ordinary
     // phrase requires an explicit replacement, even if its spelling is a term.
     private static let ordinaryWords = Set(String(decoding: PackageResources.OrdinaryWords_txt, as: UTF8.self)
-        .split(whereSeparator: \.isWhitespace).map(String.init))
+        .split(separator: "\n").dropFirst().flatMap { $0.split(separator: " ").map(String.init) })
 
     // Derives automatic split-word replacements for CamelCase/compound dictionary terms
     // ("CursusVox" -> "cursus vox", "FastAPI" -> "fast api", "PostHog" -> "post hog") so user-added terms

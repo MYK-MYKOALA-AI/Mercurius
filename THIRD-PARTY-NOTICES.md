@@ -55,9 +55,25 @@ Original Mercurius/Koa artwork uses CC BY 4.0, with trademark rights reserved. T
 
 ## Common English words
 
-`Sources/CursusCore/OrdinaryWords.txt` combines original entries with the alphabetic English words
-and inflections in ranks 1–1000 of the [Stenostories NGSL list](https://github.com/mkrnr/stenostories/blob/06338477d9e639a3e2a5fda6d3c491dd30bde528/lists/ngsl.tsv)
-([CC0 1.0](https://github.com/mkrnr/stenostories/blob/06338477d9e639a3e2a5fda6d3c491dd30bde528/LICENSE)).
-That list builds on the New General Service List by Browne, Culligan and Phillips.
-Mercurius lowercases and deduplicates words, adds everyday phrasal verbs and their inflections,
-and excludes api, git, hog, hub and tube to preserve split product names.
+The embedded list uses lowercase alphabetic ASCII entries from `final/english-words.10`
+in [SCOWL 2020.12.07](https://sourceforge.net/projects/wordlist/files/SCOWL/2020.12.07/).
+The release's Copyright file identifies the level 10 sources as the public-domain
+Moby Words II and UK English Wordlist with Frequency Classification. Mercurius
+adds original everyday words and inflections, sorts and deduplicates entries,
+and excludes api, git, hog, hub, snap and tube to preserve split product names.
+
+```
+The collective work is Copyright 2000-2018 by Kevin Atkinson as well
+as any of the copyrights mentioned below:
+
+  Copyright 2000-2018 by Kevin Atkinson
+
+  Permission to use, copy, modify, distribute and sell these word
+  lists, the associated scripts, the output created from the scripts,
+  and its documentation for any purpose is hereby granted without fee,
+  provided that the above copyright notice appears in all copies and
+  that both that copyright notice and this permission notice appear in
+  supporting documentation. Kevin Atkinson makes no representations
+  about the suitability of this array for any purpose. It is provided
+  "as is" without express or implied warranty.
+```
