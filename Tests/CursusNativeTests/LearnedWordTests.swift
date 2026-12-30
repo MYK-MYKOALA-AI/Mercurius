@@ -52,15 +52,6 @@ func commonWordsAreRecognisedByTheSpellChecker() {
     #expect(!CorrectionWatch.isCommonWord("qzxqzxqzx"))
 }
 
-@MainActor @Test func thePasteIsFoundEvenWhenTheCaretDoesNotSayWhere() {
-    #expect(CorrectionWatch.pastedStart(in: "Note: hello there", pasted: "hello there", caret: 17) == 6)
-    #expect(CorrectionWatch.pastedStart(in: "Note: hello there", pasted: "hello there", caret: 0) == 6)
-    #expect(CorrectionWatch.pastedStart(in: "Note: hello there", pasted: "hello there", caret: nil) == 6)
-    #expect(CorrectionWatch.pastedStart(in: "hi hi", pasted: "hi", caret: nil) == nil)
-    #expect(CorrectionWatch.pastedStart(in: "hi hi", pasted: "hi", caret: 5) == 3)
-    #expect(CorrectionWatch.pastedStart(in: "nothing", pasted: "hello", caret: nil) == nil)
-}
-
 @Test func missingOrInvalidCursorDoesNotBecomeACharacterIndex() {
     let text = "A🙂B"
     #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: -1, length: 0)) == nil)
@@ -70,4 +61,13 @@ func commonWordsAreRecognisedByTheSpellChecker() {
     #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 0, length: 0)) == 0)
     #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 3, length: 0)) == 2)
     #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 4, length: 0)) == 3)
+}
+
+@MainActor @Test func thePasteIsFoundEvenWhenTheCaretDoesNotSayWhere() {
+    #expect(CorrectionWatch.pastedStart(in: "Note: hello there", pasted: "hello there", caret: 17) == 6)
+    #expect(CorrectionWatch.pastedStart(in: "Note: hello there", pasted: "hello there", caret: 0) == 6)
+    #expect(CorrectionWatch.pastedStart(in: "Note: hello there", pasted: "hello there", caret: nil) == 6)
+    #expect(CorrectionWatch.pastedStart(in: "hi hi", pasted: "hi", caret: nil) == nil)
+    #expect(CorrectionWatch.pastedStart(in: "hi hi", pasted: "hi", caret: 5) == 3)
+    #expect(CorrectionWatch.pastedStart(in: "nothing", pasted: "hello", caret: nil) == nil)
 }

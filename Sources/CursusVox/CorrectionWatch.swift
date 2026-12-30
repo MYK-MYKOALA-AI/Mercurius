@@ -135,8 +135,9 @@ import CursusCore
     // AX counts UTF-16 units. A missing or invalid offset means no caret.
     nonisolated static func caret(in text: String, selected: CFRange) -> Int? {
         guard selected.length == 0, (0...text.utf16.count).contains(selected.location),
-              let range = Range(NSRange(location: selected.location, length: 0), in: text) else { return nil }
-        return text.distance(from: text.startIndex, to: range.lowerBound)
+              let index = String.Index(text.utf16.index(text.utf16.startIndex, offsetBy: selected.location), within: text)
+        else { return nil }
+        return text.distance(from: text.startIndex, to: index)
     }
 
     // Where the paste landed: right before the caret, or, in editors whose caret doesn't report
