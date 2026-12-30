@@ -61,7 +61,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -75,3 +75,40 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Installer and package tests
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B tests/archives.py
+          python3 -B tests/package.py
+          python3 -B tests/install.py
+      # The tests above use a stand-in for Cargo. These steps build and install
+      # with the real dependencies, using the documented commands.
+      - name: Install from source, then update from the package
+        if: runner.os == 'Linux'
+        run: |
+          (cd ../.. && python3 apps/desktop/scripts/install.py)
+          "$HOME/.local/bin/mercurius" --help | grep 'Mercurius:'
+          first=$(readlink "$HOME/.local/bin/mercurius")
+          sh scripts/package.sh
+          mkdir "$RUNNER_TEMP/package"
+          tar -xzf dist/mercurius-linux-x86_64.tar.gz -C "$RUNNER_TEMP/package"
+          (cd "$RUNNER_TEMP/package/mercurius-linux-x86_64" && python3 install.py)
+          test "$first" != "$(readlink "$HOME/.local/bin/mercurius")"
+          "$HOME/.local/bin/mercurius" --help | grep 'Mercurius:'
+      # Hosted Windows runners are administrators, which the installer refuses.
+      # Skip only that check. Build, notices, install and shortcut are real.
+      - name: Install from source
+        if: runner.os == 'Windows'
+        run: |
+          python - <<'PY'
+          import subprocess, sys
+          sys.path.insert(0, "scripts")
+          from deployment import current, install, locations
+          from release import build
+          install("windows", build)
+          base, launcher = locations("windows")
+          assert launcher.is_file() and current(base, launcher, "windows")
+          program = next(base.glob("version-*/mercurius.exe"))
+          text = subprocess.run([program, "--help"], capture_output=True, text=True, check=True).stdout
+          assert "Mercurius:" in text, text
+          PY

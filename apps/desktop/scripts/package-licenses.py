@@ -1,9 +1,28 @@
 """Copy native notices and Cargo's target-specific runtime dependency notices."""
 from pathlib import Path
 import json
+import re
 import shutil
 import subprocess
 import sys
+
+
+NOTICE_NAMES = ("LICENSE", "LICENCE", "UNLICENSE", "COPYING", "NOTICE", "COPYRIGHT")
+# Some crates leave their licence text in the repository. These texts apply
+# as written, without a per-project copyright line. MIT is not one of them.
+SHARED = {"Apache-2.0": "Apache-2.0.txt", "BSL-1.0": "BSL-1.0.txt"}
+# Terms that need every listed file. Recheck when the crate's licence changes.
+REVIEWED = {
+    ("epaint_default_fonts", "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0"): (
+        "Apache-2.0", ("Hack-Regular.txt", "OFL.txt", "UFL.txt", "egui-icons.txt",
+                       "emoji-icon-font-mit-license.txt")),
+}
+
+
+def shared_choice(licence):
+    """Pick a shared text only when the licence offers it on its own."""
+    choices = re.split(r"\s+OR\s+|/", licence or "")
+    return next((name for name in SHARED if name in choices), None)
 
 
 def required(source, destination):
@@ -51,14 +70,22 @@ def main(target, output):
         target_dir = rust / name
         target_dir.mkdir()
         notices = {p for p in folder.iterdir() if p.is_file() and
-                   p.name.upper().startswith(("LICENSE", "LICENCE", "COPYING", "NOTICE", "COPYRIGHT"))}
+                   p.name.upper().startswith(NOTICE_NAMES)}
         if package["license_file"]:
             notices.add(folder / package["license_file"])
+        entry = f"{name}  {package['license'] or 'See included licence file'}"
+        chosen, fonts = REVIEWED.get((package["name"], package["license"]), (None, ()))
+        notices.update(folder / "fonts" / font for font in fonts)
         if not notices:
-            raise SystemExit(f"No licence text found for {name}. Check the dependency before packaging.")
+            chosen = shared_choice(package["license"])
+            if not chosen:
+                raise SystemExit(f"No licence text found for {name}. Check the dependency before packaging.")
+        if chosen:
+            notices.add(source / SHARED[chosen])
+            entry += f" (used under {chosen})"
         for path in notices:
             required(path, target_dir)
-        entries.append(f"{name}  {package['license'] or 'See included licence file'}")
+        entries.append(entry)
     if not entries:
         raise SystemExit("No Rust runtime dependencies found")
     (rust / "INDEX.txt").write_text("\n".join(sorted(entries)) + "\n", encoding="utf-8")
