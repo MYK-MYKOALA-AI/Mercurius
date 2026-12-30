@@ -141,15 +141,25 @@ import Foundation
         consumedSpace = false
         gestureBlocked = false
     }
+    private func competingShortcut() {
+        gestureBlocked = true
+        if state == .startingHeld || state == .recordingHeld {
+            invalidate(clear: false, error: false, reason: "Held chord used by another shortcut")
+        }
+    }
     @discardableResult public func key(_ event: KeyEvent, context newContext: Context,
                                        claim: () -> Bool = { true }) -> Bool {
         observe(newContext)
         switch event {
-        case let .flags(f, c, o):
+        case let .flags(f, c, o, commandOrShift):
             let wasHeld = physicalHeld
             fn = f; control = c; option = o
             if rearmed { gestureBlocked = false }
             guard listener.selected else { return false }
+            if physicalHeld && (commandOrShift || (binding == .fn ? c || o : f)) {
+                competingShortcut()
+                return false
+            }
             if !wasHeld && physicalHeld && !gestureBlocked {
                 if session?.mode == .toggle { return false }
                 _ = start(mode: .held, context: newContext)
@@ -186,11 +196,7 @@ import Foundation
         case .otherKeyDown:
             guard listener.selected, physicalHeld else { return false }
             if session?.mode == .toggle { return false }
-            if session?.mode == .held {
-                if state == .startingHeld { stop() }
-                else { cancel(reason: "Held chord used by another shortcut") }
-            }
-            gestureBlocked = true
+            competingShortcut()
             return false
         case let .escape(repeated):
             guard !repeated, listener.selected, isActive else { return false }

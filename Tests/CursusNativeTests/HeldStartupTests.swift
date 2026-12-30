@@ -14,3 +14,28 @@ import CursusCore
         Issue.record("Space must retain its explicit toggle mapping"); return
     }
 }
+
+@MainActor @Test func modifiedControlOptionMustRearmBeforeRecording() throws {
+    for extra in [CGEventFlags.maskCommand, .maskShift, .maskSecondaryFn] {
+        let policy = Policy(clock: MonotonicClock())
+        policy.setBinding(.controlOption)
+        policy.setListener(Listener(shortcutsEnabled: true, suppressingTapActive: true,
+                                    competingBindingsAcknowledged: true))
+        let event = try #require(CGEvent(source: nil))
+        let chord: CGEventFlags = [.maskControl, .maskAlternate]
+        func update(_ flags: CGEventFlags) throws {
+            event.flags = flags
+            let key = try #require(GlobalKeys.keyEvent(type: .flagsChanged, event: event))
+            policy.key(key, context: Context(destination: nil))
+        }
+        try update(chord.union(extra))
+        try update(chord)
+        #expect(!policy.isActive)
+        #expect(!policy.key(.spaceDown(repeated: false), context: Context(destination: nil)))
+        try update([])
+        try update(chord)
+        #expect(policy.state == .startingHeld)
+        try update(chord.union(extra))
+        #expect(!policy.isActive)
+    }
+}

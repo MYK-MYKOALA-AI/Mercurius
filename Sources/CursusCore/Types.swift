@@ -120,7 +120,7 @@ public struct Listener: Equatable, Sendable {
     }
 }
 public enum KeyEvent: Sendable {
-    case flags(fn: Bool, control: Bool, option: Bool)
+    case flags(fn: Bool, control: Bool, option: Bool, commandOrShift: Bool = false)
     case spaceDown(repeated: Bool), spaceUp, escape(repeated: Bool)
     case otherKeyDown
 }

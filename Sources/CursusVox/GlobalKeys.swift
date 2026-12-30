@@ -158,7 +158,8 @@ final class TapInput {
     nonisolated static func keyEvent(type: CGEventType, event: CGEvent) -> KeyEvent? {
         if type == .flagsChanged {
             return .flags(fn: event.flags.contains(.maskSecondaryFn),
-                          control: event.flags.contains(.maskControl), option: event.flags.contains(.maskAlternate))
+                          control: event.flags.contains(.maskControl), option: event.flags.contains(.maskAlternate),
+                          commandOrShift: !event.flags.isDisjoint(with: [.maskCommand, .maskShift]))
         }
         // Media and brightness events carry no typed input and must not cancel held dictation.
         if type.rawValue == UInt32(NSEvent.EventType.systemDefined.rawValue) { return nil }

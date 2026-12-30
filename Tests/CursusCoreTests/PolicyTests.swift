@@ -1018,3 +1018,19 @@ private actor DeliveryGate {
     #expect(h.policy.recovery?.text == "earlier words")
     #expect(h.policy.message == "Shortcuts off")
 }
+
+@MainActor @Test func competingShortcutDiscardsOnlyTheNewHeldRecording() throws {
+    let h = Harness()
+    h.final("keep this")
+    h.commit(try #require(h.token()), result: .copied(attributableCounter: 11))
+    h.commit(try #require(h.token()), result: .axConfirmed)
+    let earlier = h.policy.recovery
+    h.policy.key(.flags(fn: true, control: false, option: false), context: h.context)
+    let id = try #require(h.policy.activeGeneration)
+    h.policy.send(.startupCompleted(id, h.ready, acquiredAdapter: true))
+    h.clock.now = 1
+    h.policy.key(.otherKeyDown, context: h.context)
+    #expect(!h.policy.isActive)
+    #expect(h.policy.recovery == earlier)
+    #expect(!h.policy.drainActions().contains(.finalizeRequested(id, timed: false)))
+}
