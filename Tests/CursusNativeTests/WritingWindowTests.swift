@@ -32,6 +32,29 @@ private actor ReadGate {
             captureSelection: capture ?? { nil }, readText: read)
         return (window, clipboard, root, defaults, name)
     }
+    @Test func voiceCommandRefusalsExplainTheCurrentBlocker() async throws {
+        let (window, clipboard, root, defaults, name) = try fixture()
+        defer { window.clearSession(); defaults.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: root) }
+        await clipboard.ready()
+        let ready = Availability(frameworkAvailable: true, localeSupported: true, assetsInstalled: true,
+                                 microphone: .authorized, speech: .authorized)
+        func check(_ stage: String, _ expected: String, _ availability: Availability? = nil, secure: Bool = false) throws {
+            #expect(!window.canStartCommand(availability: availability, secure: secure))
+            #expect(window.note.stringValue.contains(expected))
+            window.note.window?.contentView?.layoutSubtreeIfNeeded()
+            window.note.scrollToVisible(window.note.bounds)
+            try renderWritingFixture(window.note.window, name: stage)
+        }
+        await window.open(text: "Garden club", present: false)
+        try check("busy", "dictation", ready)
+        try check("protected", "protected", ready, secure: true)
+        var missing = ready
+        missing.assetsInstalled = false
+        try check("unavailable", missing.explanation, missing)
+        window.refreshRetention(now: Date().addingTimeInterval(601))
+        try check("expired", "Open Writing tools")
+    }
+
     @Test func changedCommandCannotGenerateAnOlderCloudInstruction() async throws {
         var modelReads = 0
         let (window, clipboard, root, defaults, name) = try fixture(model: { modelReads += 1; return nil })

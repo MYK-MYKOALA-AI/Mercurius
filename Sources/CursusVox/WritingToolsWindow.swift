@@ -362,10 +362,22 @@ import CursusCore
         if present { window.show() }
     }
     var commandCaptureActive: Bool { commandCapture.busy }
+    func canStartCommand(availability: Availability? = nil, secure: Bool) -> Bool {
+        if !active {
+            note.stringValue = "Session expired or source unavailable. Open Writing tools again."
+        } else if secure {
+            note.stringValue = "Leave the protected field before recording a command."
+        } else if let availability, !availability.ready {
+            note.stringValue = availability.explanation
+        } else if availability == nil && (commandCapture.busy || voiceTimer != nil) {
+            note.stringValue = "A voice command is already in progress."
+        } else if !canRecord() {
+            note.stringValue = "Finish dictation, capture or the audio check before recording a command."
+        } else { return true }
+        return false
+    }
     private func recordCommand() {
-        guard active, !recording, !startingVoice, voiceTimer == nil, canRecord(), !IsSecureEventInputEnabled() else {
-            note.stringValue = "Finish dictation or close the protected field before recording a command."; return
-        }
+        guard canStartCommand(secure: IsSecureEventInputEnabled()) else { return }
         guard commandCapture.begin() else { return }
         voiceID += 1; voiceStarted = ProcessInfo.processInfo.systemUptime; voiceStopped = nil
         note.stringValue = "Starting on-device command recording…"
@@ -404,7 +416,7 @@ import CursusCore
         switch event {
         case let .startupCompleted(id, availability, _):
             guard id == voiceID, startingVoice else { return }
-            guard availability.ready, active, canRecord() else { stopRecording(); note.stringValue = availability.explanation; return }
+            guard canStartCommand(availability: availability, secure: IsSecureEventInputEnabled()) else { stopRecording(); return }
             guard commandCapture.ready() else { return }
             speech.capture(id); note.stringValue = "Listening for a text command. Stop when finished."
         case .captureLimitReached: stopRecording(finalize: true)
