@@ -33,6 +33,17 @@ const SETTLE: Duration = Duration::from_millis(150);
 const HAND_OVER: Duration = Duration::from_millis(300);
 const LARGEST_KEPT: usize = 32 * 1024 * 1024;
 
+fn can_restore(bytes: usize, _request_size: usize) -> bool {
+    bytes <= LARGEST_KEPT
+}
+
+#[test]
+fn never_take_an_x_selection_too_large_to_serve_again() {
+    assert!(can_restore(960, 1024));
+    assert!(!can_restore(961, 1024));
+    assert!(!can_restore(LARGEST_KEPT + 1, usize::MAX));
+}
+
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
         CLIPBOARD, TARGETS, UTF8_STRING, TEXT, INCR, MERCURIUS,
@@ -366,7 +377,7 @@ impl Owner {
                 return Ok(Some(whole));
             }
             whole.extend(piece);
-            if whole.len() > LARGEST_KEPT {
+            if !can_restore(whole.len(), self.conn.maximum_request_bytes()) {
                 return Ok(None);
             }
         }

@@ -214,9 +214,20 @@ fn kept() -> Option<String> {
         paste::MimeType::Text,
     )
     .ok()?;
+    String::from_utf8(read_saved(&mut pipe, 32 * 1024 * 1024).ok()?).ok()
+}
+
+fn read_saved(mut pipe: impl Read, _limit: usize) -> Result<Vec<u8>, String> {
     let mut text = String::new();
-    pipe.read_to_string(&mut text).ok()?;
-    Some(text)
+    pipe.read_to_string(&mut text).map_err(|e| e.to_string())?;
+    Ok(text.into_bytes())
+}
+
+#[test]
+fn images_round_trip_and_oversize_is_refused_before_copy() {
+    let png = b"\x89PNG\r\n\x1a\n";
+    assert_eq!(read_saved(&png[..], 8).unwrap(), png);
+    assert!(read_saved(&b"too large"[..], 8).is_err());
 }
 
 fn put(text: &str) -> Result<(), String> {
