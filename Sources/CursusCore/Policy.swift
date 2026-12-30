@@ -157,6 +157,8 @@ import Foundation
             if rearmed { gestureBlocked = false }
             guard listener.selected else { return false }
             if physicalHeld && (commandOrShift || (binding == .fn ? c || o : f)) {
+                if state == .recordingHeld, let start = session?.captureAt,
+                   clock.now - start >= Self.minimumHeld { return false }
                 competingShortcut()
                 return false
             }
