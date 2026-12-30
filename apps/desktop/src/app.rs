@@ -129,6 +129,53 @@ struct Machine<S> {
     last: Last,
 }
 
+#[test]
+fn destination_is_chosen_on_finish_before_transcription() {
+    use crate::chord::Shortcut;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Screen(AtomicUsize);
+    impl Desktop for Screen {
+        fn focus(&self) -> Option<usize> {
+            Some(self.0.load(Ordering::Relaxed))
+        }
+        fn set_shortcut(&self, _: Shortcut) {}
+        fn catch_escape(&self, _: bool) {}
+        fn deliver(&self, _: &Text, _: &dyn Fn() -> bool) -> Result<Delivery, String> {
+            unreachable!()
+        }
+        fn copy(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    let screen = Arc::new(Screen(AtomicUsize::new(11)));
+    let (typist, orders) = channel();
+    let mut machine = Machine {
+        policy: Policy::default(),
+        microphone: channel().0,
+        speech: channel().0,
+        desktop: screen.clone(),
+        dropped: Arc::default(),
+        typist,
+        show: Arc::new(|_: Status| {}),
+        changed: None,
+        settings: Settings::default(),
+        released: HashMap::new(),
+        targets: HashMap::new(),
+        escape: false,
+        last: Arc::default(),
+    };
+    machine.act(Action::StartCapture(1));
+    screen.0.store(22, Ordering::Relaxed);
+    machine.act(Action::Finish(1));
+    screen.0.store(33, Ordering::Relaxed);
+    machine.act(Action::Deliver(1, "words".into()));
+    let (_, text) = orders.try_recv().unwrap();
+    assert_eq!(text.guard.window, Some(22));
+    assert!(text.guard.press(Some(33), || panic!("wrong window")).is_err());
+}
+
 fn changed() -> Option<SystemTime> {
     fs::metadata(settings::path()).and_then(|m| m.modified()).ok()
 }
@@ -218,51 +265,4 @@ impl<S: Fn(Status)> Machine<S> {
             Err(why) => (self.show)(Status::Problem(why)),
         }
     }
-}
-
-#[test]
-fn destination_is_chosen_on_finish_before_transcription() {
-    use crate::chord::Shortcut;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct Screen(AtomicUsize);
-    impl Desktop for Screen {
-        fn focus(&self) -> Option<usize> {
-            Some(self.0.load(Ordering::Relaxed))
-        }
-        fn set_shortcut(&self, _: Shortcut) {}
-        fn catch_escape(&self, _: bool) {}
-        fn deliver(&self, _: &Text, _: &dyn Fn() -> bool) -> Result<Delivery, String> {
-            unreachable!()
-        }
-        fn copy(&self, _: &str) -> Result<(), String> {
-            unreachable!()
-        }
-    }
-
-    let screen = Arc::new(Screen(AtomicUsize::new(11)));
-    let (typist, orders) = channel();
-    let mut machine = Machine {
-        policy: Policy::default(),
-        microphone: channel().0,
-        speech: channel().0,
-        desktop: screen.clone(),
-        dropped: Arc::default(),
-        typist,
-        show: Arc::new(|_: Status| {}),
-        changed: None,
-        settings: Settings::default(),
-        released: HashMap::new(),
-        targets: HashMap::new(),
-        escape: false,
-        last: Arc::default(),
-    };
-    machine.act(Action::StartCapture(1));
-    screen.0.store(22, Ordering::Relaxed);
-    machine.act(Action::Finish(1));
-    screen.0.store(33, Ordering::Relaxed);
-    machine.act(Action::Deliver(1, "words".into()));
-    let (_, text) = orders.try_recv().unwrap();
-    assert_eq!(text.guard.window, Some(22));
-    assert!(text.guard.press(Some(33), || panic!("wrong window")).is_err());
 }
