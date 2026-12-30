@@ -363,3 +363,51 @@ private func safeOrigin(for size: NSSize, anchor: NSRect?, area: NSRect) -> NSPo
     for _ in 0..<100 where pill.placement == nil { await Task.yield() }
     #expect(other.contains(pill.panel.frame) && reads == 2)
 }
+
+@MainActor @Test func resultRefreshKeepsOnlyTheSameSafePlacement() async throws {
+    let pill = RecordingPill()
+    defer { pill.hide() }
+    pill.orderPanel = { _ in } // Offscreen. Observe the decision to show rather than window ordering.
+    pill.reduceMotion = { true }
+    pill.visibleAreas = { [area] }
+    pill.pointer = { .zero }
+    let clock = ContinuousClock.now
+    pill.placementClock = { clock }
+    var target = Destination(process: "fixture", window: "one", element: "field", classification: .normal,
+                             enabled: true, editable: true, route: .qualifiedClipboard)
+    pill.placementTarget = { target }
+    var reads = 0
+    pill.placementSource = { reads += 1; return PillPlacement() }
+    pill.show(.transcribing, now: 0)
+    for _ in 0..<100 where reads == 0 { await Task.yield() }
+    try #require(pill.placement != nil)
+    var sequence = [pill.placementAvailable]
+    for (i, status) in ["Paste sent", "Inserted"].enumerated() {
+        pill.show(.delivered(status: status, transcript: "Test message"), now: Double(i + 1) / 10)
+        sequence.append(pill.placementAvailable)
+        for _ in 0..<100 where reads < i + 2 { await Task.yield() }
+        sequence.append(pill.placementAvailable)
+    }
+    print("Result placement sequence", sequence)
+    #expect(sequence == [true, true, true, true, true])
+    #expect(reads == 3)
+    target.process = "other"
+    pill.show(.done("Other app"), now: 0.3)
+    #expect(!pill.placementAvailable)
+    for _ in 0..<100 where pill.placement == nil { await Task.yield() }
+    try #require(pill.placementAvailable)
+    pill.placementTarget = { nil } // Password or stale focus.
+    pill.placementSource = { reads += 1; return nil }
+    pill.show(.done("Secure"), now: 0.4)
+    #expect(!pill.placementAvailable)
+    for _ in 0..<100 where reads < 5 { await Task.yield() }
+    try #require(reads == 5 && !pill.placementAvailable)
+    pill.placementTarget = { target }
+    pill.placementSource = { PillPlacement() }
+    pill.tick(now: 0.6)
+    for _ in 0..<100 where pill.placement == nil { await Task.yield() }
+    try #require(pill.placementAvailable)
+    pill.visibleAreas = { [] }
+    pill.show(.done("No safe frame"), now: 0.7)
+    #expect(!pill.placementAvailable)
+}

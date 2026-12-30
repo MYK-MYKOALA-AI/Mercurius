@@ -1,4 +1,5 @@
 import AppKit
+import CursusCore
 import QuartzCore
 import os
 
@@ -205,7 +206,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     var bubbleFrame: NSRect { bubble.frame }
     var capsuleFrame: NSRect { capsule.frame }
     private var targetFrame: NSRect?
-    private var placementAvailable = true
+    private(set) var placementAvailable = true
     private var presented = false
     private var waitingForStableFrame = false
     private var firstSafeFrame: (anchor: PillPlacement, size: CGSize, expiry: ContinuousClock.Instant)?
@@ -213,6 +214,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     private var overhang: CGFloat = 0
     // A nil sample suppresses the visual until a fresh answer. A successful,
     // empty sample means that only the mouse and visible screen are known.
+    var placementTarget: () -> Destination? = { nil }
+    private var sampledTarget: Destination?
     var placementSource: (@MainActor () async -> PillPlacement?)?
     var orderPanel: (NSPanel) -> Void = { $0.orderInOnActiveSpace(behavior: RecordingPill.spaces) }
     var visibleAreas: () -> [CGRect] = { NSScreen.screens.map(\.visibleFrame) }
@@ -343,7 +346,15 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     func show(_ value: PillContent, now: TimeInterval) {
         let changed = content != value
         let fresh = content == nil || (changed && value == .starting)
-        if fresh || (changed && value.isTerminal) { invalidatePlacement() }
+        if fresh {
+            invalidatePlacement()
+        } else if changed && value.isTerminal {
+            // Recheck now, without blanking a still-current frame for the same
+            // foreground field. resize checks the new size and original expiry.
+            if let sampledTarget, placementTarget()?.sameIdentity(as: sampledTarget) == true {
+                sampleAfter = 0
+            } else { invalidatePlacement() }
+        }
         if fresh || value != .transcribing {
             waitingForStableFrame = false
             firstSafeFrame = nil
@@ -481,7 +492,7 @@ struct PillVisibility: Equatable, CustomStringConvertible {
     func invalidatePlacement() {
         guard placementSource != nil else { return }
         placementTask?.cancel(); placementTask = nil
-        sampleAfter = 0; sampleExpiry = nil
+        sampleAfter = 0; sampleExpiry = nil; sampledTarget = nil
         placement = nil; targetFrame = nil
         if content != nil { resize(capsule.frame.size) }
     }
@@ -496,9 +507,11 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         let deadline = placementClock().advanced(by: .milliseconds(300))
         placementTask = Task { @MainActor [weak self] in
             guard !Task.isCancelled else { return }
+            let target = self?.placementTarget()
             let value = await placementSource()
             guard !Task.isCancelled, let self, self.content != nil else { return }
             self.placementTask = nil
+            self.sampledTarget = value == nil ? nil : target
             self.sampleExpiry = deadline
             self.placement = self.sampleCurrent ? value : nil
             self.updatePosition()

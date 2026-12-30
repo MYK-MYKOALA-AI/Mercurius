@@ -643,6 +643,7 @@ import ServiceManagement
                                        budget: remainingBudget, smart: configuration?.smart ?? (context.style == .smart))
         }
         pill = RecordingPill(); pill.applyAppearance(); pill.clicked = { [weak self] in self?.pillClicked() }
+        pill.placementTarget = { [weak self] in self?.observedPillTarget() }
         pill.placementSource = { [weak self] in await self?.pillPlacement() }
         // Koa's clips decode once in the background; the pill shows Koa as soon as they're ready.
         Task.detached(priority: .utility) { await KoaFrames.shared.load() }
@@ -1342,19 +1343,19 @@ import ServiceManagement
     }
     // A geometry observation cannot authorize insertion. Discard a late answer
     // if the target, Space or display layout changed during the AX read.
+    private func observedPillTarget() -> Destination? {
+        guard !quitting, let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return focusCache.placementTarget(at: ProcessInfo.processInfo.systemUptime,
+            secureInput: IsSecureEventInputEnabled(),
+            foreground: "\(app.processIdentifier):\(app.launchDate?.timeIntervalSince1970 ?? -1)")
+    }
     private func pillPlacement() async -> PillPlacement? {
-        func observedTarget() -> Destination? {
-            guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
-            return focusCache.placementTarget(at: ProcessInfo.processInfo.systemUptime,
-                secureInput: IsSecureEventInputEnabled(),
-                foreground: "\(app.processIdentifier):\(app.launchDate?.timeIntervalSince1970 ?? -1)")
-        }
-        guard !quitting, let target = observedTarget() else { return nil }
+        guard let target = observedPillTarget() else { return nil }
         guard target.qualified, target.element != NativeTargets.appLevelElement else { return PillPlacement() }
         let revision = observationRevision
         guard let top = NSScreen.screens.first?.frame.maxY,
               let placement = await destination.pillPlacement(for: target) else { return nil }
-        guard !quitting, !Task.isCancelled, observedTarget()?.sameIdentity(as: target) == true,
+        guard !quitting, !Task.isCancelled, observedPillTarget()?.sameIdentity(as: target) == true,
               revision == observationRevision, top == NSScreen.screens.first?.frame.maxY else { return nil }
         return placement.cocoa(primaryTop: top)
     }
