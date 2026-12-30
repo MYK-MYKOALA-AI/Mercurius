@@ -22,6 +22,7 @@ pub enum Event {
     Escape,
     /// Nobody can let go of the keys any more.
     ShortcutLost(String),
+    ShortcutRestored,
     /// Tray and command line.
     Start,
     Stop,
@@ -131,6 +132,7 @@ impl Policy {
                 }
             }
             Event::Escape => return self.cancel(),
+            Event::ShortcutRestored => {}
             Event::ShortcutLost(why) => {
                 (self.held, self.blocked) = (false, false);
                 // What was said is typed, not lost.
@@ -338,6 +340,14 @@ mod tests {
         assert_eq!(b.on(Event::Held(true)), []);
         assert_eq!(b.on(Event::Held(false)), []);
         assert_eq!(b.on(Event::Held(true)), [Action::StartCapture(2)]);
+    }
+
+    #[test]
+    fn reconnect_clears_the_shortcut_error() {
+        let mut b = Bench::new();
+        b.on(Event::ShortcutLost("Gone.".into()));
+        let ready = Action::Show(Status::Ready("Shortcut restored.".into()));
+        assert_eq!(b.on(Event::ShortcutRestored), [ready]);
     }
 
     #[test]
