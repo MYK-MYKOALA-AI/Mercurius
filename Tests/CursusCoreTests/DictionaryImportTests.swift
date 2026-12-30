@@ -296,3 +296,10 @@ private func compare(_ before: String, _ pasted: String, _ now: String,
     #expect(!CorrectionLearner.isKeyboardSlip(heard: "open router", correct: "OpenRouter", isCommonWord: common))
     #expect(!CorrectionLearner.isKeyboardSlip(heard: "Fala", correct: "Falah", isCommonWord: common))
 }
+
+@Test func similarNamesAreRequiredEvenWithTheSameInitial() {
+    #expect(compare("Deploy on Vercel", "Deploy on Vercel", "Deploy on Vite") == .rewritten)
+    #expect(compare("Ask Casey", "Ask Casey", "Ask Katie") == .learned(.init(heard: "Casey", correct: "Katie")))
+    #expect(compare("Deploy on Vassal", "Deploy on Vassal", "Deploy on Vercel")
+        == .learned(.init(heard: "Vassal", correct: "Vercel", addsReplacement: false)))
+}

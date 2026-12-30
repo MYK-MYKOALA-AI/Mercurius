@@ -476,7 +476,7 @@ import ServiceManagement
     private var clipOwnsPill = false
     // Text-free trace of each clip (front app id and outcome), for `log show --predicate 'category == "clip"'`.
     static let clipLog = Logger(subsystem: "au.com.mykoala.mercurius", category: "clip")
-    private var namesSeen: [(at: Date, words: [String])] = []
+    private var namesSeen: [(at: Date, words: [String], language: String)] = []
     private var logTracker = RecordingLogTracker()
     private var ledger = RecordingLedger()
     private var wordCounter = RecordingWordCounter()
@@ -809,7 +809,7 @@ import ServiceManagement
         home.showEntry = { [weak self] entry in self?.showHistoryEntry(entry) }
         home.openSetup = { [weak self] in self?.showOnboarding() }
         home.closed = { [weak self] in self?.windowClosed() }
-        correctionWatch.learned = { [weak self] fix in self?.learn(fix) }
+        correctionWatch.learned = { [weak self] fix, language in self?.learn(fix, language: language) }
         home.learnCorrections.state = defaults.bool(forKey: "learnCorrections") ? .on : .off
         home.learnCorrections.target = self; home.learnCorrections.action = #selector(changeLearn)
         home.autoAddNames.state = defaults.bool(forKey: "autoAddNames") ? .on : .off
@@ -934,8 +934,7 @@ import ServiceManagement
         home.retryCurrent = { [weak self] item in self?.retryRecording(item, useCurrent: true) }
         home.suggestions = { [weak self] in
             guard let self else { return [] }
-            return RepeatedTerms.suggest(names: namesSeen.map(\.words), existing: vocabulary,
-                                         isCommonWord: CorrectionWatch.isCommonWord)
+            return repeatedSuggestions()
         }
         home.recognitionOnlyTerms = { [weak self] in self?.defaults.stringArray(forKey: "recognitionOnlyTerms") ?? [] }
         home.savedDictionary = { [weak self] in self?.savedDictionary ?? (terms: [], replacements: [:]) }
@@ -1264,9 +1263,10 @@ import ServiceManagement
             deliveryAuthority = DeliveryAuthority(controllerGeneration: policy.generation,
                                                    recoveryGeneration: token.generation)
             lastFocusTookNoText = context.destination.map(NativeTargets.takesNoText) ?? false
+            let facts = speech.lastFacts?.generation == token.generation ? speech.lastFacts : nil
             ledger.delivering(token.generation, context: context,
                               app: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
-                              facts: speech.lastFacts?.generation == token.generation ? speech.lastFacts : nil)
+                              facts: facts)
             let effect = await policy.commitAsync(token, context: context) { [weak self, destination, permit] effect in
                 let result = await destination.perform(effect, permit: permit)
                 await self?.recordDelivery(token.generation, result)
@@ -1276,7 +1276,8 @@ import ServiceManagement
             case let .axInsert(_, target, _)? where policy.lastSubmittedOutcome == .insertedConfirmed:
                 if defaults.bool(forKey: "learnCorrections"), let text = policy.recovery?.text {
                     let field = await destination.deliveredField(target)
-                    correctionWatch.start(pasted: text, field: field, now: ProcessInfo.processInfo.systemUptime)
+                    correctionWatch.start(pasted: text, field: field, now: ProcessInfo.processInfo.systemUptime,
+                        language: CorrectionWatch.spellingLanguage(facts?.language, text: facts?.raw ?? text))
                 }
                 if !defaults.bool(forKey: "keepOnClipboard") {
                     do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
@@ -1290,7 +1291,8 @@ import ServiceManagement
                 // A blind paste (no field visible to AX) keeps the text, so it's never lost.
                 if defaults.bool(forKey: "learnCorrections"), let text = policy.recovery?.text {
                     let field = await destination.deliveredField(target)
-                    correctionWatch.start(pasted: text, field: field, now: ProcessInfo.processInfo.systemUptime)
+                    correctionWatch.start(pasted: text, field: field, now: ProcessInfo.processInfo.systemUptime,
+                        language: CorrectionWatch.spellingLanguage(facts?.language, text: facts?.raw ?? text))
                 }
                 // Give the target app time to read the clipboard, then read the field once: one more
                 // copy of this delivery's text than before the paste is confirmed; anything
@@ -1408,7 +1410,8 @@ import ServiceManagement
                                         generation: r.generation, outcomes: historyOutcomes[r.generation] ?? [], wordCountGeneration: r.generation,
                                         smart: speech.recoveryConfiguration?.smart))
             clipboard.add(dictation: r.text, at: at)
-            namesSeen.append((Date(), RepeatedTerms.terms(in: r.text)))
+            namesSeen.append((Date(), RepeatedTerms.terms(in: r.text),
+                              CorrectionWatch.spellingLanguage(facts?.language, text: facts?.raw ?? r.text)))
             addNamesSaidOften()
         }
         // Text lives in memory for 10 minutes, the names from it for a day (both go when the app quits).
@@ -2190,10 +2193,10 @@ import ServiceManagement
     }
     // A fix the user made after a paste joins the dictionary. It can be removed in
     // the Dictionary tab like any other word.
-    private func learn(_ fix: CorrectionLearner.Correction) {
+    private func learn(_ fix: CorrectionLearner.Correction, language: String) {
         vocabularyInbox.value.suggest(term: fix.correct, from: fix.addsReplacement ? fix.heard : nil, source: .correction)
         // Your own fix applies now; a slip of the keyboard waits in the inbox.
-        let slip = CorrectionLearner.isKeyboardSlip(heard: fix.heard, correct: fix.correct, isCommonWord: CorrectionWatch.isCommonWord)
+        let slip = CorrectionLearner.isKeyboardSlip(heard: fix.heard, correct: fix.correct, isCommonWord: { CorrectionWatch.isCommonWord($0, language: language) })
         let adopted = !slip && CorrectionLearner.isSafeToAdopt(fix.correct)
             && adopt(term: fix.correct, from: fix.addsReplacement ? fix.heard : nil, approval: .hintAndReplacement)
         _ = vocabularyInbox.save()
@@ -2362,17 +2365,28 @@ import ServiceManagement
         defaults.set(home.autoAddNames.state == .on, forKey: "autoAddNames")
         if home.autoAddNames.state == .on { addNamesSaidOften() }
     }
+    private func repeatedSuggestions() -> [RepeatedTerms.Suggestion] {
+        let seen = namesSeen
+        return RepeatedTerms.suggest(names: seen.map(\.words), existing: vocabulary) { word in
+            let languages = Set(seen.compactMap { entry in
+                entry.words.contains { $0.lowercased() == word.lowercased() } ? entry.language : nil
+            })
+            return languages.contains { CorrectionWatch.isCommonWord(word, language: $0) }
+        }
+    }
     // Names said 3 times today join the dictionary as terms (no replacement). One added this
     // way, or any word the user removed (saveDictionary), is never added again.
     private func addNamesSaidOften() {
         guard defaults.bool(forKey: "autoAddNames") else { return }
         let skip = Set(defaults.stringArray(forKey: "removedNames") ?? [])
-        let suggestions = RepeatedTerms.suggest(names: namesSeen.map(\.words),existing: vocabulary,isCommonWord: CorrectionWatch.isCommonWord)
+        let suggestions = repeatedSuggestions()
         for suggestion in suggestions where suggestion.count >= 3 && !skip.contains(suggestion.term.lowercased()) {
             vocabularyInbox.value.suggest(term: suggestion.term,from: nil,source: .repeated,count: suggestion.count)
             // A new word said often joins by itself; one close to a saved word is probably a mishearing, so it waits.
-            // The spell check is English, so in another language an ordinary word would look like a name.
-            let english = SpeechLanguageStore.choice.active.map { $0.lowercased().hasPrefix("en") } ?? true
+            // Keep automatic adoption limited to English dictations.
+            let english = namesSeen.allSatisfy { entry in
+                entry.language == "en" || !entry.words.contains { $0.lowercased() == suggestion.term.lowercased() }
+            }
             if english, CorrectionLearner.isNewWord(suggestion.term, existing: savedDictionary.terms + vocabulary.terms) {
                 _ = adopt(term: suggestion.term, from: nil, approval: .hintAndReplacement)
             }

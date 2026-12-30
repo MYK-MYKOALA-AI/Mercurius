@@ -161,7 +161,7 @@ public enum CorrectionLearner {
     // `before` is the field's text once the paste landed and `pastedAt` the
     // character offset where the pasted text starts in it (from the caret, so a
     // copy of the same words elsewhere in the field never counts); `now` is the
-    // field's text later. `isCommonWord` says whether a word is ordinary English
+    // field's text later. `isCommonWord` says whether a word is ordinary in the dictation language
     // (the app asks the system spell checker).
     public static func compare(before: String, pastedAt pastedStart: Int, pasted: String, now: String,
                                isCommonWord: (String) -> Bool = { _ in false }) -> Outcome {
@@ -202,16 +202,18 @@ public enum CorrectionLearner {
         // One word may start with any letter if it sounds close ("Casey" -> "Katie"); a run
         // of words must always spell close to the name ("super base" -> "Supabase"). Either
         // way the fix must be a name, with a capital: "as well" -> "aswel" is a typo, not a name.
-        let sameStart = heard.first?.lowercased() == correct.first?.lowercased()
-        let looseMatch = was.count > 1 || now.count > 1 || !sameStart
         guard !extends, was.allSatisfy({ $0.count >= 2 }), heard.count <= Vocabulary.maxTermLength,
               correct.count >= 3, correct.count <= Vocabulary.maxTermLength,
               was.allSatisfy({ $0.allSatisfy { $0.isLetter || $0 == "'" } }), correct.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "'" || $0 == " " }),
-              !looseMatch || close(heard, correct) && correct.contains(where: \.isUppercase),
-              !isCommonWord(correct) else { return .rewritten }
+              correct.contains(where: \.isUppercase), !isCommonWord(correct) else { return .rewritten }
+        // A common prefix like "sync" in "Syncthing" can teach a spelling
+        // hint only. It can never create a global substitution.
+        let common = was.count == 1 && isCommonWord(heard)
+        let prefixHint = common && heard.count >= 4 && correct.lowercased().hasPrefix(heard.lowercased())
+        guard prefixHint || close(heard, correct) else { return .rewritten }
         let caseOnly = heard.lowercased() == correct.lowercased()
         // A run of words is specific enough to replace everywhere; one ordinary word never is.
-        let replaces = !caseOnly && (was.count > 1 || !isCommonWord(heard))
+        let replaces = !caseOnly && !common
         return .learned(Correction(heard: heard, correct: correct, addsReplacement: replaces))
     }
 
@@ -250,7 +252,10 @@ public enum CorrectionLearner {
     static func close(_ heard: String, _ correct: String) -> Bool {
         func key(_ text: String) -> [Character] {
             var folded = text.lowercased().filter(\.isLetter)
-            for (from, to) in [("ph", "f"), ("ck", "k"), ("c", "k"), ("y", "i"), ("z", "s")] {
+            // Unstressed endings and soft c: Casey/Katie, Vassal/Vercel.
+            if folded.hasSuffix("ey") || folded.hasSuffix("ie") { folded = String(folded.dropLast(2)) + "i" }
+            if folded.hasSuffix("al") { folded = String(folded.dropLast(2)) + "el" }
+            for (from, to) in [("ce", "se"), ("ph", "f"), ("ck", "k"), ("c", "k"), ("y", "i"), ("z", "s")] {
                 folded = folded.replacingOccurrences(of: from, with: to)
             }
             return Array(folded)

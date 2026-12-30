@@ -60,3 +60,12 @@ func commonWordsAreRecognisedByTheSpellChecker() {
     #expect(CorrectionWatch.pastedStart(in: "hi hi", pasted: "hi", caret: 5) == 3)
     #expect(CorrectionWatch.pastedStart(in: "nothing", pasted: "hello", caret: nil) == nil)
 }
+
+@MainActor @Test func germanNounsStayOrdinaryWhenLearningCorrections() {
+    let code = CorrectionWatch.spellingLanguage("de-DE", text: "Haus")
+    let common = CorrectionWatch.isCommonWord("Haus", language: code) { word, language in
+        #expect(language == "de")
+        return NSRange(location: word == "Haus" && language == "de" ? NSNotFound : 0, length: 0)
+    }
+    #expect(common)
+}
