@@ -96,16 +96,17 @@ jobs:
           test "$first" != "$(readlink "$HOME/.local/bin/mercurius")"
           "$HOME/.local/bin/mercurius" --help | grep 'Mercurius:'
       # Hosted Windows runners are administrators, which the installer refuses.
-      # Skip only that check. Build, notices, install and shortcut are real.
+      # Answer only that question. The rest is the documented entry point.
       - name: Install from source
         if: runner.os == 'Windows'
+        working-directory: .
         run: |
           python - <<'PY'
-          import subprocess, sys
-          sys.path.insert(0, "scripts")
-          from deployment import current, install, locations
-          from release import build
-          install("windows", build)
+          import ctypes, runpy, subprocess, sys
+          sys.path.insert(0, "apps/desktop/scripts")
+          ctypes.windll.shell32.IsUserAnAdmin = lambda: 0
+          runpy.run_path("apps/desktop/scripts/install.py", run_name="__main__")
+          from deployment import current, locations
           base, launcher = locations("windows")
           assert launcher.is_file() and current(base, launcher, "windows")
           program = next(base.glob("version-*/mercurius.exe"))

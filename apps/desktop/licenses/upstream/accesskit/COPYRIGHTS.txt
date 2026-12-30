@@ -1,0 +1,15 @@
+Copyright lines for code AccessKit derives from other projects.
+AccessKit's own authors are listed in AUTHORS.
+
+Chromium's accessibility abstraction
+(accesskit, accesskit_consumer, accesskit_atspi_common, accesskit_windows)
+Copyright 2015, 2017, 2018, 2021 The Chromium Authors. All rights reserved.
+Terms: LICENSE.chromium
+
+zbus (accesskit_unix)
+Copyright 2024 Zeeshan Ali Khan.
+Terms: LICENSE-MIT.zbus
+
+kurbo (accesskit)
+Copyright 2018 The kurbo Authors.
+Used under the Apache License, Version 2.0. Terms: Apache-2.0.txt

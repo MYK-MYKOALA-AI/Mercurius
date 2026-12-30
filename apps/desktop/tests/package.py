@@ -1,5 +1,6 @@
 """Build release archives using inert tools and a disposable desktop tree."""
 import json
+import re
 import tarfile
 import unittest
 import zipfile
@@ -29,7 +30,7 @@ class Packaging(Fixture):
                              "THIRD-PARTY-NOTICES.md", "manifest.json", *libs]:
                     self.assertTrue(any(f.endswith("/" + part) for f in files), part)
 
-    def dependency(self, name, licence, *files):
+    def dependency(self, name, version, licence, *files):
         """Replace the fixture's one runtime dependency with a crate shaped like a real one."""
         folder = self.app / name
         for file in files:
@@ -39,7 +40,8 @@ class Packaging(Fixture):
         folder.mkdir(exist_ok=True)
         fixture = self.app / "fixture.json"
         metadata = json.loads(fixture.read_text())
-        metadata["packages"][0].update(name=name, license=licence, manifest_path=f"{name}/Cargo.toml")
+        metadata["packages"][0].update(name=name, version=version, license=licence,
+                                       manifest_path=f"{name}/Cargo.toml")
         fixture.write_text(json.dumps(metadata))
 
     def notices(self):
@@ -49,44 +51,67 @@ class Packaging(Fixture):
                     for m in archive if m.isfile() and m.name.startswith(root)}
 
     def test_accepts_a_public_domain_dedication(self):
-        self.dependency("ksni", "Unlicense", "UNLICENSE")
+        self.dependency("ksni", "0.3.9", "Unlicense", "UNLICENSE")
         self.package()
-        self.assertEqual(self.notices()["ksni-1/UNLICENSE"], "Terms from UNLICENSE")
+        self.assertEqual(self.notices()["ksni-0.3.9/UNLICENSE"], "Terms from UNLICENSE")
 
-    def test_supplies_shared_terms_when_the_crate_ships_none(self):
-        for licence, name in (("MIT OR Apache-2.0", "Apache-2.0"), ("MIT/Apache-2.0", "Apache-2.0"),
-                              ("Apache-2.0", "Apache-2.0"), ("BSL-1.0", "BSL-1.0")):
-            with self.subTest(licence):
-                self.dependency("bare", licence)
+    def test_supplies_reviewed_terms_when_the_crate_ships_none(self):
+        chromium = "Redistributions in binary form must reproduce the above"
+        for name, version, licence, expected in (
+            ("egui", "0.38.1", "MIT OR Apache-2.0", {"Apache-2.0.txt": "Apache License"}),
+            ("clipboard-win", "5.5.0", "BSL-1.0", {"BSL-1.0.txt": "Boost Software License"}),
+            *((name, version, "MIT OR Apache-2.0",
+               {"Apache-2.0.txt": "Apache License", "LICENSE.chromium": chromium, "AUTHORS": "AccessKit",
+                "COPYRIGHTS.txt": "2021 The Chromium Authors", "LICENSE-MIT.zbus": "Zeeshan Ali Khan"})
+              for name, version in (("accesskit", "0.25.2"), ("accesskit_consumer", "0.39.3"),
+                                    ("accesskit_atspi_common", "0.21.2"), ("accesskit_unix", "0.24.2"),
+                                    ("accesskit_windows", "0.35.3"))),
+        ):
+            with self.subTest(name):
+                self.dependency(name, version, licence)
                 self.package()
                 notices = self.notices()
-                terms = (self.app / f"licenses/{name}.txt").read_text()
-                self.assertEqual(notices[f"bare-1/{name}.txt"], terms)
-                self.assertIn(f"used under {name}", notices["INDEX.txt"])
+                for file, text in expected.items():
+                    self.assertIn(text, notices[f"{name}-{version}/{file}"])
 
-    def test_crate_notices_win_over_shared_terms(self):
-        self.dependency("own", "MIT OR Apache-2.0", "LICENSE-MIT")
-        self.package()
-        self.assertIn("own-1/LICENSE-MIT", self.notices())
-        self.assertNotIn("own-1/Apache-2.0.txt", self.notices())
-
-    def test_includes_every_bundled_font_notice(self):
+    def test_includes_every_bundled_font_notice_and_copyright(self):
         fonts = ("Hack-Regular.txt", "OFL.txt", "UFL.txt", "egui-icons.txt",
                  "emoji-icon-font-mit-license.txt")
-        licence = "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0"
-        self.dependency("epaint_default_fonts", licence, *("fonts/" + name for name in fonts))
+        self.dependency("epaint_default_fonts", "0.38.1",
+                        "(MIT OR Apache-2.0) AND OFL-1.1 AND Ubuntu-font-1.0",
+                        *("fonts/" + name for name in fonts))
         self.package()
+        notices = self.notices()
         for name in (*fonts, "Apache-2.0.txt"):
-            self.assertIn("epaint_default_fonts-1/" + name, self.notices())
+            self.assertIn("epaint_default_fonts-0.38.1/" + name, notices)
+        copyrights = notices["epaint_default_fonts-0.38.1/FONT-COPYRIGHTS.txt"]
+        for line in ("Copyright 2011 Canonical Ltd.", "Copyright 2013 Google Inc."):
+            self.assertIn(line, copyrights)
         (self.app / "epaint_default_fonts/fonts/UFL.txt").unlink()
         self.package(success=False)
 
-    def test_unreviewed_terms_still_prevent_archiving(self):
-        for licence in ("MIT", "MIT AND Apache-2.0", "Apache-2.0 WITH LLVM-exception", None):
-            with self.subTest(licence):
-                self.dependency("unknown", licence)
+    def test_unreviewed_terms_prevent_archiving(self):
+        for name, version, licence in (
+            ("unknown", "1", "MIT"),
+            ("unknown", "1", "MIT OR Apache-2.0"),
+            ("unknown", "1", "MIT AND (BSD-3-Clause OR Apache-2.0 OR ISC)"),
+            ("unknown", "1", "Apache-2.0 WITH LLVM-exception"),
+            ("unknown", "1", None),
+            ("egui", "0.38.2", "MIT OR Apache-2.0"),
+            ("egui", "0.38.1", "MIT AND Apache-2.0"),
+        ):
+            with self.subTest(f"{name} {version} {licence}"):
+                self.dependency(name, version, licence)
                 self.package(success=False)
                 self.assertFalse(list(self.dist.glob("*.gz")))
+
+    def test_reviewed_crates_match_the_lockfile(self):
+        script = (self.app / "scripts/package-licenses.py").read_text()
+        reviewed = re.findall(r'^    \("([^"]+)", "([^"]+)", ', script, re.M)
+        lock = (self.app / "Cargo.lock").read_text()
+        self.assertGreater(len(reviewed), 10)
+        for name, version in reviewed:
+            self.assertIn(f'name = "{name}"\nversion = "{version}"\n', lock)
 
     def test_missing_native_notice_prevents_archiving(self):
         (self.app / "licenses/ThirdPartyNotices.txt").unlink()
