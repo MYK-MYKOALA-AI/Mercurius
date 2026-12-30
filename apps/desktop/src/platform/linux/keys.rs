@@ -120,6 +120,7 @@ struct Shared {
     chord: Mutex<Chord>,
     echoes: Mutex<Echoes>,
     xtest: Option<u16>,
+    events: Sender<Event>,
 }
 
 #[derive(Clone)]
@@ -154,18 +155,25 @@ impl Keys {
             .find(|d| d.name == b"Virtual core XTEST keyboard")
             .map(|d| d.deviceid);
         let echoes = Mutex::default();
-        let shared = Arc::new(Shared { conn, root, layout, chord, echoes, xtest });
+        let shared = Arc::new(Shared { conn, root, layout, chord, echoes, xtest, events });
+        let timer = Arc::downgrade(&shared);
+        thread::Builder::new()
+            .name("shortcut-check".into())
+            .spawn(move || {
+                loop {
+                    thread::sleep(Duration::from_millis(500));
+                    let Some(shared) = timer.upgrade() else { return };
+                    shared.check();
+                }
+            })
+            .map_err(|e| e.to_string())?;
         let listener = Arc::clone(&shared);
         thread::Builder::new()
             .name("shortcut".into())
             .spawn(move || {
                 // Ends only when the desktop session does.
                 while let Ok((event, sequence)) = listener.conn.wait_for_event_with_sequence() {
-                    if let Some(event) = listener.hear(event, sequence)
-                        && events.send(event).is_err()
-                    {
-                        return;
-                    }
+                    listener.hear(event, sequence);
                 }
             })
             .map_err(|e| e.to_string())?;
@@ -255,10 +263,27 @@ impl Keys {
 }
 
 impl Shared {
-    fn hear(&self, event: XEvent, sequence: u64) -> Option<Event> {
+    fn check(&self) {
+        let mut chord = self.chord.lock().unwrap();
+        if !chord.tracking() {
+            return;
+        }
+        let Ok(request) = self.conn.query_keymap() else { return };
+        let Ok(reply) = request.reply() else { return };
+        let layout = self.layout.lock().unwrap();
+        let event = chord.reconcile(|key| {
+            (8..=255u32).any(|code| {
+                reply.keys[code as usize / 8] & (1 << (code % 8)) != 0 && layout.key(code) == key
+            })
+        });
+        drop(layout);
+        self.report(event);
+    }
+
+    fn hear(&self, event: XEvent, sequence: u64) {
         let (source, code, down) = match event {
             XEvent::XinputRawKeyPress(e) if e.flags.contains(KeyEventFlags::KEY_REPEAT) => {
-                return None;
+                return;
             }
             XEvent::XinputRawKeyPress(e) => (e.sourceid, e.detail, true),
             XEvent::XinputRawKeyRelease(e) => (e.sourceid, e.detail, false),
@@ -266,21 +291,27 @@ impl Shared {
                 if let Ok(layout) = Layout::read(&self.conn) {
                     *self.layout.lock().unwrap() = layout;
                 }
-                return None;
+                return;
             }
-            _ => return None,
+            _ => return,
         };
         let synthetic = Some(source) == self.xtest;
         if self.echoes.lock().unwrap().consume(synthetic, sequence, code, down) {
-            return None;
+            return;
         }
+        let mut chord = self.chord.lock().unwrap();
         let key = self.layout.lock().unwrap().key(code);
-        let event = self.chord.lock().unwrap().key(key, down);
+        self.report(chord.key(key, down));
+    }
+
+    fn report(&self, event: Option<Event>) {
         // Space only belongs to the shortcut while the shortcut is held.
         if let Some(Event::Held(held)) = event {
             self.grab(SPACE, held);
         }
-        event
+        if let Some(event) = event {
+            _ = self.events.send(event);
+        }
     }
 
     /// Takes a key away from the app in front, or gives it back. If another program has

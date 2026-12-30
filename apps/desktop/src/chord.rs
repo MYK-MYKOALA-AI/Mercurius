@@ -67,6 +67,10 @@ impl Chord {
         (std::mem::replace(&mut self.held, held) != held).then_some(Event::Held(held))
     }
 
+    pub fn tracking(&self) -> bool {
+        self.ctrl || self.right_ctrl || self.alt
+    }
+
     /// Reconcile missed releases without treating a query as a new key press.
     pub fn reconcile(&mut self, down: impl Fn(Key) -> bool) -> Option<Event> {
         let _ = down;
