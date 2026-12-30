@@ -431,3 +431,25 @@ private final class CredentialWriteProbe: @unchecked Sendable {
     #expect(!speech.cloudCredentialReady)
     #expect(probe.observations.0 == 1)
 }
+
+@MainActor @Test func retryAndBalanceReadsLeaveTheMainThread() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let outbox = AudioOutbox(directory: directory)
+    let probe = ReadProbe()
+    // Return no key so no provider request can start.
+    let read: @Sendable () -> String? = { _ = probe.read(); return nil }
+    let speech = LocalSpeech(credentialRead: read, scribeCredentialRead: read)
+    defer { speech.shutdown() }
+    for engine in [RecoveryConfiguration.Engine.cloud, .elevenLabs] {
+        let config = RecoveryConfiguration(engine: engine, speechModel: "fixture")
+        let item = try #require(outbox.save(Data(repeating: 0, count: 64), configuration: config))
+        _ = await speech.retry(item, oneStep: false, outbox: outbox)
+        #expect(!probe.observations.1)
+    }
+    _ = await CloudCredentials.passive(read: read)
+    #expect(!probe.observations.1)
+    _ = await CloudCredentials.passive(cached: "fixture", read: read)
+    print("MEASURE passive lookups", probe.observations)
+    #expect(probe.observations.0 == 3)
+}

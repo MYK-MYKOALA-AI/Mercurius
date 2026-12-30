@@ -184,14 +184,16 @@ extension NativeAudio: SpeechInput {}
             return text.map { ($0, nil) }
         }
         if config.engine == .elevenLabs {
-            guard let key = elevenLabsKey ?? CloudCredentials.loadElevenLabs() else { return nil }
+            guard let key = await CloudCredentials.passive(cached: elevenLabsKey, read: scribeCredentialRead),
+                  !stopped, !Task.isCancelled, outbox.url(for: item) != nil else { return nil }
             let direct = ScribeSpeech(protocolClasses: protocolClasses); direct.usage = usage; direct.usageAdmission = usageAdmission
             direct.usageOperation = .retry; direct.usageRecordingID = group
             direct.model = ScribeSpeech.model(config.speechModel)
             guard let text = try? await direct.transcribe(wav: wav, key: key, keyterms: vocabulary?.terms ?? []), !text.isEmpty else { return nil }
             return (text, nil)
         }
-        guard let key = cloudKey ?? CloudCredentials.load() else { return nil }
+        guard let key = await CloudCredentials.passive(cached: cloudKey, read: credentialRead),
+              !stopped, !Task.isCancelled, outbox.url(for: item) != nil else { return nil }
         let engine = CloudSpeech(protocolClasses: protocolClasses); engine.oneStep = config.engine == .oneStep
         engine.usage = usage; engine.usageAdmission = usageAdmission; engine.usageOperation = .retry; engine.usageRecordingID = group
         engine.transcriptionModel = config.speechModel; engine.liveModels = cloud.liveModels
@@ -204,7 +206,8 @@ extension NativeAudio: SpeechInput {}
         } catch {
             // Same backup as live dictation: Scribe, when its key is saved, after a 404 or 5xx.
             guard config.engine == .cloud, CloudSpeech.tryNextModel(after: error),
-                  let scribeKey = backupScribeKey ?? CloudCredentials.loadElevenLabs() else { return nil }
+                  let scribeKey = await CloudCredentials.passive(cached: backupScribeKey, read: scribeCredentialRead),
+                  !stopped, !Task.isCancelled, outbox.url(for: item) != nil else { return nil }
             let direct = ScribeSpeech(protocolClasses: protocolClasses); direct.usage = usage; direct.usageAdmission = usageAdmission
             direct.usageOperation = .retry; direct.usageRecordingID = group; direct.model = scribeModel
             guard let text = try? await direct.transcribe(wav: wav, key: scribeKey, keyterms: vocabulary?.terms ?? []), !text.isEmpty else { return nil }

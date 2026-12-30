@@ -1828,14 +1828,18 @@ import ServiceManagement
             checkBudget(); showUsage()
         }
         panel.button("Refresh OpenRouter key cap") {
-            Task {
-                guard let key = CloudCredentials.load() else { panel.text("OpenRouter credential unavailable"); return }
+            Task { [weak self] in
+                let saved = await CloudCredentials.passive(read: CloudCredentials.load)
+                guard self?.quitting == false, !Task.isCancelled else { return }
+                guard let key = saved else { panel.text("OpenRouter credential unavailable"); return }
                 panel.text(await ProviderBalance.refresh(elevenLabs: false, key: key))
             }
         }
         panel.button("Refresh ElevenLabs allowance") {
-            Task {
-                guard let key = CloudCredentials.loadElevenLabs() else { panel.text("ElevenLabs credential unavailable"); return }
+            Task { [weak self] in
+                let saved = await CloudCredentials.passive(read: CloudCredentials.loadElevenLabs)
+                guard self?.quitting == false, !Task.isCancelled else { return }
+                guard let key = saved else { panel.text("ElevenLabs credential unavailable"); return }
                 panel.text(await ProviderBalance.refresh(elevenLabs: true, key: key))
             }
         }

@@ -3,6 +3,11 @@ import Security
 import LocalAuthentication
 
 enum CloudCredentials {
+    @concurrent static func passive(cached: String? = nil, read: @Sendable () -> String?) async -> String? {
+        guard !Task.isCancelled else { return nil }
+        let value = cached ?? validated(read())
+        return Task.isCancelled ? nil : value
+    }
     private static let service = "au.com.mykoala.mercurius.openrouter"
     private static let account = "OpenRouter API key"
     private static let elevenLabsService = "au.com.mykoala.mercurius.elevenlabs"
