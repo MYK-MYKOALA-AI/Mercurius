@@ -12,12 +12,12 @@ import Speech
     }
 }
 @MainActor enum LocalFileRetry {
-    static func transcribe(_ url: URL) async -> String? {
+    static func transcribe(_ url: URL) async -> (text: String, language: String)? {
         guard SFSpeechRecognizer.authorizationStatus() == .authorized,
               let recognizer = SpeechLanguageStore.recognitionOrder.compactMap({ SFSpeechRecognizer(locale: Locale(identifier: $0)) })
                 .first(where: { $0.isAvailable && $0.supportsOnDeviceRecognition }) else { return nil }
         let attempt = FileRecognitionAttempt()
-        return await withTaskCancellationHandler {
+        let text: String? = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 attempt.continuation = continuation
                 guard !Task.isCancelled else { attempt.finish(nil); return }
@@ -36,5 +36,6 @@ import Speech
                 }
             }
         } onCancel: { Task { @MainActor in attempt.finish(nil) } }
+        return text.map { ($0, recognizer.locale.identifier) }
     }
 }

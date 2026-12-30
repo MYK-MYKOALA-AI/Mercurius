@@ -69,7 +69,7 @@ fn is_filler(core: &str) -> bool {
     FILLERS.contains(&spelling.as_str())
 }
 
-pub fn clean(text: &str, vocabulary: &Vocabulary) -> String {
+pub fn clean(text: &str, vocabulary: &Vocabulary, language: Option<&str>) -> String {
     // Code, commands, paths and quotes are left exactly as spoken.
     if technical_text(text, true) {
         return vocabulary.apply(text);
@@ -77,6 +77,20 @@ pub fn clean(text: &str, vocabulary: &Vocabulary) -> String {
     let (mut pieces, tail) = split(text);
     if pieces.is_empty() {
         return String::new();
+    }
+    // Parakeet supplies no language here. Require English wording or a marked pause.
+    let english = match language {
+        Some(tag) => tag.split(['-', '_']).next().is_some_and(|s| s.eq_ignore_ascii_case("en")),
+        None => pieces.iter().any(|p| english_clue(&p.core)),
+    };
+    if !english {
+        for i in 0..pieces.len() {
+            let dash = pieces.get(i + 1).is_some_and(|p| p.word == "-" || is_long_dash(&p.word));
+            if pieces[i].word.eq_ignore_ascii_case("um") && !dash {
+                pieces[i].filler = false;
+                pieces[i].deleted = false;
+            }
+        }
     }
     mark_stutters(&mut pieces);
     if !pieces.iter().any(|p| p.deleted) {
@@ -91,6 +105,13 @@ pub fn clean(text: &str, vocabulary: &Vocabulary) -> String {
         return String::new();
     }
     vocabulary.apply(&(join(&pieces) + &tail))
+}
+
+fn english_clue(word: &str) -> bool {
+    let clues = "the we you they this that think should would could please hello world run runs";
+    let more = "works is are have want need send let's";
+    let lower = word.to_lowercase();
+    clues.split_whitespace().chain(more.split_whitespace()).any(|s| s == lower)
 }
 
 fn split(text: &str) -> (Vec<Piece>, String) {

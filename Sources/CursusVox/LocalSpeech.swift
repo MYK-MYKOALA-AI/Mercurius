@@ -80,6 +80,7 @@ struct LocalSpeechReadiness {
         var speechModel: String? = nil  // which OpenRouter model transcribed it
         var usageRecordingID: UUID? = nil
         var dictionaryCorrections: [String] = []
+        var language: String? = nil
         var speechCredits = false       // billed to ElevenLabs credits, not dollars
         func expired(now: TimeInterval) -> Bool { now - at >= Policy.recoveryLifetime }
     }
@@ -138,7 +139,7 @@ struct LocalSpeechReadiness {
 
     // Transcribes a saved recording again with the cloud engine (Grok or one-step).
     func retry(_ item: AudioOutbox.Item, oneStep: Bool, clean: Bool? = nil,
-               outbox: AudioOutbox = .shared, protocolClasses: [AnyClass]? = nil, recordingID: UUID = UUID(), vocabulary: Vocabulary? = nil) async -> (text: String, costUSD: Double?)? {
+               outbox: AudioOutbox = .shared, protocolClasses: [AnyClass]? = nil, recordingID: UUID = UUID(), vocabulary: Vocabulary? = nil) async -> (text: String, costUSD: Double?, language: String?)? {
         retryUsedScribeBackup = false
         let config = item.configuration ?? RecoveryConfiguration(engine: elevenLabsDirect ? .elevenLabs : backend == .apple ? .local : oneStep ? .oneStep : .cloud,
             speechModel: elevenLabsDirect ? ScribeSpeech.id(scribeModel) : transcriptionModel)
@@ -150,7 +151,7 @@ struct LocalSpeechReadiness {
             usage?(attempt)
             let text = await LocalFileRetry.transcribe(url)
             attempt.outcome = text == nil ? .failed : .succeeded; usage?(attempt)
-            return text.map { ($0, nil) }
+            return text.map { ($0.text, nil, $0.language) }
         }
         if config.engine == .elevenLabs {
             guard let key = elevenLabsKey ?? CloudCredentials.loadElevenLabs() else { return nil }
@@ -158,7 +159,7 @@ struct LocalSpeechReadiness {
             direct.usageOperation = .retry; direct.usageRecordingID = group
             direct.model = ScribeSpeech.model(config.speechModel)
             guard let text = try? await direct.transcribe(wav: wav, key: key, keyterms: vocabulary?.terms ?? []), !text.isEmpty else { return nil }
-            return (text, nil)
+            return (text, nil, nil)
         }
         guard let key = cloudKey ?? CloudCredentials.load() else { return nil }
         let engine = CloudSpeech(protocolClasses: protocolClasses); engine.oneStep = config.engine == .oneStep
@@ -169,7 +170,7 @@ struct LocalSpeechReadiness {
         engine.replacements = rules.map { value in { value } } ?? replacements
         do {
             let result = try await engine.transcribe(wav: wav, key: key, keyterms: vocabulary?.terms ?? keyterms())
-            return (result.text, result.costUSD)
+            return (result.text, result.costUSD, nil)
         } catch {
             // Same backup as live dictation: Scribe, when its key is saved, after a 404 or 5xx.
             guard config.engine == .cloud, CloudSpeech.tryNextModel(after: error),
@@ -178,7 +179,7 @@ struct LocalSpeechReadiness {
             direct.usageOperation = .retry; direct.usageRecordingID = group; direct.model = scribeModel
             guard let text = try? await direct.transcribe(wav: wav, key: scribeKey, keyterms: vocabulary?.terms ?? []), !text.isEmpty else { return nil }
             retryUsedScribeBackup = true
-            return (text, nil)
+            return (text, nil, nil)
         }
     }
 
@@ -564,7 +565,9 @@ struct LocalSpeechReadiness {
                     speechMillis: lastSpeechMillis ?? 0, fallback: lastFallbackReason, cleanup: nil,
                     at: ProcessInfo.processInfo.systemUptime, speechCost: engine == .cloud ? lastSpeechCost : nil,
                     speechModel: engine == .cloud ? lastSpeechModel : nil,
-                    usageRecordingID: cleanupContext.recordingID, speechCredits: engine == .cloud && ScribeSpeech.isDirect(lastSpeechModel))
+                    usageRecordingID: cleanupContext.recordingID,
+                    language: engine == .apple ? transcriber?.selectedLocales.first?.identifier : nil,
+                    speechCredits: engine == .cloud && ScribeSpeech.isDirect(lastSpeechModel))
                 let left = Self.finalizeLimit - Self.deliveryMargin - (ProcessInfo.processInfo.systemUptime - stoppedAt)
                 guard let text = await finishRecognized(facts, context: context, budget: left,
                     isCurrent: { self.valid(generation) }) else { return }
@@ -703,6 +706,8 @@ struct LocalSpeechReadiness {
         facts.dictionaryCorrections = context.vocabulary?.appliedCorrections(in: facts.raw) ?? []
         if isCurrent(), !facts.raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let cleanup {
             // Only an on-device fallback skips AI cleanup; a cloud backup (Scribe) still gets it.
+            var context = context
+            context.language = facts.language
             facts.cleanup = await cleanup(facts.raw, budget, facts.fallback != nil && facts.engine != .cloud, context)
         }
         lastFacts = retention == .recoverable ? facts : nil

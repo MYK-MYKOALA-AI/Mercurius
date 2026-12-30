@@ -10,7 +10,7 @@ public enum TranscriptCleanup {
     // "the, uh, the") and applies the user's replacements. It works on whole words:
     // a removed word takes its own punctuation and the space before it, and every
     // other character comes back exactly as spoken.
-    public static func rules(_ text: String, vocabulary: Vocabulary) -> String {
+    public static func rules(_ text: String, vocabulary: Vocabulary, language: String? = nil) -> String {
         // Code, commands, paths and quotes are left exactly as spoken.
         if isTechnical(text, localRules: true) { return vocabulary.apply(text) }
         // A word (any run of non-space characters) and the whitespace before it.
@@ -34,6 +34,10 @@ public enum TranscriptCleanup {
         let tail = gap
         guard !pieces.isEmpty else { return "" }
 
+        // "um" is also a preposition or article. With no language from the
+        // recogniser, require English wording or a pause on the filler itself.
+        let english = language.map { $0.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first == "en" }
+            ?? pieces.contains { englishClues.contains($0.core.lowercased()) }
         // Fillers: whole words, lowercase or Capitalised ("HMM" and "uH" are names),
         // with nothing glued on but commas or a pause ("um,", "uh...", "Um.").
         for index in pieces.indices {
@@ -41,6 +45,8 @@ public enum TranscriptCleanup {
             let spelling = piece.core.prefix(1).lowercased() + piece.core.dropFirst()
             guard fillers.contains(spelling), piece.core.dropFirst() == piece.core.lowercased().dropFirst(),
                   piece.trail.allSatisfy({ ",.!?\u{2026}".contains($0) }) else { continue }
+            if spelling == "um", !english, piece.trail.isEmpty,
+               !(index + 1 < pieces.count && ["-", "—", "–"].contains(pieces[index + 1].word)) { continue }
             pieces[index].deleted = true; pieces[index].isFiller = true
         }
 
@@ -145,6 +151,10 @@ public enum TranscriptCleanup {
         result += tail
         return vocabulary.apply(result)
     }
+    private static let englishClues: Set<String> = [
+        "the", "we", "you", "they", "this", "that", "think", "should", "would", "could", "please",
+        "hello", "world", "run", "runs", "works", "is", "are", "have", "want", "need", "send", "let's"
+    ]
     static let capitalisable: Set<String> = functionWords.union(["this", "these", "those", "there", "here", "hello",
         "hey", "hi", "okay", "ok", "yeah", "yes", "thanks", "please", "what", "when", "where", "why", "how", "let's",
         "maybe", "also", "well", "now", "first", "basically", "actually"])

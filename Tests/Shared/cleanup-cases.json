@@ -1,6 +1,21 @@
 {
   "cases" : [
     {
+      "heard" : "um teste",
+      "typed" : "teste",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "um hello",
+      "typed" : "um hello",
+      "vocabulary" : "german"
+    },
+    {
+      "heard" : "um",
+      "typed" : "um",
+      "vocabulary" : "automatic"
+    },
+    {
       "heard" : "Wir treffen uns um acht Uhr",
       "typed" : "Wir treffen uns um acht Uhr",
       "vocabulary" : "automatic"

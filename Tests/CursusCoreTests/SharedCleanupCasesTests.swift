@@ -6,7 +6,7 @@ import Testing
 // read these cases, so a rule changed on one side fails the other until it follows.
 // After a deliberate rule change: UPDATE_CLEANUP_CASES=1 swift test --filter SharedCleanupCases
 private struct SharedCases: Codable {
-    struct Words: Codable { var terms: [String]; var replacements: [String: String] }
+    struct Words: Codable { var language: String?; var terms: [String]; var replacements: [String: String] }
     struct Case: Codable { var vocabulary: String; var heard: String; var typed: String }
     var vocabularies: [String: Words]
     var cases: [Case]
@@ -21,7 +21,8 @@ private struct SharedCases: Codable {
         let update = ProcessInfo.processInfo.environment["UPDATE_CLEANUP_CASES"] != nil
         for index in shared.cases.indices {
             let item = shared.cases[index]
-            let typed = TranscriptCleanup.rules(item.heard, vocabulary: try #require(words[item.vocabulary]))
+            let typed = TranscriptCleanup.rules(item.heard, vocabulary: try #require(words[item.vocabulary]),
+                                                language: shared.vocabularies[item.vocabulary]?.language)
             if update { shared.cases[index].typed = typed } else { #expect(typed == item.typed, "\(item.heard)") }
         }
         #expect(shared.cases.count > 1000)

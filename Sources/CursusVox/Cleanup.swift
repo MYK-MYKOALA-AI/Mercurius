@@ -4,6 +4,7 @@ import CursusCore
 // Where the text is going, so the model can judge tone and punctuation. Only the
 // app name: the model may only remove words, so field text would buy nothing.
 struct CleanupContext: Sendable {
+    var language: String? = nil
     var app: String?
     var bundleID: String? = nil
     var style: CleanupStyle = .smart
@@ -329,6 +330,15 @@ struct CleanupOutcome: Equatable, Sendable {
                                 : TranscriptCleanup.judge(raw: raw, output: reply.text, vocabulary: vocabulary, removeOnly: true)
             switch verdict {
             case .accepted:
+                // The input has already passed through local rules. Any "um"
+                // still present can be a real word in the dictation language.
+                func umCount(_ text: String) -> Int {
+                    text.lowercased().split(whereSeparator: { !$0.isLetter }).count { $0 == "um" }
+                }
+                guard umCount(reply.text) >= umCount(rules) else {
+                    attempt.outcome = .rejected
+                    return result(reason: "dropped words")
+                }
                 attempt.outcome = .succeeded
                 return result(reply.text.trimmingCharacters(in: .whitespacesAndNewlines))
             case let .rejected(reason):

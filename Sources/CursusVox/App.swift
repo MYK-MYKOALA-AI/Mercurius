@@ -599,7 +599,7 @@ import ServiceManagement
         speech.cleanup = { [weak self] raw, budget, fellBack, context in
             guard let self else { return CleanupOutcome(text: raw, model: nil, millis: 0, note: nil) }
             let vocabulary = context.vocabulary ?? vocabulary
-            let rules = TranscriptCleanup.rules(raw, vocabulary: vocabulary)
+            let rules = TranscriptCleanup.rules(raw, vocabulary: vocabulary, language: context.language)
             // Dictation-side snippet expansion: a recording whose whole cleaned text is exactly one
             // saved cue delivers that snippet and needs no AI pass at all, so it costs nothing. Skipped
             // for technical text, which policy preserves verbatim, and for a cue that is also a
@@ -1966,12 +1966,13 @@ import ServiceManagement
             let heard = result.text
             guard !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, heard.utf8.count <= Policy.textLimit else { refreshHome(); return }
             var context = cleanupContext(); context.recordingID = group; context.savedConfiguration = config
+            context.language = result.language
             if useCurrent && config.engine == .local { context.localRetryGeneration = startedAt }
             context.style = config.smart ? .smart : .strict; context.oneStep = config.engine == .oneStep
             context.writingStyle = config.writingStyle.flatMap(AppPreset.Style.init(rawValue:))
             context.vocabulary = vocab
             let cleaned = await speech.cleanup?(heard, 4, false, context)
-                ?? CleanupOutcome(text: TranscriptCleanup.rules(heard, vocabulary: vocab), model: nil, millis: 0, note: "rules")
+                ?? CleanupOutcome(text: TranscriptCleanup.rules(heard, vocabulary: vocab, language: result.language), model: nil, millis: 0, note: "rules")
             guard !Task.isCancelled, !quitting else { return }
             let text = cleaned.text; let at = Date()
             if Self.handleEmptyRetry(text, failure: { pill.show(.failed($0), now: ProcessInfo.processInfo.systemUptime) }, refresh: { refreshHome() }) { return }

@@ -106,7 +106,8 @@ impl Transcriber {
         take.samples.extend(resampler.resample(&[], true));
         take.text.push(self.hear(&take.samples)?);
         take.text.retain(|t| !t.is_empty());
-        Ok(cleanup::clean(&take.text.join(" "), &self.words))
+        let language = (self.model == "moonshine-tiny").then_some("en");
+        Ok(cleanup::clean(&take.text.join(" "), &self.words, language))
     }
 }
 

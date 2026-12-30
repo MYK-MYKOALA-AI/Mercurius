@@ -11,6 +11,7 @@ struct Shared {
 }
 #[derive(Deserialize)]
 struct Words {
+    language: Option<String>,
     terms: Vec<String>,
     replacements: BTreeMap<String, String>,
 }
@@ -34,7 +35,9 @@ fn matches_the_mac_app() {
         .cases
         .iter()
         .filter_map(|case| {
-            let typed = clean(&case.heard, &words[case.vocabulary.as_str()]);
+            let key = case.vocabulary.as_str();
+            let language = shared.vocabularies[key].language.as_deref();
+            let typed = clean(&case.heard, &words[key], language);
             (typed != case.typed)
                 .then(|| format!("{:?}\n  Mac:  {:?}\n  here: {typed:?}", case.heard, case.typed))
         })
