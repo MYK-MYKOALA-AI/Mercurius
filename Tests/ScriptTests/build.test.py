@@ -57,6 +57,26 @@ class BuildBoundary(unittest.TestCase):
                'FIXTURE_IDENTITIES': ''}
         return root, env
 
+    def test_icon_export_reports_failed_optional_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory)
+            root, env = self.fixture(parent)
+            shutil.copyfile(REPO / 'scripts/make-icon.sh', root / 'scripts/make-icon.sh')
+            for name, command in [('swift', 'printf icon > "$2"'), ('sips', ':'), ('iconutil', ':'), ('python3', ':')]:
+                tool = parent / 'tools' / name
+                tool.write_text('#!/bin/sh\n' + command + '\n')
+                tool.chmod(0o755)
+            def export(*args):
+                return subprocess.run(['sh', 'scripts/make-icon.sh', *args], cwd=root,
+                                      env=env, capture_output=True, text=True)
+            self.assertEqual(export().returncode, 0)
+            target = parent / 'copy with spaces.png'
+            self.assertEqual(export(target).returncode, 0)
+            self.assertEqual(target.read_bytes(), b'icon')
+            failed = export(parent / 'missing' / 'icon.png')
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn('missing', failed.stderr)
+
     def test_source_archive_and_git_clone_have_honest_source_stamps(self):
         for mode in ['archive', 'clean-clone', 'untracked-source', 'modified-manifest']:
             cloned = mode != 'archive'

@@ -11,4 +11,6 @@ for TASK_SIZE in 16 32 128 256 512; do
 done
 iconutil -c icns "$TASK_WORK/AppIcon.iconset" -o Resources/AppIcon.icns
 python3 scripts/strip-artwork-metadata.py Resources/AppIcon.icns
-cp "$TASK_WORK/icon.png" "${1:-/dev/null}" 2>/dev/null || true
+if [ "$#" -gt 0 ]; then
+    cp "$TASK_WORK/icon.png" "$1"
+fi
