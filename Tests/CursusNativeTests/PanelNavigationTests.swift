@@ -16,6 +16,36 @@ import Testing
         try #require(descendants(view).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == name || $0.title == name })
     }
 
+    private func renderPanel(_ panel: HomePanel, name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["CURSUS_RENDER_UI"],
+              let stage = ProcessInfo.processInfo.environment["CURSUS_RENDER_STAGE"] else { return }
+        let host = NSWindow(contentRect: NSRect(origin: .zero, size: HomePanel.size),
+                            styleMask: [.borderless], backing: .buffered, defer: false)
+        let view = try root(panel)
+        host.contentView = view
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try #require(rep.representation(using: .png, properties: [:]))
+            .write(to: URL(fileURLWithPath: dir).appendingPathComponent(stage + "-" + name + ".png"))
+    }
+
+    @Test func learningNoticeTracksTheSavedFlagAfterBuildingSettings() throws {
+        let panel = HomePanel(), view = try root(panel)
+        panel.select(.settings)
+        choose(2, try segment("Settings category", in: view))
+        let labels = descendants(view).compactMap { $0 as? NSTextField }
+        let notice = try #require(labels.first { $0.stringValue.contains("name fixes") })
+        #expect(notice.isHidden)
+        panel.learnCorrections.state = .on
+        panel.approvalFirstNotice = true
+        try renderPanel(panel, name: "notice")
+        #expect(!notice.isHiddenOrHasHiddenAncestor)
+        panel.approvalFirstNotice = false
+        #expect(notice.isHidden)
+    }
+
     @Test func primaryNavigationHasThreeTabsAndDictionaryRemainsInSettings() throws {
         let panel = HomePanel(), view = try root(panel)
         let navigation = try segment("Main navigation", in: view)

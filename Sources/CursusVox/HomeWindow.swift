@@ -315,7 +315,11 @@ struct HistoryEntry: Equatable {
         outsideClicks = nil
     }
     func hide() { popover.performClose(nil) }
-    var approvalFirstNotice = false
+    private let learningNotice = NSTextField(wrappingLabelWithString:
+        "When learning is on, name fixes can join your dictionary automatically. Undo them in Vocabulary inbox.")
+    var approvalFirstNotice = false {
+        didSet { learningNotice.isHidden = !approvalFirstNotice }
+    }
     var showVocabularyInbox: (() -> Void)?
     var showAppPresets: (() -> Void)?
     var showHealth: (() -> Void)?
@@ -909,7 +913,6 @@ struct HistoryEntry: Equatable {
         let vocabulary = rows([dictionaryRow, rowDivider(), takeBackRow, inbox])
         let dictation = NSStackView(views: [settingsSection("Voice input", voice), settingsSection("Text cleanup", cleanup)])
         let captures = NSStackView(views: [settingsSection("Window capture", capture)])
-        let learningNotice = NSTextField(wrappingLabelWithString: "New: your name fixes now join the dictionary by themselves. Undo them in Vocabulary inbox.")
         learningNotice.isHidden = !approvalFirstNotice
         let general = NSStackView(views: [learningNotice, settingsSection("Popup appearance", appearance), settingsSection("Vocabulary", vocabulary), settingsSection("Panel and clipboard", clipboard), status, buttons])
         settingsGroups = [dictation, captures, general]
