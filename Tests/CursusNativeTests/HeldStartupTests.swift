@@ -70,7 +70,8 @@ import CursusCore
                     let keep = mode == .toggle || elapsed >= Policy.minimumHeld || chord.contains(extra)
                     #expect(policy.activeGeneration == (keep ? id : nil))
                     try send([])
-                    if keep { #expect(policy.state == (mode == .toggle ? .recordingToggle : .finalizing)) }
+                    if mode == .toggle { #expect(policy.state == .recordingToggle) }
+                    else { #expect(policy.state == (elapsed >= Policy.minimumHeld ? .finalizing : .idle)) }
                 }
             }
         }
