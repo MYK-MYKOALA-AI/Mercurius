@@ -1370,8 +1370,8 @@ import ServiceManagement
         if let active = PillDisplay.active(policy.state) {
             let config = speech.recoveryConfiguration
             pill.engine = config?.engine == .local ? (config?.cleanupEnabled == true && !cleanupKeyLocked ? "On-device + cleanup" : "On-device")
-                : grokLocked ? "On-device" : Self.engineName(speech.effectiveSpeechModel)
-                    + (defaults.bool(forKey: "aiCleanup") ? " + cleanup" : "")
+                : grokLocked ? "On-device" : Self.recordingLabel(speech.effectiveSpeechModel,
+                    cleanup: config?.cleanupEnabled ?? defaults.bool(forKey: "aiCleanup"))
             // Nothing on screen while a password field has secure input.
             let focus = currentContext()
             if focus.secure { pill.hide() } else {
@@ -1445,6 +1445,9 @@ import ServiceManagement
         case .elevenLabs: ScribeSpeech.id(scribe)
         case .cloud: ScribeSpeech.isDirect(config.speechModel) ? cloud : config.speechModel
         }
+    }
+    nonisolated static func recordingLabel(_ model: String, cleanup: Bool) -> String {
+        engineName(model) + (cleanup && model != CloudSpeech.oneStepModel ? " + cleanup" : "")
     }
     nonisolated static func engineName(_ model: String) -> String {
         if model.hasPrefix("x-ai/grok-stt") { return "Grok" }

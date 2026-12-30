@@ -219,3 +219,8 @@ private final class StrictRetryFixture: URLProtocol, @unchecked Sendable {
     let disabledKey = await speech.cleanupKey(saved: disabled)
     #expect(disabledKey == nil)
 }
+
+@Test func oneStepLabelDoesNotAdvertiseSeparateCleanup() {
+    #expect(Application.recordingLabel(CloudSpeech.oneStepModel, cleanup: true) == "Gemini one-step")
+    #expect(Application.recordingLabel("fixture", cleanup: true).hasSuffix(" + cleanup"))
+}
