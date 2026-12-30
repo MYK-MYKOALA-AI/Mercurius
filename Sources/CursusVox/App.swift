@@ -486,6 +486,7 @@ import ServiceManagement
     private let menuRequest = MenuRequestSlot()
     private var previousApp: NSRunningApplication?
     private var checkedAt: TimeInterval = 0
+    private var nextExpiry = Date.distantFuture
     private var pumping = false
     private var quitting = false
     private var discoveryAt: TimeInterval = 0
@@ -1136,10 +1137,14 @@ import ServiceManagement
             pill?.hide()
         }
         policy.send(.tick)
+        // These use their own clocks, even when no policy action is emitted.
+        speech.purgeExpiredFacts(now: now)
+        writingTools?.refreshRetention()
         checkDeliveryAuthority()
         if policy.isActive && speech.permissionsRevoked { policy.send(.interrupted("Permission revoked")) }
         // Drain cancellation before polling an adapter that belongs to that session.
         pump()
+        if Date() >= nextExpiry { refresh() }
         speech.poll()
         if policy.listener.selected { keys.checkHealth() }
         if now - checkedAt >= 1 {
@@ -1157,15 +1162,27 @@ import ServiceManagement
             if home.isShown { refreshHome() }
         }
         if !policy.isActive && now - discoveryAt >= 30 { discoveryAt = now; speech.discover() }
+        // Focus and panel visibility can change without a recording transition.
+        if let active = PillDisplay.active(policy.state) { updateActivePill(active, now: now) }
         pill.level(speech.level); pill.tick(now: now)
         if defaults.bool(forKey: "learnCorrections") { correctionWatch.tick(now: now) }
         pump()
     }
+    static func pumpActions(_ policy: Policy, handle: ([Action]) -> Void, finish: () -> Void,
+                            refresh: () -> Void) {
+        var batch = policy.drainActions()
+        let changed = !batch.isEmpty
+        while !batch.isEmpty {
+            handle(batch)
+            batch = policy.drainActions()
+        }
+        finish()
+        if changed { refresh() }
+    }
     private func pump() {
         guard !pumping, !quitting else { return }
         pumping = true
-        var batch = policy.drainActions()
-        while !batch.isEmpty {
+        Self.pumpActions(policy, handle: { batch in
             for action in batch {
                 switch action {
                 case let .startupRequested(id):
@@ -1226,13 +1243,12 @@ import ServiceManagement
                 default: break
                 }
             }
-            batch = policy.drainActions()
-        }
-        pumping = false
-        let recoveryGeneration = policy.recovery?.generation
-        pendingDeliveries.removeAll { $0.generation != recoveryGeneration }
-        checkDeliveryAuthority()
-        refresh()
+        }, finish: {
+            pumping = false
+            let recoveryGeneration = policy.recovery?.generation
+            pendingDeliveries.removeAll { $0.generation != recoveryGeneration }
+            checkDeliveryAuthority()
+        }, refresh: refresh)
         beginDelivery()
     }
     static func deliveryContext(_ token: CommitToken, policy: Policy, read: () async -> Context,
@@ -1371,6 +1387,14 @@ import ServiceManagement
                            recoveryGeneration: policy.recovery?.generation,
                            controllerGeneration: policy.generation)
     }
+    private func updateActivePill(_ active: PillContent, now: TimeInterval) {
+        // Nothing on screen while a password field has secure input.
+        let focus = currentContext()
+        if focus.secure { pill.hide() } else {
+            pill.show(active, now: now)
+            pill.updatePasteFocus(PasteFocus.current(focus, state: policy.state, copyEnabled: policy.copyEnabled))
+        }
+    }
     private func refresh() {
         guard pill != nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -1380,12 +1404,7 @@ import ServiceManagement
                 : grokLocked ? "On-device"
                 : speech.oneStep ? "Gemini one-step" : Self.engineName(speech.elevenLabsDirect ? ScribeSpeech.id(speech.scribeModel) : speech.effectiveSpeechModel)
                     + (defaults.bool(forKey: "aiCleanup") ? " + cleanup" : "")
-            // Nothing on screen while a password field has secure input.
-            let focus = currentContext()
-            if focus.secure { pill.hide() } else {
-                pill.show(active, now: now)
-                pill.updatePasteFocus(PasteFocus.current(focus, state: policy.state, copyEnabled: policy.copyEnabled))
-            }
+            updateActivePill(active, now: now)
             pillActive = true
         } else if pillActive {
             pillActive = false
@@ -1416,20 +1435,31 @@ import ServiceManagement
             addNamesSaidOften()
         }
         // Text lives in memory for 10 minutes, the names from it for a day (both go when the app quits).
-        history.removeAll { $0.at < Date().addingTimeInterval(-RepeatedTerms.textLifetime) }
+        let date = Date()
+        history.removeAll { date.timeIntervalSince($0.at) >= RepeatedTerms.textLifetime }
         let keptIDs = Set(history.map(\.id))
         reCleanTokens = reCleanTokens.filter { keptIDs.contains($0.key) }
         let keptGenerations = Set(history.compactMap(\.generation)).union([policy.generation])
         historyOutcomes = historyOutcomes.filter { keptGenerations.contains($0.key) }
-        namesSeen.removeAll { $0.at < Date().addingTimeInterval(-RepeatedTerms.namesLifetime) }
+        namesSeen.removeAll { date.timeIntervalSince($0.at) >= RepeatedTerms.namesLifetime }
         speech.purgeExpiredFacts()
         wordCounter.purge(now: ProcessInfo.processInfo.systemUptime, recovering: policy.recovery?.generation,
             preserving: Set(history.compactMap(\.wordCountGeneration)))
         // Purge expired text from the window too, even while it is closed.
         writingTools?.refreshRetention()
-        home.update(history: history, failed: AudioOutbox.shared.list())
         if home.isShown { refreshHome() }
-        checkBudget()
+        else { updateHomeHistory(); checkBudget() }
+    }
+    private func updateHomeHistory() {
+        let failed = AudioOutbox.shared.list()
+        nextExpiry = Self.retentionDeadline(text: history.lazy.map(\.at).min(),
+            names: namesSeen.lazy.map(\.at).min(), audio: failed.lazy.map(\.at).min())
+        home.update(history: history, failed: failed)
+    }
+    static func retentionDeadline(text: Date?, names: Date?, audio: Date?) -> Date {
+        min(text?.addingTimeInterval(RepeatedTerms.textLifetime) ?? .distantFuture,
+            names?.addingTimeInterval(RepeatedTerms.namesLifetime) ?? .distantFuture,
+            audio?.addingTimeInterval(AudioOutbox.lifetime) ?? .distantFuture)
     }
     static func updateStatusTint(_ button: NSButton?, recording: Bool) {
         // The setter invalidates AppKit's status-item snapshot even for an equal tint.
@@ -1866,7 +1896,7 @@ import ServiceManagement
     }
     private func refreshHome() {
         checkBudget()
-        home.update(history: history, failed: AudioOutbox.shared.list())
+        updateHomeHistory()
         home.refreshCosts()
         home.status.stringValue = "\(shortcutSummary). \(speech.discovery)."
         let engine = speech.backend == .apple ? (speech.cloudCleanupOnDevice ? "On-device" : "On-device only")

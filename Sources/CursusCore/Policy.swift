@@ -77,6 +77,7 @@ import Foundation
         }
     }
     private func clearRecovery() {
+        guard storedRecovery != nil || !jobs.isEmpty || state == .delivering else { return }
         refuseQueuedRecoveryActions()
         storedRecovery = nil
         jobs.removeAll()
