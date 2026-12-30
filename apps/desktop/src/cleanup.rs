@@ -86,7 +86,8 @@ pub fn clean(text: &str, vocabulary: &Vocabulary, language: Option<&str>) -> Str
     if !english {
         for i in 0..pieces.len() {
             let dash = pieces.get(i + 1).is_some_and(|p| p.word == "-" || is_long_dash(&p.word));
-            if pieces[i].word.eq_ignore_ascii_case("um") && !dash {
+            let marked = !pieces[i].trail.is_empty() || dash;
+            if pieces[i].core.eq_ignore_ascii_case("um") && (language.is_some() || !marked) {
                 pieces[i].filler = false;
                 pieces[i].deleted = false;
             }
@@ -110,8 +111,11 @@ pub fn clean(text: &str, vocabulary: &Vocabulary, language: Option<&str>) -> Str
 fn english_clue(word: &str) -> bool {
     let clues = "the we you they this that think should would could please hello world run runs";
     let more = "works is are have want need send let's";
-    let lower = word.to_lowercase();
-    clues.split_whitespace().chain(more.split_whitespace()).any(|s| s == lower)
+    let short = "i and it my yeah with what your they're we're i'm you're";
+    let contractions = "i'll we'll i've it's that's don't can't didn't she's he's";
+    let lower = word.to_lowercase().replace('’', "'");
+    let groups = [clues, more, short, contractions];
+    groups.iter().any(|line| line.split_whitespace().any(|s| s == lower))
 }
 
 fn split(text: &str) -> (Vec<Piece>, String) {

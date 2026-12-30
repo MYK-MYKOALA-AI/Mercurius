@@ -37,7 +37,7 @@ public enum TranscriptCleanup {
         // "um" is also a preposition or article. With no language from the
         // recogniser, require English wording or a pause on the filler itself.
         let english = language.map { $0.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first == "en" }
-            ?? pieces.contains { englishClues.contains($0.core.lowercased()) }
+            ?? pieces.contains { englishClues.contains($0.core.lowercased().replacingOccurrences(of: "’", with: "'")) }
         // Fillers: whole words, lowercase or Capitalised ("HMM" and "uH" are names),
         // with nothing glued on but commas or a pause ("um,", "uh...", "Um.").
         for index in pieces.indices {
@@ -45,8 +45,10 @@ public enum TranscriptCleanup {
             let spelling = piece.core.prefix(1).lowercased() + piece.core.dropFirst()
             guard fillers.contains(spelling), piece.core.dropFirst() == piece.core.lowercased().dropFirst(),
                   piece.trail.allSatisfy({ ",.!?\u{2026}".contains($0) }) else { continue }
-            if spelling == "um", !english, piece.trail.isEmpty,
-               !(index + 1 < pieces.count && ["-", "—", "–"].contains(pieces[index + 1].word)) { continue }
+            if spelling == "um", !english {
+                let dash = index + 1 < pieces.count && ["-", "—", "–"].contains(pieces[index + 1].word)
+                if language != nil || (piece.trail.isEmpty && !dash) { continue }
+            }
             pieces[index].deleted = true; pieces[index].isFiller = true
         }
 
@@ -153,7 +155,9 @@ public enum TranscriptCleanup {
     }
     private static let englishClues: Set<String> = [
         "the", "we", "you", "they", "this", "that", "think", "should", "would", "could", "please",
-        "hello", "world", "run", "runs", "works", "is", "are", "have", "want", "need", "send", "let's"
+        "hello", "world", "run", "runs", "works", "is", "are", "have", "want", "need", "send", "let's",
+        "i", "and", "it", "my", "yeah", "with", "what", "your", "they're", "we're", "i'm", "you're",
+        "i'll", "we'll", "i've", "it's", "that's", "don't", "can't", "didn't", "she's", "he's"
     ]
     static let capitalisable: Set<String> = functionWords.union(["this", "these", "those", "there", "here", "hello",
         "hey", "hi", "okay", "ok", "yeah", "yes", "thanks", "please", "what", "when", "where", "why", "how", "let's",
