@@ -63,6 +63,12 @@ class Shortcuts(dbus.service.Object):
     def Deactivated(self, session, name, time, options):
         pass
 
+    @dbus.service.method("test.Keys", "", "")
+    def Restart(self):
+        service = "org.freedesktop.portal.Desktop"
+        self.connection.release_name(service)
+        self.connection.request_name(service)
+
     @dbus.service.method("test.Keys", "sb", "")
     def Press(self, name, down):
         signal = self.Activated if down else self.Deactivated
