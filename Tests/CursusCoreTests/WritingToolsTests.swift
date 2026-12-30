@@ -179,3 +179,18 @@ import Testing
     #expect(book.expansion(forTranscript: "address") == "12 Example St, Sydney NSW 2000")
     #expect(book.expansion(forTranscript: "address", dictionary: ["address"]) == nil)
 }
+
+@Test func spokenCuesTolerateSentencePunctuationButPreferLiteralMatches() throws {
+    var book = SnippetBook()
+    try book.save(Snippet(cue: "my reply", text: "Thanks."), dictionary: [])
+    for spoken in ["My reply.", "My reply?", "My reply!"] {
+        #expect(book.dictationExpansion(forSpoken: spoken, cleaned: spoken, dictionary: []) == "Thanks.")
+    }
+    #expect(book.expansion(forTranscript: "Please send my reply.") == nil)
+    #expect(book.expansion(forTranscript: "My reply.", dictionary: ["my reply"]) == nil)
+    #expect(book.expansion(forTranscript: "My reply.", dictionary: ["my reply."]) == nil)
+    #expect(book.expand("My reply.") == nil)
+    try book.save(Snippet(cue: "my reply?", text: "A question."), dictionary: [])
+    #expect(book.expansion(forTranscript: "My reply?") == "A question.")
+    #expect(book.expansion(forTranscript: "My reply?.") == "A question.")
+}

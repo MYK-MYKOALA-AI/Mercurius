@@ -47,12 +47,14 @@ public struct SnippetBook: Codable, Equatable, Sendable {
     public func expansion(forTranscript transcript: String, dictionary: [String] = []) -> String? {
         guard !entries.isEmpty else { return nil }
         let spoken = Self.key(transcript)
-        guard !spoken.isEmpty else { return nil }
-        guard let entry = entries.first(where: { Self.key($0.cue) == spoken }) else { return nil }
-        // A cue that is also a dictionary term belongs to the dictionary: the explicit `snippet <cue>`
-        // command refuses that conflict, so dictation must not silently expand it either.
-        guard !dictionary.contains(where: { Self.key($0) == spoken }) else { return nil }
-        return entry.text
+        guard let last = spoken.last, !dictionary.contains(where: { Self.key($0) == spoken }) else { return nil }
+        // Literal punctuation belongs to a saved cue. Only when that misses
+        // may speech have supplied one final sentence mark.
+        if let exact = expand(spoken) { return exact }
+        guard ".!?".contains(last) else { return nil }
+        let bare = Self.key(String(spoken.dropLast()))
+        guard !bare.isEmpty, !dictionary.contains(where: { Self.key($0) == bare }) else { return nil }
+        return expand(bare)
     }
     // The dictation path's rule, in one place so the safeguards are testable rather than buried in the
     // app: a whole-recording cue expands, except for technical text (which policy preserves verbatim and
