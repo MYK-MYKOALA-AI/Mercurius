@@ -217,3 +217,15 @@ func liveYouTubeTranscript() async {
     #expect(clipper.responds(to: NSSelectorFromString("webView:decidePolicyForNavigationAction:decisionHandler:")),
             "WebKit calls the guard through this selector; without it nothing is cancelled")
 }
+
+@Test func pinnedClipAddressIsNotTheWindowChangeFingerprint() {
+    for page in ["https://docs.google.com/document/d/synthetic-example/edit",
+                 "https://www.youtube.com/watch?v=abcdefghijk", "https://example.org/notes"] {
+        for document in [page, "https://example.org/stale"] {
+            let fingerprint = page + " | " + document
+            #expect(ScreenText.Origin.clipAddress(page: page, document: fingerprint) == page)
+        }
+        #expect(ScreenText.Origin.clipAddress(page: nil, document: page) == page)
+    }
+    #expect(ScreenText.Origin.clipAddress(page: nil, document: nil) == nil)
+}

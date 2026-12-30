@@ -173,7 +173,9 @@ enum ScreenText {
         let interface: CaptureInterfaceLease
         let identity: CaptureAdmission.Origin
         var title: String { identity.title }
-        var address: String? { identity.document }
+        var address: String? { Self.clipAddress(page: page, document: identity.document) }
+        // With a pinned page the document is a change fingerprint, never a URL.
+        static func clipAddress(page: String?, document: String?) -> String? { page ?? document }
     }
     private static let reader = ScreenReader()
     static func begin(pid: pid_t) async -> Origin? { try? await reader.begin(pid: pid) }
