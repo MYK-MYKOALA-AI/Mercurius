@@ -153,8 +153,8 @@ struct BackRow: View {
 
 struct WordList: View {
     @Bindable var model: HomePanel
-    @State private var input = ""
-    @State private var error = false
+    @SwiftUI.State private var input = ""
+    @SwiftUI.State private var error = false
     var body: some View {
         VStack {
             BackRow(title: "My words") { model.page = .settings }

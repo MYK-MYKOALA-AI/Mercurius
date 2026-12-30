@@ -107,7 +107,7 @@ extension PermissionSetup.Permission {
 
 struct SetupView: View {
     let state: SetupSession
-    @State private var practice = ""
+    @SwiftUI.State private var practice = ""
     @FocusState private var testing: Bool
     @Environment(\.colorSchemeContrast) private var contrast
 

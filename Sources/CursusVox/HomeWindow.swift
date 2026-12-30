@@ -120,7 +120,7 @@ struct HomeView: View {
 private struct HistoryList: View {
     @Bindable var model: HomePanel
     @FocusState private var searching: Bool
-    @State private var confirming = false
+    @SwiftUI.State private var confirming = false
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 9) {
@@ -206,7 +206,7 @@ private struct HistoryList: View {
 private struct HistoryRow: View {
     let model: HomePanel
     let item: ClipboardStore.Item
-    @State private var hover = false
+    @SwiftUI.State private var hover = false
     @FocusState private var focused: Bool
     private var active: Bool { hover || focused || model.selected == item.id }
     private var pinTitle: String { item.pinned ? "Unpin" : "Pin" }
