@@ -7,6 +7,9 @@ dist/
 *.p12
 *.p8
 *.pem
+*.key
+*.pfx
+*.jks
 *.sqlite*
 *.jsonl
 .DS_Store

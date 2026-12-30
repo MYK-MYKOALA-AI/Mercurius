@@ -35,6 +35,14 @@ class PublicBoundary(unittest.TestCase):
             self.assertEqual(check.inspect(root, 'Sources/linked.swift'), [('symlink', 0)])
             self.assertEqual(check.inspect(root, '../outside'), [('unsafe-path', 0)])
 
+    def test_rejects_gitlab_token_without_disclosing_value(self):
+        import secrets
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'README.md'
+            source.write_text('gl' + 'pat-' + secrets.token_hex(10))
+            self.assertEqual(check.inspect(root, source.name), [('gitlab-token', 1)])
+
     def test_rejects_dated_person_notes_and_private_terms(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
