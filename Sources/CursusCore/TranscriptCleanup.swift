@@ -656,26 +656,41 @@ public enum TranscriptCleanup {
         let next = after < raw.count ? raw[after].word : nil
         let ending = after == raw.count || raw[after - 1].sentenceAfter
         let starting = raw[index].sentenceBefore || previous.map(openers.contains) == true
+        // Unpunctuated comparisons, intensifiers and questions are content
+        // by default. Allow only familiar filler frames in the same sentence.
+        func follows(_ words: [String]) -> Bool {
+            guard !ending, after + words.count <= raw.count else { return false }
+            let run = raw[after..<(after + words.count)]
+            return run.map(\.word) == words && !run.dropLast().contains(where: \.sentenceAfter)
+        }
+        func precedes(_ words: [String]) -> Bool {
+            guard index >= words.count else { return false }
+            let run = raw[(index - words.count)..<index]
+            return run.map(\.word) == words && !run.contains(where: \.sentenceAfter)
+        }
+        func introducesThought(_ prefix: [String] = []) -> Bool {
+            follows(prefix + ["i", "think"]) || follows(prefix + ["we", "think"])
+                || follows(prefix + ["i", "was", "thinking"]) || follows(prefix + ["we", "were", "thinking"])
+        }
         switch phrase {
         case ["like"]:
-            if let previous, likeKeepsAfter.contains(previous) { return false }
-            return next.map { !likeKeepsBefore.contains($0) } ?? false
-        case ["so"]: return starting && next.map { !soKeepsBefore.contains($0) } ?? false
+            return (starting && introducesThought())
+                || (precedes(["tell", "me"]) && (follows(["how", "many"]) || follows(["how", "much"])))
+                || (precedes(["to", "do", "is"]) && !ending
+                    && next.map { ["build", "make", "send", "get", "check", "finish", "start"].contains($0) } == true)
+                || (precedes(["need"]) && !ending && next.map(number) == true)
+        case ["so"]:
+            return starting && (introducesThought() || introducesThought(["like"]) || introducesThought(["basically"]))
         case ["i", "mean"]: return starting && next.map { !meanKeepsBefore.contains($0) } ?? false
         case ["you", "know"]:
-            if let previous, knowKeepsAfter.contains(previous) { return false }
-            return ending || (starting && next.map { !knowKeepsBefore.contains($0) } ?? false)
+            return (starting && introducesThought())
+                || (ending && (precedes(["next", "week"]) || precedes(["last", "week"])))
         case ["actually"], ["basically"]: return starting
         default: return false
         }
     }
     private static let openers: Set<String> = ["okay", "ok", "yeah", "right", "well", "so", "like", "hey", "basically", "actually"]
-    private static let likeKeepsAfter: Set<String> = ["i'd", "we'd", "you'd", "they'd", "he'd", "she'd", "kids", "i'm", "we're", "you're", "they're", "was", "were", "it's", "that's", "he's", "she's", "i", "we", "you", "they", "he", "she", "it", "who", "people", "would", "could", "should", "might", "do", "does", "did", "don't", "doesn't", "didn't", "not", "really", "also", "just", "still", "look", "looks", "looked", "looking", "sound", "sounds", "sounded", "seem", "seems", "seemed", "feel", "feels", "felt", "something", "anything", "nothing", "stuff", "things", "more", "much", "to", "very"]
-    private static let likeKeepsBefore: Set<String> = ["a", "an", "the", "this", "that", "these", "those", "it", "me", "you", "him", "her", "us", "them", "my", "your", "our", "their"]
-    private static let soKeepsBefore: Set<String> = ["do", "does", "did", "am", "is", "are", "was", "were", "have", "has", "had", "can", "could", "will", "would", "should", "too", "far", "much", "many", "long", "good", "that", "what", "little", "few", "bad", "great"]
     private static let meanKeepsBefore: Set<String> = ["it", "that", "this", "what", "to", "business", "well", "you", "is"]
-    private static let knowKeepsAfter: Set<String> = ["think", "guess", "bet", "hope", "someone", "something", "anyone", "everyone", "nobody", "people", "whether", "do", "does", "did", "don't", "doesn't", "didn't", "what", "if", "how", "who", "as", "when", "would", "should", "could", "will", "let", "now", "because"]
-    private static let knowKeepsBefore: Set<String> = ["nothing", "everything", "something", "anything", "everyone", "nobody", "too", "what", "the", "that", "this", "how", "who", "where", "why", "when", "him", "her", "me", "it", "about", "them", "us", "a", "an"]
 
     private static func removable(_ run: Range<Int>, in raw: [Token], soft: [[String]] = softPhrases,
                                   repeats: Bool = true, spoken: Bool = false) -> Bool {
