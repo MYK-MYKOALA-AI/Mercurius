@@ -331,3 +331,29 @@ private let dictionary = Vocabulary(terms: ["Vercel", "Maelah"])
     #expect(TranscriptCleanup.judgeSmart(raw: "Ask Alice, Alice, Alicia.", output: "Ask Alicia.",
         vocabulary: Vocabulary(terms: ["Alice", "Alicia"], takeBacks: [])) != .accepted)
 }
+
+@Test func smartCorrectionKeepsTheRestOfTheDictation() {
+    let enabled = Vocabulary(terms: ["BlueRiver"], takeBacks: TakeBack.defaults)
+    for (raw, output) in [
+        ("Pay Mira 40 on Tuesday, sorry, Wednesday.", "Pay Mira on Wednesday."),
+        ("Pay Mira 40 on Tuesday, actually, Wednesday.", "Pay 40 on Wednesday."),
+        ("Send BlueRiver the report. Book Tuesday, sorry, Wednesday.", "Send the report. Book Wednesday."),
+        ("Book Tuesday, actually, Wednesday and pay Mira 40.", "Book Wednesday."),
+        ("Keep the original invoice. File it Tuesday, sorry, Wednesday.", "File it Wednesday."),
+        ("Pay 50, sorry, I forgot the invoice.", "Pay I forgot the invoice."),
+        ("Pay Mira 40 on Tuesday, actually, Wednesday.", "Pay Mira 40 on Tuesday."),
+        ("Do not pay Mira. Book Tuesday, sorry, Wednesday.", "Pay Mira. Book Wednesday."),
+        ("Pay Mira 40 on Tuesday, no, Wednesday.", "Pay Mira on Wednesday.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) != .accepted, "\(output)")
+    }
+    for (raw, output) in [
+        ("Pay Mira 40 on Tuesday, sorry, Wednesday.", "Pay Mira 40 on Wednesday."),
+        ("Pay Mira 40 on Tuesday, no, Wednesday.", "Pay Mira 40 on Wednesday."),
+        ("Tuesday, no, Wednesday.", "Wednesday."),
+        ("Pay Mira 40, actually, 50.", "Pay Mira 50."),
+        ("Do not pay Mira. Book Tuesday, sorry, Wednesday.", "Do not pay Mira. Book Wednesday.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) == .accepted, "\(output)")
+    }
+}
