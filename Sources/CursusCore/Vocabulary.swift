@@ -33,7 +33,10 @@ public struct Vocabulary: Equatable, Sendable {
         self.replacements = replacements
             .map { (from: $0.key.trimmingCharacters(in: .whitespaces), to: $0.value) }
             .filter { !$0.from.isEmpty }
-            .sorted { $0.from.count > $1.from.count }
+            .sorted {
+                if $0.from.count != $1.from.count { return $0.from.count > $1.from.count }
+                return $0.from == $1.from ? $0.to < $1.to : $0.from < $1.from
+            }
     }
 
     public static func effective(terms: [String], replacements: [String: String], takeBacks: [String] = [], recognitionOnly: [String] = []) -> Vocabulary {

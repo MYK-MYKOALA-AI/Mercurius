@@ -107,3 +107,35 @@ private let wav = Data(repeating: 1, count: 44 + 32_000 * 3)
     _ = AudioOutbox(directory: directory, now: Date(timeIntervalSince1970: 1000 + AudioOutbox.lifetime + 1))
     #expect(!FileManager.default.fileExists(atPath: stale.path))
 }
+
+@Test func rollbackCannotExtendAudioRecovery() throws {
+    let box = outbox()
+    defer { try? FileManager.default.removeItem(at: box.directory) }
+    let start = Date()
+    let item = try #require(box.save(wav, now: start))
+    let earlier = start.addingTimeInterval(-3600)
+    #expect(box.data(item, now: earlier) != nil)
+    let restarted = AudioOutbox(directory: box.directory, now: earlier)
+    #expect(restarted.list(now: earlier).isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: box.directory.appendingPathComponent(item.id.uuidString + ".wav").path))
+}
+
+@Test func continuousDeadlineExpiresEvenWithWallClockBehind() throws {
+    final class Time: @unchecked Sendable {
+        var instant = ContinuousClock.Instant.now
+    }
+    let time = Time()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let start = Date()
+    let box = AudioOutbox(directory: directory, now: start, clock: { time.instant })
+    let item = try #require(box.save(wav, now: start))
+    let earlier = start.addingTimeInterval(-120)
+    time.instant += .seconds(599)
+    #expect(box.data(item, now: earlier) != nil)
+    time.instant += .seconds(1)
+    #expect(box.data(item, now: earlier) == nil)
+    #expect(box.url(for: item) == nil)
+    #expect(box.list(now: earlier).isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(item.id.uuidString + ".wav").path))
+}
