@@ -65,7 +65,22 @@ pub fn describe(status: &Status) -> String {
     }
 }
 
+fn after_copy(_current: &Status, result: Result<(), String>) -> Status {
+    result.map(|()| "Copied.".to_string()).map_or_else(Status::Problem, Status::Ready)
+}
+
+#[test]
+fn copy_never_hides_live_recording() {
+    for hands_free in [true, false] {
+        let recording = Status::Recording { hands_free };
+        assert_eq!(after_copy(&recording, Ok(())), recording);
+        assert_eq!(after_copy(&recording, Err("empty".into())), recording);
+    }
+    assert_eq!(after_copy(&Status::Working, Ok(())), Status::Working);
+}
+
 pub struct Tray {
+    status: std::cell::RefCell<Status>,
     icon: TrayIcon,
     line: MenuItem,
     toggle: MenuItem,
@@ -97,10 +112,12 @@ impl Tray {
             .with_menu(Box::new(menu))
             .build()
             .map_err(|e| format!("The tray icon can't be shown: {e}"))?;
-        Ok(Self { icon, line, toggle, copy, settings, quit })
+        let status = std::cell::RefCell::new(first);
+        Ok(Self { status, icon, line, toggle, copy, settings, quit })
     }
 
     fn show(&self, status: &Status) {
+        self.status.replace(status.clone());
         let message = describe(status);
         let recording = matches!(status, Status::Recording { .. });
         self.line.set_text(&message);
@@ -122,8 +139,8 @@ impl Tray {
                 if event.id == self.toggle.id() {
                     _ = app.events.send(Event::Toggle);
                 } else if event.id == self.copy.id() {
-                    let copied = app.copy_last().map(|()| "Copied.".to_string());
-                    self.show(&copied.map_or_else(Status::Problem, Status::Ready));
+                    let next = after_copy(&self.status.borrow(), app.copy_last());
+                    self.show(&next);
                 }
             }
         }
