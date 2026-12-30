@@ -384,6 +384,9 @@ mod tests {
         b.talk(1);
         let shown = b.on(Event::CaptureFailed(1, "Unplugged.".into()));
         assert!(shown.contains(&Action::Show(Status::Problem("Unplugged.".into()))));
+        assert!(shown.contains(&Action::Finish(1)));
+        assert!(dropped(&shown).is_empty());
+        assert_eq!(b.on(heard(1, "Already said.")), [Action::Deliver(1, "Already said.".into())]);
         assert_eq!(b.on(Event::Held(false)), []);
     }
 
