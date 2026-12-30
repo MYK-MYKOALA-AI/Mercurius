@@ -26,6 +26,20 @@ struct LocalSpeechReadiness {
     }
 }
 
+@MainActor protocol SpeechInput {
+    var budget: AudioBudget { get }
+    var level: Float { get }
+    var durationLimitReached: Bool { get }
+    var failure: AudioFailure? { get }
+    func prepare() throws
+    func start() throws
+    func setPreviewTap(_ tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?)
+    func finish(allowInterruptedInput: Bool) throws -> AudioBatch
+    func close()
+}
+
+extension NativeAudio: SpeechInput {}
+
 @MainActor final class LocalSpeech {
     private(set) var localReadiness: LocalSpeechReadiness?
     private(set) var discovery = "Checking installed local speech"
@@ -94,7 +108,10 @@ struct LocalSpeechReadiness {
     // Rough on-device text shown while the user talks; never delivered.
     let preview = LivePreview()
     var previewEnabled = true
-    private let audio = NativeAudio()
+    private let audio: any SpeechInput
+    private let microphoneStatus: @MainActor () -> Authorization
+    private let speechStatus: @MainActor () -> Authorization
+    private let inspectApple: @MainActor () async -> (Availability, SpeechTranscriber?)
     private var discoveryTask: Task<Void, Never>?
     private var startupTask: Task<Void, Never>?
     private var recognitionTask: Task<Void, Never>?
@@ -121,7 +138,15 @@ struct LocalSpeechReadiness {
          scribeCredentialRead: @escaping @Sendable () -> String? = { CloudCredentials.loadElevenLabs() },
          passiveCredentialDeadline: Duration = .seconds(5),
          interactiveCredentialDeadline: Duration = .seconds(30),
-         retention: Retention = .recoverable) {
+         retention: Retention = .recoverable,
+         audio: any SpeechInput = NativeAudio(),
+         microphoneStatus: @escaping @MainActor () -> Authorization = LocalSpeech.systemMicrophoneStatus,
+         speechStatus: @escaping @MainActor () -> Authorization = LocalSpeech.systemSpeechStatus,
+         inspectApple: @escaping @MainActor () async -> (Availability, SpeechTranscriber?) = LocalSpeech.systemInspection) {
+        self.audio = audio
+        self.microphoneStatus = microphoneStatus
+        self.speechStatus = speechStatus
+        self.inspectApple = inspectApple
         self.retention = retention
         self.scribeCredentialRead = scribeCredentialRead
         self.credentialRead = credentialRead
@@ -341,33 +366,33 @@ struct LocalSpeechReadiness {
         return key
     }
     var openRouterKey: String? { backend == .cloud || cloudCleanupOnDevice ? selectedCloudKey : nil }
-    private func microphoneStatus() -> Authorization {
+    private static func systemMicrophoneStatus() -> Authorization {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return .authorized
         case .notDetermined: return .unknown
         default: return .denied
         }
     }
-    private func speechStatus() -> Authorization {
+    private static func systemSpeechStatus() -> Authorization {
         switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized: return .authorized
         case .notDetermined: return .unknown
         default: return .denied
         }
     }
-    private func inspectApple() async -> (Availability, SpeechTranscriber?) {
+    private static func systemInspection() async -> (Availability, SpeechTranscriber?) {
         guard SpeechTranscriber.isAvailable else {
             return (Availability(frameworkAvailable: false, localeSupported: false,
-                assetsInstalled: false, microphone: microphoneStatus(), speech: speechStatus()), nil)
+                assetsInstalled: false, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), nil)
         }
         guard let locale = await SpeechLanguageStore.locale() else {
             return (Availability(frameworkAvailable: true, localeSupported: false,
-                assetsInstalled: false, microphone: microphoneStatus(), speech: speechStatus()), nil)
+                assetsInstalled: false, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), nil)
         }
         let module = SpeechTranscriber(locale: locale, preset: .transcription)
         let installed = await AssetInventory.status(forModules: [module]) == .installed
         return (Availability(frameworkAvailable: true, localeSupported: true,
-            assetsInstalled: installed, microphone: microphoneStatus(), speech: speechStatus()), module)
+            assetsInstalled: installed, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), module)
     }
     func discover() {
         discoveryTask?.cancel()
@@ -402,10 +427,9 @@ struct LocalSpeechReadiness {
     private func valid(_ id: UInt64) -> Bool { admitted == id && !Task.isCancelled }
     func startup(_ generation: UInt64, context: CleanupContext = CleanupContext(), cleanOneStep: Bool = true) {
         if let admitted { close(admitted) }
-        guard !stopped, startupTask == nil, recognitionTask == nil, cleanupTask == nil else {
-            event?(.recognitionFailed(generation, "Previous recording is still releasing its resources; try again when cleanup finishes"))
-            return
-        }
+        guard !stopped else { return }
+        let previousStartup = startupTask
+        let previousRecognition = recognitionTask
         admitted = generation
         activeRecoveryConfiguration = recoveryConfiguration
         cleanupContext = context
@@ -424,20 +448,11 @@ struct LocalSpeechReadiness {
         let selected = backend
         startupTask = Task { [weak self] in
             guard let self else { return }
-            defer { startupTask = nil }
+            // Keep the handle so a quick release can wait for preparation.
+            // A later startup chains behind it only after starting its microphone.
             do {
                 guard valid(generation) else { return }
-                var module: SpeechTranscriber?
-                if selected == .apple {
-                    let (availability, inspected) = await inspectApple()
-                    guard valid(generation) else { return }
-                    guard availability.frameworkAvailable, availability.localeSupported,
-                          availability.assetsInstalled, let inspected else {
-                        event?(.startupCompleted(generation, availability, acquiredAdapter: false))
-                        return
-                    }
-                    module = inspected
-                } else if !speechCredentialReady {
+                if selected == .cloud && !speechCredentialReady {
                     let (availability, _) = await inspectApple()
                     guard valid(generation) else { return }
                     guard availability.assetsInstalled, speechStatus() == .authorized else {
@@ -464,14 +479,28 @@ struct LocalSpeechReadiness {
                         }
                     }
                     guard valid(generation) else { return }
-                    guard speechStatus() == .authorized, let module else {
+                    guard speechStatus() == .authorized else {
                         fail(generation, "Speech permission is required; allow it in System Settings")
                         return
                     }
-                    // Nothing downloads here: languages are installed only from the language picker.
-                    guard await AssetInventory.status(forModules: [module]) == .installed,
-                          valid(generation) else {
-                        if valid(generation) { fail(generation, "Choose your language for on-device speech in Settings") }
+                }
+                let captureFirst = selected == .apple && retention == .recoverable
+                if captureFirst {
+                    try audio.prepare()
+                    event?(.inputReady(generation))
+                    guard valid(generation) else { return }
+                }
+                // Drain the previous SDK work while the new recording accumulates.
+                await previousStartup?.value
+                await previousRecognition?.value
+                await cleanupTask?.value
+                guard valid(generation) else { return }
+                if selected == .apple {
+                    // Inspection checks installed assets without requesting a download.
+                    let (availability, inspected) = await inspectApple()
+                    guard valid(generation) else { return }
+                    guard availability.ready, let module = inspected else {
+                        fail(generation, availability.explanation)
                         return
                     }
                     guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
@@ -494,6 +523,7 @@ struct LocalSpeechReadiness {
                         return
                     }
                 }
+                if captureFirst { return }
                 try audio.prepare()
                 guard valid(generation) else { audio.close(); return }
                 event?(.startupCompleted(generation, Availability(frameworkAvailable: true,
@@ -505,9 +535,9 @@ struct LocalSpeechReadiness {
         }
     }
     private func retireAnalyzer(_ instance: SpeechAnalyzer) {
-        if analyzer === instance {
-            analyzer = nil; transcriber = nil; providerFormat = nil
-        }
+        // close() may already have retired it during prepareToAnalyze.
+        guard analyzer === instance else { return }
+        analyzer = nil; transcriber = nil; providerFormat = nil
         let previous = cleanupTask
         cleanupSerial &+= 1
         let serial = cleanupSerial
@@ -559,9 +589,15 @@ struct LocalSpeechReadiness {
         let context = cleanupContext
         recognizing = generation
         if retention == .recoverable { pendingAudio = batch }
+        let preparation = startupTask
         recognitionTask = Task { [weak self] in
             guard let self else { return }
-            defer { recognitionTask = nil; recognizing = nil; updated?() }
+            defer {
+                if recognizing == generation { recognitionTask = nil; recognizing = nil }
+                updated?()
+            }
+            await preparation?.value
+            guard valid(generation) else { return }
             do {
                 let raw = try await recognize(batch, id: generation, selected: selected)
                 audioHighWater = batch.budget.highWater
@@ -570,7 +606,7 @@ struct LocalSpeechReadiness {
                     speechMillis: lastSpeechMillis ?? 0, fallback: lastFallbackReason, cleanup: nil,
                     at: ProcessInfo.processInfo.systemUptime, speechCost: engine == .cloud ? lastSpeechCost : nil,
                     speechModel: engine == .cloud ? lastSpeechModel : nil,
-                    usageRecordingID: cleanupContext.recordingID, speechCredits: engine == .cloud && ScribeSpeech.isDirect(lastSpeechModel))
+                    usageRecordingID: context.recordingID, speechCredits: engine == .cloud && ScribeSpeech.isDirect(lastSpeechModel))
                 let left = Policy.finalizationLifetime - Self.deliveryMargin - (ProcessInfo.processInfo.systemUptime - stoppedAt)
                 guard let text = await finishRecognized(facts, context: context, budget: left,
                     isCurrent: { self.valid(generation) }) else { return }

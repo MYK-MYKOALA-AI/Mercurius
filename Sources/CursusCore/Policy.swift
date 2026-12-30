@@ -332,24 +332,9 @@ import Foundation
                   state == .startingHeld || state == .startingToggle else { return }
             session?.startCounter = counter
         case let .startupCompleted(id, value, acquired):
-            guard session?.id == id, state == .startingHeld || state == .startingToggle else {
-                if acquired { actions.append(.closeAdapters(id)) }
-                return
-            }
-            guard let startupAt = session?.startupAt, clock.now - startupAt < Self.startupLifetime else {
-                invalidate(clear: false, error: true, reason: "Recording setup timed out; check permissions and try again")
-                return
-            }
-            availability = value
-            guard value.ready else {
-                invalidate(clear: false, error: true, reason: value.explanation)
-                return
-            }
-            session?.captured = true
-            session?.captureAt = clock.now
-            state = session?.mode == .held ? .recordingHeld : .recordingToggle
-            actions.append(.captureStarted(id))
-            status("Recording locally")
+            startCapture(id, availability: value, acquired: acquired)
+        case let .inputReady(id):
+            startCapture(id, availability: nil, acquired: true)
         case let .partial(id, text):
             guard session?.id == id,
                   state == .recordingHeld || state == .recordingToggle || state == .finalizing else { return }
@@ -370,6 +355,26 @@ import Foundation
                 receiveFinal(id, text)
             }
         }
+    }
+    private func startCapture(_ id: UInt64, availability value: Availability?, acquired: Bool) {
+        guard session?.id == id, state == .startingHeld || state == .startingToggle else {
+            if acquired { actions.append(.closeAdapters(id)) }
+            return
+        }
+        guard let startupAt = session?.startupAt, clock.now - startupAt < Self.startupLifetime else {
+            invalidate(clear: false, error: true, reason: "Recording setup timed out; check permissions and try again")
+            return
+        }
+        availability = value
+        if let value, !value.ready {
+            invalidate(clear: false, error: true, reason: value.explanation)
+            return
+        }
+        session?.captured = true
+        session?.captureAt = clock.now
+        state = session?.mode == .held ? .recordingHeld : .recordingToggle
+        actions.append(.captureStarted(id))
+        status("Recording locally")
     }
     private func finalizationTimedOut(_ s: Session) {
         actions.append(.saveTimedOutAudio(s.id))

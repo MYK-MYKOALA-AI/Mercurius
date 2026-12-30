@@ -183,6 +183,7 @@ public enum Action: Equatable, Sendable {
 public enum Event: Sendable {
     case inputChanged(UInt64)
     case captureLimitReached(UInt64)
+    case inputReady(UInt64)
     case startupCompleted(UInt64, Availability, acquiredAdapter: Bool)
     case startClipboardSample(UInt64, Int)
     case partial(UInt64, String)
