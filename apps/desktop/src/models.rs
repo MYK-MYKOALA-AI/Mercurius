@@ -137,29 +137,8 @@ impl Model {
         mut get: impl FnMut(&str) -> io::Result<R>,
     ) -> io::Result<()> {
         fs::create_dir_all(root)?;
-        // A process exit releases the lock, even if it leaves a partial download behind.
-        // Keep the lock file in place so all copies lock the same inode.
-        let lock = File::options()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(root.join(format!("{}.lock", self.archive)))?;
-        lock.try_lock().map_err(io::Error::other)?;
-        let prefix = format!("{}.partial-", self.archive);
-        for entry in fs::read_dir(root)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if entry.file_type()?.is_dir() && name.to_string_lossy().starts_with(&prefix) {
-                let previous = entry.path().join("previous");
-                let home = root.join(self.archive);
-                if previous.exists() && !home.exists() {
-                    fs::rename(previous, home)?;
-                }
-                fs::remove_dir_all(entry.path())?;
-            }
-        }
-        let work = tempfile::Builder::new().prefix(&prefix).tempdir_in(root)?;
+        // Each attempt gets its own staging directory, including simultaneous CLI downloads.
+        let work = tempfile::tempdir_in(root)?;
         let staged = work.path().join(self.archive);
         let mut done = 0;
         let mut download = |url: &str, path: &Path, hash: &str| {
@@ -304,7 +283,7 @@ mod tests {
             |_| {
                 started = true;
                 assert!(!abandoned.exists());
-                fn unexpected(_: &str) -> io::Result<Vec<u8>> {
+                fn unexpected(_: &str) -> io::Result<io::Empty> {
                     panic!("another download started")
                 }
                 let second = model.fetch(root, |_| {}, unexpected);
