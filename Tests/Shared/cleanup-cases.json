@@ -1,6 +1,86 @@
 {
   "cases" : [
     {
+      "heard" : "I think, I think we should go.",
+      "typed" : "I think we should go.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "I know, I know.",
+      "typed" : "I know, I know.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "People who know, know.",
+      "typed" : "People who know, know.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "Whatever you do, do it.",
+      "typed" : "Whatever you do, do it.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "The thing is, is it safe?",
+      "typed" : "The thing is, is it safe?",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "The discount is 20%, um. Next sentence.",
+      "typed" : "The discount is 20%. Next sentence.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "and, and ready.",
+      "typed" : "and ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "but, but ready.",
+      "typed" : "but ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "or, or ready.",
+      "typed" : "or ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "because, because ready.",
+      "typed" : "because ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "if, if ready.",
+      "typed" : "if ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "their, their ready.",
+      "typed" : "their ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "I'm, I'm ready.",
+      "typed" : "I'm ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "it's, it's ready.",
+      "typed" : "it's ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "we're, we're ready.",
+      "typed" : "we're ready.",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "they're, they're ready.",
+      "typed" : "they're ready.",
+      "vocabulary" : "plain"
+    },
+    {
       "heard" : "If you can, can you send it?",
       "typed" : "If you can, can you send it?",
       "vocabulary" : "plain"
