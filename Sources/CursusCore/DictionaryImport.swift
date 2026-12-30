@@ -30,7 +30,10 @@ public struct DictionaryImport: Equatable, Sendable {
             if keptLower.contains(term.lowercased()) { result.terms.removeAll { $0 == term } }
             else { result.terms.removeAll { $0.lowercased() == term.lowercased() } }
         }
-        for pair in before.newReplacements where keptPairs[pair.from] == nil { result.replacements[pair.from] = nil }
+        // The parser folds source keys. Older learned rules retained the
+        // spoken casing, so match the saved keys without respelling other rules.
+        let removed = Set(before.newReplacements.map(\.from)).subtracting(keptPairs.keys)
+        result.replacements = result.replacements.filter { !removed.contains($0.key.lowercased()) }
         let had = Set(before.newTerms)
         var added = DictionaryImport()
         added.newTerms = after.newTerms.filter { !had.contains($0) }
@@ -96,8 +99,9 @@ public struct DictionaryImport: Equatable, Sendable {
     // The additions applied to what the user already has saved.
     public func merged(into saved: (terms: [String], replacements: [String: String]))
         -> (terms: [String], replacements: [String: String]) {
-        var replacements = saved.replacements
-        for pair in newReplacements { replacements[pair.from] = pair.to }
+        let changed = Set(newReplacements.map { $0.from.lowercased() })
+        var replacements = saved.replacements.filter { !changed.contains($0.key.lowercased()) }
+        for pair in newReplacements { replacements[pair.from.lowercased()] = pair.to }
         var terms = saved.terms
         for term in newTerms where !terms.contains(where: { $0.lowercased() == term.lowercased() }) { terms.append(term) }
         return (terms, replacements)
