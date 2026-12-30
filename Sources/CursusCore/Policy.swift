@@ -429,10 +429,9 @@ import Foundation
         actions.append(.commitReady(token))
         return token
     }
-    // The native caller uses this before obtaining a counter. Copy Off always returns false.
-    // The supplied Context must then be freshly obtained immediately before commit.
-    public func needsClipboardCounter(for token: CommitToken) -> Bool {
-        guard copyEnabled, let job = jobs[token] else { return false }
+    // Sample against the same fresh snapshot that will be passed to commit.
+    public func needsClipboardCounter(for token: CommitToken, context: Context) -> Bool {
+        guard copyEnabled, !context.secure, let job = jobs[token] else { return false }
         switch job.intent {
         case .autoCopy: return true
         case .autoInsert, .manualPaste: return context.destination?.route == .qualifiedClipboard

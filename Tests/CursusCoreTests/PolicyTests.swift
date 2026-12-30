@@ -387,8 +387,8 @@ private func effects(_ actions: [Action]) -> [Effect] {
     let h = Harness()
     h.final()
     let copy = h.token()!
-    #expect(h.policy.needsClipboardCounter(for: copy))
     let changed = Context(destination: h.normal, clipboardCounter: 42)
+    #expect(h.policy.needsClipboardCounter(for: copy, context: changed))
     #expect(h.commit(copy, context: changed, result: .copied(attributableCounter: 43))
             == .clipboardWrite(copy, "original words", expectedCounter: 42))
 }
@@ -472,10 +472,10 @@ private func effects(_ actions: [Action]) -> [Effect] {
     let a = h.policy.drainActions()
     #expect(!a.contains { if case .sampleStartClipboard = $0 { true } else { false } })
     let copy = a.compactMap { if case let .commitReady(t) = $0 { t } else { nil } }.last!
-    #expect(!h.policy.needsClipboardCounter(for: copy))
+    #expect(!h.policy.needsClipboardCounter(for: copy, context: h.context))
     #expect(h.commit(copy, result: .copied(attributableCounter: 11)) == nil)
     let insert = h.token()!
-    #expect(!h.policy.needsClipboardCounter(for: insert))
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: h.context))
     #expect(h.commit(insert, result: .axConfirmed) != nil)
     #expect(h.policy.request(.copy, context: h.context) == nil)
     let paste = h.policy.request(.paste, context: h.context)!
@@ -489,7 +489,7 @@ private func effects(_ actions: [Action]) -> [Effect] {
     h.policy.setCopyEnabled(true)
     h.policy.stop(); h.policy.send(.final(id, "words"))
     let copy = h.token()!
-    #expect(h.policy.needsClipboardCounter(for: copy))
+    #expect(h.policy.needsClipboardCounter(for: copy, context: h.context))
     #expect(h.commit(copy, result: .copied(attributableCounter: 11)) != nil)
     h.commit(h.token()!, result: .axConfirmed)
     h.final()
@@ -1017,4 +1017,41 @@ private actor DeliveryGate {
     #expect(!h.policy.isActive && closes(h.policy.drainActions(), id))
     #expect(h.policy.recovery?.text == "earlier words")
     #expect(h.policy.message == "Shortcuts off")
+}
+
+@MainActor @Test func freshClipboardTargetSurvivesAnOlderMissingFocusReading() throws {
+    let h = Harness()
+    var field = h.normal
+    field.route = .qualifiedClipboard
+    h.final(destination: field)
+    let copy = try #require(h.token())
+    h.commit(copy, context: Context(destination: field, clipboardCounter: 10), result: .copied(attributableCounter: 11))
+    let insert = try #require(h.token())
+    h.policy.send(.observed(Context(destination: nil)))
+    var fresh = Context(destination: field)
+    if h.policy.needsClipboardCounter(for: insert, context: fresh) { fresh.clipboardCounter = 11 }
+    #expect(h.commit(insert, context: fresh, result: .pasteSent) == .pasteKey(insert, field))
+
+    let manual = try #require(h.policy.request(.paste, context: fresh, expectedDestination: field))
+    h.policy.send(.observed(Context(destination: nil)))
+    fresh.clipboardCounter = nil
+    if h.policy.needsClipboardCounter(for: manual, context: fresh) { fresh.clipboardCounter = 11 }
+    #expect(h.commit(manual, context: fresh, result: .pasteSent) == .pasteKey(manual, field))
+}
+
+@MainActor @Test func olderClipboardRouteCannotRequestAnUnneededCounter() throws {
+    let h = Harness()
+    var field = h.normal
+    field.route = .qualifiedClipboard
+    h.final(destination: field)
+    let copy = try #require(h.token())
+    let secure = Context(destination: field, secureEventInput: true)
+    #expect(!h.policy.needsClipboardCounter(for: copy, context: secure))
+    h.commit(copy, context: Context(destination: field, clipboardCounter: 10), result: .copied(attributableCounter: 11))
+    let insert = try #require(h.token())
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: secure))
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: Context(destination: nil)))
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: h.context))
+    h.policy.setCopyEnabled(false)
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: Context(destination: field)))
 }

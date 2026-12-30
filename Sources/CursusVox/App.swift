@@ -1257,7 +1257,7 @@ import ServiceManagement
             context.secureEventInput = context.secureEventInput || IsSecureEventInputEnabled()
             // Clipboard sampling follows worker queries and checks the CURRENT
             // setting on the main actor. Copy Off therefore never queues a read.
-            if !context.secure, policy.copyEnabled, policy.needsClipboardCounter(for: token) {
+            if policy.needsClipboardCounter(for: token, context: context) {
                 context.clipboardCounter = NSPasteboard.general.changeCount
             }
             let permit = EffectPermit(expiresAt: min(recovery.receivedAt + Policy.recoveryLifetime,
