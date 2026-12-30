@@ -64,10 +64,7 @@ impl Window {
             .map(|(from, to)| (from.trim().to_string(), to.trim().to_string()))
             .filter(|(from, _)| !from.is_empty())
             .collect();
-        if self.settings != self.saved {
-            self.problem = self.settings.save().err();
-            self.saved = self.settings.clone();
-        }
+        self.problem = save_changes(&mut self.saved, &self.settings, Settings::save).err();
     }
 
     fn models(&mut self, ui: &mut egui::Ui) {
@@ -114,6 +111,34 @@ impl Window {
             ctx.request_repaint();
         });
     }
+}
+
+fn save_changes(
+    saved: &mut Settings,
+    current: &Settings,
+    write: impl FnOnce(&Settings) -> Result<(), String>,
+) -> Result<(), String> {
+    if current == saved {
+        return Ok(());
+    }
+    let result = write(current);
+    *saved = current.clone();
+    result
+}
+
+#[test]
+fn failed_write_retries_the_same_edit() {
+    let mut saved = Settings::default();
+    let edit = Settings { microphone: "USB".into(), ..Settings::default() };
+    assert!(save_changes(&mut saved, &edit, |_| Err("disk full".into())).is_err());
+    let mut written = None;
+    save_changes(&mut saved, &edit, |value| {
+        written = Some(value.clone());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(written, Some(edit.clone()));
+    assert_eq!(saved, edit);
 }
 
 fn lines(text: &str) -> impl Iterator<Item = &str> {
