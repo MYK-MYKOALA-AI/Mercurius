@@ -33,10 +33,10 @@ app uses the network.
 | --- | --- | --- | --- |
 | Linux, X11 | Ctrl + Alt | Yes. The old clipboard comes back once the app has taken the text | On a virtual desktop |
 | Linux, Sway and other wlroots compositors | Bind a key, below | Yes. The old clipboard comes back after a second | On a virtual Sway |
-| Linux, GNOME 48 or KDE Plasma on Wayland | Ctrl + Alt + Space, asked for once | Yes, after you allow it once. Restoration depends on the clipboard bridge | Against a stand-in only |
+| Linux, GNOME 48 or KDE Plasma on Wayland | Ctrl + Alt + Space, asked for once | Yes, after you allow it once. On GNOME the text stays on the clipboard | Against a stand-in only |
 | Windows 10 and 11 | Ctrl + Alt | Yes. The old clipboard comes back once the app has taken the text | In Wine only |
 
-With clipboard restoration enabled, Linux keeps a copy of the previous item on each
+With clipboard restoration enabled, X11 and wlroots keep a copy of the previous item on each
 selection it needs. The limit is 32 MiB per item and can be smaller on X11. If an item
 cannot be saved safely, use **Copy last dictation** to replace it yourself.
 

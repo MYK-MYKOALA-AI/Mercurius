@@ -352,7 +352,9 @@ fn kept(selection: Selection) -> Result<Option<Saved>, String> {
 }
 
 fn preferred(types: &std::collections::HashSet<String>) -> paste::MimeType<'_> {
-    if let Some(image) = types.iter().find(|s| s.starts_with("image/")) {
+    if types.iter().any(|s| s.starts_with("text/plain") || s == "UTF8_STRING") {
+        paste::MimeType::Text
+    } else if let Some(image) = types.iter().find(|s| s.starts_with("image/")) {
         paste::MimeType::Specific(image)
     } else {
         paste::MimeType::Any

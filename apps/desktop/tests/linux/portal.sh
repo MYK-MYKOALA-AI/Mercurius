@@ -69,8 +69,8 @@ check "asks the desktop for both shortcuts" "dictate CTRL.*hands-free CTRL" "$(g
 printf 'stale selection' | xclip -selection primary
 key dictate true; sleep 0.4; say "$speech"; key dictate false; sleep 0.3; quiet; sleep 0.3
 check "a held shortcut dictates into an editor" "$words" "$(cat "$work/editor.txt")"
-sleep 0.3
-check "Shift+Insert restores PRIMARY" "^stale selection$" "$(xclip -o -selection primary)"
+check "Shift+Insert also serves the dictation from PRIMARY" "$words" "$(xclip -o -selection primary)"
+check "the bridge keeps dictation on CLIPBOARD" "$words" "$(xclip -o -selection clipboard)"
 check "asks for the keyboard only, once" "^devices 1 token None$" "$(grep devices "$work/portal.log")"
 kept=$HOME/.local/state/mercurius/keyboard-permission
 check "keeps the permission to itself" "^600 remembered$" "$(stat -c %a "$kept") $(cat "$kept")"

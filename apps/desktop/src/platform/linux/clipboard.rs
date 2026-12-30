@@ -35,8 +35,9 @@ const LARGEST_KEPT: usize = 32 * 1024 * 1024;
 
 const KEEP: &str = "Clipboard left untouched. Use Copy last dictation to replace it.";
 
-fn restore_after_read(restore: bool, _client: Option<u32>) -> bool {
-    restore
+fn restore_after_read(restore: bool, client: Option<u32>) -> bool {
+    // On the portal bridge a clipboard manager can read before the destination.
+    restore && client.is_some()
 }
 
 #[test]
@@ -57,7 +58,7 @@ fn never_take_an_x_selection_too_large_to_serve_again() {
 }
 
 fn formats(text: Atom, image: Atom) -> [Atom; 2] {
-    [image, text]
+    [text, image]
 }
 
 #[test]
