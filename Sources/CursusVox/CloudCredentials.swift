@@ -3,10 +3,26 @@ import Security
 import LocalAuthentication
 
 enum CloudCredentials {
-    @concurrent static func passive(cached: String? = nil, read: @Sendable () -> String?) async -> String? {
+    private static let passiveReads = DispatchQueue(label: "Mercurius.passive-keychain", qos: .userInitiated)
+    static func passive(cached: String? = nil, deadline: Duration = .seconds(5),
+                        read: @escaping @Sendable () -> String?) async -> String? {
         guard !Task.isCancelled else { return nil }
-        let value = cached ?? validated(read())
-        return Task.isCancelled ? nil : value
+        if let cached { return cached }
+        // Security calls cannot be cancelled. End the wait independently,
+        // discard a late result and cancel any work still queued behind it.
+        let (stream, reply) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let work = DispatchWorkItem {
+            if let value = validated(read()) { reply.yield(value) }
+            reply.finish()
+        }
+        let timeout = Task {
+            do { try await Task.sleep(for: deadline) } catch { return }
+            reply.finish()
+        }
+        defer { timeout.cancel(); work.cancel() }
+        passiveReads.async(execute: work)
+        for await value in stream { return Task.isCancelled ? nil : value }
+        return nil
     }
     private static let service = "au.com.mykoala.mercurius.openrouter"
     private static let account = "OpenRouter API key"

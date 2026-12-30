@@ -1574,7 +1574,7 @@ import ServiceManagement
         guard now - creditsCheckedAt >= 60 else { return }
         creditsCheckedAt = now
         Task { [weak self] in
-            guard let key = await Task.detached(operation: { CloudCredentials.loadElevenLabs() }).value,
+            guard let key = await CloudCredentials.passive(read: CloudCredentials.loadElevenLabs),
                   let credits = await ProviderBalance.elevenLabsCredits(key: key), let self else { return }
             usageStore.elevenLabsCredits = credits
             home.refreshCosts()
@@ -1964,7 +1964,11 @@ import ServiceManagement
             defer { if retryID == id { retryTask = nil } }
             let result = await speech.retry(item, oneStep: config.engine == .oneStep, recordingID: group, vocabulary: vocab)
             guard let result, !Task.isCancelled, !quitting else {
-                if !policy.isActive { pill.show(.failed(AudioOutbox.shared.problem ?? "Retry failed; recording remains available until expiry"), now: ProcessInfo.processInfo.systemUptime) }
+                if !policy.isActive, !Task.isCancelled, !quitting {
+                    let reason = speech.retryKeyUnavailable ? "Key unavailable. Retry from the panel before the recording expires."
+                        : AudioOutbox.shared.problem ?? "Retry failed; recording remains available until expiry"
+                    pill.show(.failed(reason), now: ProcessInfo.processInfo.systemUptime)
+                }
                 refreshHome(); return
             }
             let heard = result.text

@@ -453,3 +453,23 @@ private final class CredentialWriteProbe: @unchecked Sendable {
     print("MEASURE passive lookups", probe.observations)
     #expect(probe.observations.0 == 3)
 }
+
+@MainActor @Test func stalledRetryReleasesTheRecordingBeforeTheReaderReturns() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let outbox = AudioOutbox(directory: directory)
+    let item = try #require(outbox.save(Data(repeating: 0, count: 64),
+        configuration: RecoveryConfiguration(engine: .cloud, speechModel: "fixture")))
+    let probe = BlockingReadProbe()
+    let speech = LocalSpeech(credentialRead: { probe.read() }, scribeCredentialRead: { nil },
+        passiveCredentialDeadline: .milliseconds(30))
+    defer { probe.unblock(); speech.shutdown() }
+    speech.usageAdmission = { _ in Issue.record("A timed-out read cannot start transport"); return false }
+    let began = ContinuousClock.now
+    let result = await speech.retry(item, oneStep: false, outbox: outbox)
+    #expect(began.duration(to: .now) < .seconds(1))
+    #expect(result == nil)
+    #expect(speech.retryKeyUnavailable)
+    #expect(outbox.list() == [item])
+    #expect(probe.count == 1)
+}

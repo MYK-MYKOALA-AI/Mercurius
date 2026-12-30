@@ -167,10 +167,17 @@ extension NativeAudio: SpeechInput {}
     var updated: (() -> Void)?
     var event: ((Event) -> Void)?
 
+    private(set) var retryKeyUnavailable = false
+    private func retryKey(cached: String?, read: @escaping @Sendable () -> String?) async -> String? {
+        let key = await CloudCredentials.passive(cached: cached, deadline: passiveCredentialDeadline, read: read)
+        retryKeyUnavailable = key == nil && !Task.isCancelled && !stopped
+        return key
+    }
     // Transcribes a saved recording again with the cloud engine (Grok or one-step).
     func retry(_ item: AudioOutbox.Item, oneStep: Bool, clean: Bool? = nil,
                outbox: AudioOutbox = .shared, protocolClasses: [AnyClass]? = nil, recordingID: UUID = UUID(), vocabulary: Vocabulary? = nil) async -> (text: String, costUSD: Double?)? {
         retryUsedScribeBackup = false
+        retryKeyUnavailable = false
         let config = item.configuration ?? RecoveryConfiguration(engine: elevenLabsDirect ? .elevenLabs : backend == .apple ? .local : oneStep ? .oneStep : .cloud,
             speechModel: elevenLabsDirect ? ScribeSpeech.id(scribeModel) : transcriptionModel)
         guard let wav = outbox.data(item) else { return nil }
@@ -184,7 +191,7 @@ extension NativeAudio: SpeechInput {}
             return text.map { ($0, nil) }
         }
         if config.engine == .elevenLabs {
-            guard let key = await CloudCredentials.passive(cached: elevenLabsKey, read: scribeCredentialRead),
+            guard let key = await retryKey(cached: elevenLabsKey, read: scribeCredentialRead),
                   !stopped, !Task.isCancelled, outbox.url(for: item) != nil else { return nil }
             let direct = ScribeSpeech(protocolClasses: protocolClasses); direct.usage = usage; direct.usageAdmission = usageAdmission
             direct.usageOperation = .retry; direct.usageRecordingID = group
@@ -192,7 +199,7 @@ extension NativeAudio: SpeechInput {}
             guard let text = try? await direct.transcribe(wav: wav, key: key, keyterms: vocabulary?.terms ?? []), !text.isEmpty else { return nil }
             return (text, nil)
         }
-        guard let key = await CloudCredentials.passive(cached: cloudKey, read: credentialRead),
+        guard let key = await retryKey(cached: cloudKey, read: credentialRead),
               !stopped, !Task.isCancelled, outbox.url(for: item) != nil else { return nil }
         let engine = CloudSpeech(protocolClasses: protocolClasses); engine.oneStep = config.engine == .oneStep
         engine.usage = usage; engine.usageAdmission = usageAdmission; engine.usageOperation = .retry; engine.usageRecordingID = group
@@ -206,7 +213,7 @@ extension NativeAudio: SpeechInput {}
         } catch {
             // Same backup as live dictation: Scribe, when its key is saved, after a 404 or 5xx.
             guard config.engine == .cloud, CloudSpeech.tryNextModel(after: error),
-                  let scribeKey = await CloudCredentials.passive(cached: backupScribeKey, read: scribeCredentialRead),
+                  let scribeKey = await retryKey(cached: backupScribeKey, read: scribeCredentialRead),
                   !stopped, !Task.isCancelled, outbox.url(for: item) != nil else { return nil }
             let direct = ScribeSpeech(protocolClasses: protocolClasses); direct.usage = usage; direct.usageAdmission = usageAdmission
             direct.usageOperation = .retry; direct.usageRecordingID = group; direct.model = scribeModel
@@ -386,8 +393,7 @@ extension NativeAudio: SpeechInput {}
         }
         guard saved.cleanupEnabled, !stopped else { return nil }
         if let selectedCloudKey { return selectedCloudKey }
-        let read = credentialRead
-        let key = await Task.detached { CloudCredentials.validated(read()) }.value
+        let key = await CloudCredentials.passive(deadline: passiveCredentialDeadline, read: credentialRead)
         guard !stopped, !Task.isCancelled else { return nil }
         return key
     }
