@@ -1,71 +1,6 @@
 {
   "cases" : [
     {
-      "heard" : "Please clean up the desk.",
-      "typed" : "Please clean up the desk.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "It is linked in the doc.",
-      "typed" : "It is linked in the doc.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "Please stand up.",
-      "typed" : "Please stand up.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "Pick up the mail.",
-      "typed" : "Pick up the mail.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "Schedule a test flight.",
-      "typed" : "Schedule a test flight.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "Use git hub and you tube.",
-      "typed" : "Use GitHub and YouTube.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "I wrote one note.",
-      "typed" : "I wrote one note.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "Run a big query.",
-      "typed" : "Run a big query.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "What is the next step?",
-      "typed" : "What is the next step?",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "Open post hog and fast api.",
-      "typed" : "Open PostHog and FastAPI.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "We need a new project plan.",
-      "typed" : "We need a new project plan.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "Open onenote.",
-      "typed" : "Open OneNote.",
-      "vocabulary" : "compounds"
-    },
-    {
-      "heard" : "I wrote one note.",
-      "typed" : "I wrote OneNote.",
-      "vocabulary" : "explicit"
-    },
-    {
       "heard" : "super base",
       "typed" : "super base",
       "vocabulary" : "plain"
@@ -1969,6 +1904,71 @@
       "heard" : "users' um",
       "typed" : "users' um",
       "vocabulary" : "plain"
+    },
+    {
+      "heard" : "Please clean up the desk.",
+      "typed" : "Please clean up the desk.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "It is linked in the doc.",
+      "typed" : "It is linked in the doc.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Please stand up.",
+      "typed" : "Please stand up.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Pick up the mail.",
+      "typed" : "Pick up the mail.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Schedule a test flight.",
+      "typed" : "Schedule a test flight.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Use git hub and you tube.",
+      "typed" : "Use GitHub and YouTube.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "I wrote one note.",
+      "typed" : "I wrote one note.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Run a big query.",
+      "typed" : "Run a big query.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "What is the next step?",
+      "typed" : "What is the next step?",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Open post hog and fast api.",
+      "typed" : "Open PostHog and FastAPI.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "We need a new project plan.",
+      "typed" : "We need a new project plan.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Open onenote.",
+      "typed" : "Open OneNote.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "I wrote one note.",
+      "typed" : "I wrote OneNote.",
+      "vocabulary" : "explicit"
     },
     {
       "heard" : "blue river",
@@ -8587,14 +8587,6 @@
     }
   ],
   "vocabularies" : {
-    "compounds" : {
-      "replacements" : {},
-      "terms" : ["OneNote", "BigQuery", "NextStep", "PostHog", "FastAPI", "NewProjectPlan", "CleanUp", "LinkedIn", "StandUp", "PickUp", "TestFlight", "GitHub", "YouTube"]
-    },
-    "explicit" : {
-      "replacements" : {"one note" : "OneNote"},
-      "terms" : ["OneNote"]
-    },
     "personal" : {
       "replacements" : {
         "base" : "BASE",
@@ -8617,6 +8609,14 @@
       "terms" : [
 
       ]
+    },
+    "compounds" : {
+      "replacements" : {},
+      "terms" : ["OneNote", "BigQuery", "NextStep", "PostHog", "FastAPI", "NewProjectPlan", "CleanUp", "LinkedIn", "StandUp", "PickUp", "TestFlight", "GitHub", "YouTube"]
+    },
+    "explicit" : {
+      "replacements" : {"one note" : "OneNote"},
+      "terms" : ["OneNote"]
     }
   }
 }
