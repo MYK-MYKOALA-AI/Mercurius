@@ -144,18 +144,40 @@ private func fixture(rate: Double = 16_000, frames: UInt32 = 1600) throws -> AVA
     let batch = try accumulator.seal()
     #expect(batch.frames == 1600)
     #expect(batch.input.buffer.format.sampleRate == 16_000)
-    #expect(budget.allocatedBytes == 1_920_000)
+    #expect(budget.allocatedBytes == 160_000)
     #expect(budget.highWater < AudioBudget.limit)
 }
 
-@Test func sixtySecondBoundaryKeepsTheCompleteDeclaredSegment() throws {
+@Test func inputFormatChangePreservesOnlyTheOriginalRecording() throws {
+    let original = try fixture(rate: 48_000, frames: 4800)
+    let accumulator = try AudioAccumulator(source: original.format, budget: AudioBudget())
+    accumulator.append(original)
+    accumulator.append(try fixture(rate: 16_000))
+    #expect(accumulator.error == .device)
+    accumulator.append(original)
+    let batch = try accumulator.seal()
+    #expect(batch.frames == 1600)
+    #expect(!batch.durationLimitReached)
+}
+
+@Test func engineChangeStopsAcceptingSamplesEvenAtTheSameRate() throws {
+    let chunk = try fixture()
+    let accumulator = try AudioAccumulator(source: chunk.format, budget: AudioBudget())
+    accumulator.append(chunk)
+    accumulator.inputChanged()
+    accumulator.append(chunk)
+    #expect(accumulator.error == .device)
+    #expect(try accumulator.seal().frames == 1600)
+}
+
+@Test func tenMinuteBoundaryKeepsTheCompleteDeclaredSegment() throws {
     let chunk = try fixture(frames: 1024)
     let budget = AudioBudget()
     let accumulator = try AudioAccumulator(source: chunk.format, budget: budget)
-    for _ in 0..<938 { accumulator.append(chunk) }
+    for _ in 0..<9376 { accumulator.append(chunk) }
     #expect(accumulator.error == nil)
     let batch = try accumulator.seal()
-    #expect(batch.frames == 960_000)
+    #expect(batch.frames == 9_600_000)
     #expect(batch.durationLimitReached)
     #expect(budget.highWater <= AudioBudget.limit)
 }
@@ -178,4 +200,72 @@ private func fixture(rate: Double = 16_000, frames: UInt32 = 1600) throws -> AVA
         sampleRate: 24_000, channels: 1, interleaved: false))
     #expect(throws: AudioFailure.self) { try NativeAudio.compatible(batch, format: format) }
     #expect(budget.allocatedBytes == 3200)
+}
+
+@MainActor @Test func changedInputFormatNeverReachesTapInstallation() throws {
+    let original = try fixture(rate: 48_000).format
+    let changed = try fixture(rate: 16_000).format
+    let stereo = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+    let accumulator = try AudioAccumulator(source: original, budget: AudioBudget())
+    var installs = 0
+    for current in [changed, stereo] {
+        #expect(throws: AudioFailure.device) {
+            try accumulator.installTap(using: current) { _ in installs += 1 }
+        }
+    }
+    #expect(installs == 0)
+    try accumulator.installTap(using: original) { _ in installs += 1 }
+    #expect(installs == 1)
+    accumulator.inputChanged()
+    #expect(throws: AudioFailure.device) {
+        try accumulator.installTap(using: original) { _ in installs += 1 }
+    }
+    #expect(installs == 1)
+}
+
+@MainActor @Test func diskFullAfterFourMinutesPreservesEveryFrameInOrder() throws {
+    let chunk = try fixture(frames: 16_000)
+    let storage = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: storage) }
+    let spool = RecordingSpool(outboxDirectory: storage) { fd, data, offset in
+        if offset >= 4 * 60 * 32_000 { return false }
+        return data.withUnsafeBytes { pwrite(fd, $0.baseAddress!, $0.count, off_t(offset)) == $0.count }
+    }
+    let budget = AudioBudget()
+    let accumulator = try AudioAccumulator(source: chunk.format, budget: budget, spool: spool)
+    for second in 0..<361 {
+        chunk.int16ChannelData?[0].update(repeating: Int16(second), count: 16_000)
+        accumulator.append(chunk)
+    }
+    let batch = try accumulator.seal()
+    #expect(batch.frames == 361 * 16_000)
+    let buffer = batch.input.buffer
+    defer { withExtendedLifetime(buffer) {} }
+    let pcm = try #require(buffer.int16ChannelData?[0])
+    for second in 0..<361 { #expect(pcm[second * 16_000] == Int16(second)) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let outbox = AudioOutbox(directory: directory)
+    let speech = LocalSpeech(recoveryOutbox: outbox)
+    #expect(speech.retainFailedAudio(batch))
+    #expect(speech.recordingSave.canRetry)
+    let saved = try #require(outbox.list().first)
+    let wav = try #require(outbox.data(saved))
+    #expect(wav.count == 361 * 32_000 + 44)
+    #expect(try LocalFileRetry.batch(wav).frames == 361 * 16_000)
+    #expect(throws: AudioFailure.self) { try LocalFileRetry.batch(Data(wav.dropLast(2))) }
+    #expect(outbox.list(now: saved.at.addingTimeInterval(600)).isEmpty)
+    #expect(!speech.recordingSave.canRetry)
+    try FileManager.default.removeItem(at: directory)
+    try Data().write(to: directory)
+    #expect(!speech.retainFailedAudio(batch))
+    #expect(!speech.recordingSave.canRetry)
+}
+
+@Test func cancelAfterFourMinutesDoesNotSealPartialAudio() throws {
+    let chunk = try fixture(frames: 16_000)
+    let capture = try AudioAccumulator(source: chunk.format, budget: AudioBudget())
+    for _ in 0..<245 { capture.append(chunk) }
+    capture.cancel()
+    #expect(throws: AudioFailure.self) { try capture.seal() }
 }

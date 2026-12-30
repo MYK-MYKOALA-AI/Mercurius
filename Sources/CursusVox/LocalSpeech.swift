@@ -3,33 +3,23 @@ import AVFoundation
 import Speech
 import CursusCore
 
-enum SpeechBackend: String { case apple, cloud }
+enum SpeechBackend: String { case apple }
 
-// Engines to try, in order, for one recording. Choosing Apple never uploads.
-enum RecognitionPlan {
-    static func engines(selected: SpeechBackend, cloudKey: Bool, appleReady: Bool) -> [SpeechBackend] {
-        switch selected {
-        case .apple: return appleReady ? [.apple] : []
-        case .cloud: return (cloudKey ? [.cloud] : []) + (appleReady ? [.apple] : [])
-        }
-    }
+@MainActor protocol SpeechInput {
+    var budget: AudioBudget { get }
+    var level: Float { get }
+    var durationLimitReached: Bool { get }
+    var failure: AudioFailure? { get }
+    func prepare() throws
+    func start() throws
+    func setPreviewTap(_ tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?)
+    func finish(allowInterruptedInput: Bool) throws -> AudioBatch
+    func close()
 }
 
-struct LocalSpeechReadiness {
-    let availability: Availability
-    var status: HealthStatus { availability.ready ? .ready : .needsAttention }
-    var message: String { availability.ready ? "On-device speech ready" : availability.explanation }
-    // nil means the asynchronous discovery has not finished, not that setup failed.
-    static func homeStatus(_ readiness: Self?) -> String? {
-        guard let readiness else { return "Checking speech…" }
-        return readiness.availability.ready ? nil : "Needs setup"
-    }
-}
+extension NativeAudio: SpeechInput {}
 
 @MainActor final class LocalSpeech {
-    private(set) var localReadiness: LocalSpeechReadiness?
-    private(set) var discovery = "Checking installed local speech"
-    private(set) var backend: SpeechBackend = .apple
     private(set) var audioHighWater = 0
     // Which engine produced the latest transcript, for the recording pill.
     private(set) var lastEngine: SpeechBackend?
@@ -37,34 +27,40 @@ struct LocalSpeechReadiness {
     // selected engine failed over, why.
     private(set) var lastSpeechMillis: Int?
     private(set) var lastFallbackReason: String?
-    // Why the cloud engine failed last, shown with a failed dictation; never response text.
-    private var lastCloudFailure: String?
-    private(set) var lastSpeechCost: Double?
-    private(set) var lastSpeechModel: String?   // the OpenRouter model that transcribed it
-    // The user's dictionary terms, read per recording and sent to Grok as key terms.
     var keyterms: () -> [String] = { Vocabulary.seed }
-    var replacements: () -> [String: String] = { [:] }
-    // Runs between recognition and delivery (rule pass, then optional AI pass).
-    // Gets the time left before the policy's finalisation deadline and whether
-    // the selected engine already failed over (then the AI pass is skipped).
-    var cleanup: ((String, _ budget: TimeInterval, _ fellBack: Bool, CleanupContext) async -> CleanupOutcome)?
-    // Completed provider work is billed even when cancellation prevents delivery.
-    var usage: ((UsageEvent) -> Void)? {
-        didSet { cloud.usage = usage; scribe.usage = usage }
-    }
-    var usageAdmission: ((UsageEvent) -> Bool)? {
-        didSet { cloud.usageAdmission = usageAdmission; scribe.usageAdmission = usageAdmission }
-    }
+    var cleanup: ((String, _ budget: TimeInterval, CleanupContext) async -> CleanupOutcome)?
     var recordedFacts: ((Facts) -> Void)?
-    var recoveryConfiguration: RecoveryConfiguration?
     private var activeRecoveryConfiguration: RecoveryConfiguration?
-    private var activeKeyterms: [String] = []
-    private(set) var effectiveSpeechModel = CloudSpeech.model
     private(set) var cleanupContext = CleanupContext()
     private var recognizing: UInt64?
     func isFinalizing(_ generation: UInt64) -> Bool { recognizing == generation }
-    // Margin kept between cleanup and the policy's 15-second finalisation deadline.
-    static let finalizeLimit: TimeInterval = 15
+    // A reference to the same bounded batch, released on close or timeout.
+    private var pendingAudio: AudioBatch?
+    private var savedRecording: AudioOutbox.Item?
+    var savedRecordingID: UUID? { savedRecording?.id }
+    var recordingSave: RecordingSave {
+        guard let savedRecording, (recoveryOutbox ?? .shared).url(for: savedRecording) != nil else { return .notSaved }
+        return .saved
+    }
+
+    func preserveForInterruption(policy: Policy, permitted: Bool) {
+        guard permitted, let admitted, policy.interruptibleRecording == admitted, !permissionsRevoked else { return }
+        saveBeforeQuit()
+    }
+
+    @discardableResult func saveBeforeQuit() -> RecordingSave {
+        guard let admitted else { return recordingSave }
+        if running {
+            running = false
+            liveInput?.finish()
+            pendingAudio = try? audio.finish(allowInterruptedInput: true)
+        }
+        _ = saveTimedOutAudio(admitted)
+        return recordingSave
+    }
+    private struct PreparationFailure: Error { let reason: String }
+    private var preparationFailure: PreparationFailure?
+    // Margin kept between cleanup and the policy's finalisation deadline.
     static let deliveryMargin: TimeInterval = 1
     // What happened to the latest recording, for History and the delivery log.
     // It holds transcript text, so it expires with the recovery window.
@@ -76,453 +72,302 @@ struct LocalSpeechReadiness {
         let fallback: String?
         var cleanup: CleanupOutcome?
         let at: TimeInterval
-        var speechCost: Double? = nil   // US$ OpenRouter charged for the transcription
-        var speechModel: String? = nil  // which OpenRouter model transcribed it
-        var usageRecordingID: UUID? = nil
         var dictionaryCorrections: [String] = []
-        var speechCredits = false       // billed to ElevenLabs credits, not dollars
+        var language: String? = nil
         func expired(now: TimeInterval) -> Bool { now - at >= Policy.recoveryLifetime }
     }
-    enum Retention { case recoverable, transient }
-    private let retention: Retention
     private(set) var lastFacts: Facts?
     func purgeExpiredFacts(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         if lastFacts?.expired(now: now) == true { lastFacts = nil }
     }
     var level: Float { audio.level }
     // Rough on-device text shown while the user talks; never delivered.
-    let preview = LivePreview()
+    let preview: LivePreview
+    var liveTranscript: LiveTranscript {
+        let heard = [preview.settled, preview.volatile].filter { !$0.isEmpty }.joined(separator: " ")
+        let words = cleanupContext.vocabulary ?? Vocabulary(terms: [])
+        return TranscriptCleanup.live(heard, vocabulary: words, language: analyzer?.language,
+                                      spokenBreaks: cleanupContext.spokenBreaks)
+    }
     var previewEnabled = true
-    private let audio = NativeAudio()
-    private var discoveryTask: Task<Void, Never>?
+    @MainActor struct DisplayActivity {
+        let begin: (ProcessInfo.ActivityOptions, String) -> any NSObjectProtocol
+        let end: (any NSObjectProtocol) -> Void
+
+        static let system = DisplayActivity(
+            begin: { ProcessInfo.processInfo.beginActivity(options: $0, reason: $1) },
+            end: { ProcessInfo.processInfo.endActivity($0) }
+        )
+    }
+    private let displayActivity: DisplayActivity?
+    private var displayToken: (any NSObjectProtocol)?
+
+    private func releaseDisplay() {
+        guard let token = displayToken else { return }
+        displayToken = nil
+        displayActivity?.end(token)
+    }
+
+    isolated deinit { releaseDisplay() }
+
+    private let audio: any SpeechInput
+    private let microphoneStatus: @MainActor () -> Authorization
+    private let speechStatus: @MainActor () -> Authorization
+    private let recoveryOutbox: AudioOutbox?
+    private let prepareLocalSpeech: @MainActor (Bool) async throws -> (Availability, (any LocalRecognizer)?)
     private var startupTask: Task<Void, Never>?
     private var recognitionTask: Task<Void, Never>?
     private var cleanupTask: Task<Void, Never>?
     private var cleanupSerial: UInt64 = 0
-    private var analyzer: SpeechAnalyzer?
-    private var transcriber: SpeechTranscriber?
-    private var providerFormat: AVAudioFormat?
-    private let cloud = CloudSpeech()
-    private var selectedCloudKey: String?
-    private var credentialTask: Task<Void, Never>?
-    private var credentialWatchdog: Task<Void, Never>?
-    private var credentialUnresponsive = false
-    private let passiveCredentialDeadline: Duration
-    private let interactiveCredentialDeadline: Duration
+    private var analyzer: (any LocalRecognizer)?
+    private var liveInput: DictationStream?
+    private var liveStarted = false
+    var liveFinishLimit: Duration = .seconds(3)
     private var stopped = false
-    private let credentialRead: @Sendable () -> String?
-    private let credentialAuthorize: @Sendable () -> String?
-    private let scribeCredentialRead: @Sendable () -> String?
-    private var credentialInteractive = false
-    private var authorizationPending = false
-    init(credentialRead: @escaping @Sendable () -> String? = { CloudCredentials.load() },
-         credentialAuthorize: @escaping @Sendable () -> String? = { CloudCredentials.authorize() },
-         scribeCredentialRead: @escaping @Sendable () -> String? = { CloudCredentials.loadElevenLabs() },
-         passiveCredentialDeadline: Duration = .seconds(5),
-         interactiveCredentialDeadline: Duration = .seconds(30),
-         retention: Retention = .recoverable) {
-        self.retention = retention
-        self.scribeCredentialRead = scribeCredentialRead
-        self.credentialRead = credentialRead
-        self.credentialAuthorize = credentialAuthorize
-        self.passiveCredentialDeadline = passiveCredentialDeadline
-        self.interactiveCredentialDeadline = interactiveCredentialDeadline
+    init(audio: (any SpeechInput)? = nil,
+         displayActivity: DisplayActivity? = nil,
+         microphoneStatus: @escaping @MainActor () -> Authorization = LocalSpeech.systemMicrophoneStatus,
+         speechStatus: @escaping @MainActor () -> Authorization = LocalSpeech.systemSpeechStatus,
+         recoveryOutbox: AudioOutbox? = nil,
+         preview: LivePreview = LivePreview(),
+         prepareLocalSpeech: @escaping @MainActor (Bool) async throws -> (Availability, (any LocalRecognizer)?) = LocalSpeech.systemRecognizer) {
+        self.displayActivity = displayActivity
+        self.preview = preview
+        self.audio = audio ?? NativeAudio(outboxDirectory: recoveryOutbox?.directory ?? AudioOutbox.defaultDirectory)
+        self.microphoneStatus = microphoneStatus
+        self.speechStatus = speechStatus
+        self.recoveryOutbox = recoveryOutbox
+        self.prepareLocalSpeech = prepareLocalSpeech
     }
-    var cloudCredentialReady: Bool { elevenLabsDirect ? elevenLabsKey != nil : selectedCloudKey != nil }
-    var credentialReadPending: Bool { elevenLabsDirect ? scribeCredentialTask != nil : credentialTask != nil }
-    var credentialUnresponsiveNow: Bool { elevenLabsDirect ? scribeCredentialUnresponsive : credentialUnresponsive }
     private var admitted: UInt64?
-    private var running = false
+    // Only dictation uses this lifecycle. Meter tests use NativeAudio directly.
+    // Hold off idle display sleep only, never an explicit sleep or lock.
+    private var running = false {
+        didSet {
+            guard oldValue != running else { return }
+            if running {
+                displayToken = displayActivity?.begin(.idleDisplaySleepDisabled, "Active voice dictation")
+            } else {
+                releaseDisplay()
+            }
+        }
+    }
     var updated: (() -> Void)?
     var event: ((Event) -> Void)?
 
-    // Transcribes a saved recording again with the cloud engine (Grok or one-step).
-    func retry(_ item: AudioOutbox.Item, oneStep: Bool, clean: Bool? = nil,
-               outbox: AudioOutbox = .shared, protocolClasses: [AnyClass]? = nil, recordingID: UUID = UUID(), vocabulary: Vocabulary? = nil) async -> (text: String, costUSD: Double?)? {
-        retryUsedScribeBackup = false
-        let config = item.configuration ?? RecoveryConfiguration(engine: elevenLabsDirect ? .elevenLabs : backend == .apple ? .local : oneStep ? .oneStep : .cloud,
-            speechModel: elevenLabsDirect ? ScribeSpeech.id(scribeModel) : transcriptionModel)
-        guard let wav = outbox.data(item) else { return nil }
-        let group = recordingID
-        if config.engine == .local {
-            guard let url = outbox.url(for: item) else { return nil }
-            var attempt = UsageEvent(recordingID: group, provider: "apple-local", model: "apple-speech", operation: .retry, charge: 0)
-            usage?(attempt)
-            let text = await LocalFileRetry.transcribe(url)
-            attempt.outcome = text == nil ? .failed : .succeeded; usage?(attempt)
-            return text.map { ($0, nil) }
-        }
-        if config.engine == .elevenLabs {
-            guard let key = elevenLabsKey ?? CloudCredentials.loadElevenLabs() else { return nil }
-            let direct = ScribeSpeech(protocolClasses: protocolClasses); direct.usage = usage; direct.usageAdmission = usageAdmission
-            direct.usageOperation = .retry; direct.usageRecordingID = group
-            direct.model = ScribeSpeech.model(config.speechModel)
-            guard let text = try? await direct.transcribe(wav: wav, key: key, keyterms: vocabulary?.terms ?? []), !text.isEmpty else { return nil }
-            return (text, nil)
-        }
-        guard let key = cloudKey ?? CloudCredentials.load() else { return nil }
-        let engine = CloudSpeech(protocolClasses: protocolClasses); engine.oneStep = config.engine == .oneStep
-        engine.usage = usage; engine.usageAdmission = usageAdmission; engine.usageOperation = .retry; engine.usageRecordingID = group
-        engine.transcriptionModel = config.speechModel; engine.liveModels = cloud.liveModels
-        engine.cleans = { config.cleanupEnabled && config.smart }
-        let rules = vocabulary.map { Dictionary($0.replacements.map { ($0.from, $0.to) }, uniquingKeysWith: { a,_ in a }) }
-        engine.replacements = rules.map { value in { value } } ?? replacements
-        do {
-            let result = try await engine.transcribe(wav: wav, key: key, keyterms: vocabulary?.terms ?? keyterms())
-            return (result.text, result.costUSD)
-        } catch {
-            // Same backup as live dictation: Scribe, when its key is saved, after a 404 or 5xx.
-            guard config.engine == .cloud, CloudSpeech.tryNextModel(after: error),
-                  let scribeKey = backupScribeKey ?? CloudCredentials.loadElevenLabs() else { return nil }
-            let direct = ScribeSpeech(protocolClasses: protocolClasses); direct.usage = usage; direct.usageAdmission = usageAdmission
-            direct.usageOperation = .retry; direct.usageRecordingID = group; direct.model = scribeModel
-            guard let text = try? await direct.transcribe(wav: wav, key: scribeKey, keyterms: vocabulary?.terms ?? []), !text.isEmpty else { return nil }
-            retryUsedScribeBackup = true
-            return (text, nil)
-        }
+    var retryLocal: @MainActor (Data) async -> (text: String, language: String)? = LocalFileRetry.transcribe
+
+    struct RetriedTranscript {
+        let text: String
+        let language: String?
+        let admission: AudioOutbox.RetryAdmission
     }
 
-    // Direct ElevenLabs Scribe on the user's credits instead of OpenRouter cloud.
-    var elevenLabsDirect = false
-    // The Scribe model picked in Settings, persisted by App. A direct recording freezes it
-    // in its recovery configuration; the OpenRouter backup uses the current choice.
-    var scribeModel = ScribeSpeech.defaultModel
-    private(set) var elevenLabsKey: String?
-    private var scribeCredentialTask: Task<Void, Never>?
-    private var scribeCredentialWatchdog: Task<Void, Never>?
-    private var scribeCredentialUnresponsive = false
-    private func readScribeCredential(interactive: Bool = false) {
-        guard !stopped, elevenLabsDirect, elevenLabsKey == nil, scribeCredentialTask == nil else { return }
-        scribeCredentialUnresponsive = false
-        scribeCredentialWatchdog = Task { [weak self] in
-            do { try await Task.sleep(for: interactive ? .seconds(30) : .seconds(5)) } catch { return }
-            guard let self, !stopped, scribeCredentialTask != nil else { return }
-            scribeCredentialUnresponsive = true
-            discover()
+    func retry(_ item: AudioOutbox.Item, outbox: AudioOutbox = .shared) async -> RetriedTranscript? {
+        guard !stopped, !Task.isCancelled, let (admission, wav) = outbox.admitRetry(item) else { return nil }
+        let result = await retryLocal(wav)
+        guard !stopped, !Task.isCancelled, outbox.authorizes(admission), let result else { return nil }
+        return RetriedTranscript(text: result.text, language: result.language, admission: admission)
+    }
+
+    enum RetryOutcome: Equatable {
+        case saved, cancelled, failed(String)
+    }
+
+    // The recording's deadline controls admission only. Its token remains
+    // revocable through cleanup, until history has accepted the result.
+    func recover(_ item: AudioOutbox.Item, outbox: AudioOutbox, history: DictationHistory,
+                 words: SpokenTotals, context: CleanupContext,
+                 permitted: () -> Bool) async -> RetryOutcome {
+        func allowed() -> Bool { !stopped && !Task.isCancelled && permitted() && !permissionsRevoked }
+        func failure(_ reason: String) -> RetryOutcome {
+            let status = outbox.url(for: item) == nil ? "The recording is no longer available."
+                : "You can retry while the recording is available."
+            return .failed(reason + " " + status)
         }
-        let read = scribeCredentialRead
-        scribeCredentialTask = Task { [weak self] in
-            let key = await Task.detached {
-                interactive ? CloudCredentials.authorizeElevenLabs() : read()
-            }.value
-            guard let self else { return }
-            scribeCredentialWatchdog?.cancel(); scribeCredentialWatchdog = nil
-            scribeCredentialTask = nil
-            guard !Task.isCancelled, !stopped, elevenLabsDirect, !scribeCredentialUnresponsive else { return }
-            elevenLabsKey = CloudCredentials.validated(key)
-            discover()
+        guard allowed() else { return .cancelled }
+        guard let result = await retry(item, outbox: outbox) else {
+            return allowed() ? failure("Couldn’t transcribe the recording.") : .cancelled
         }
-    }
-    // An ElevenLabs key saved for direct Scribe also backs up OpenRouter speech. Read once,
-    // off the main actor and without a prompt; nil when none is saved.
-    private var backupScribeKey: String?
-    private var backupScribeRead: Task<Void, Never>?
-    // Re-read on every cloud selection, so a key saved or replaced later is picked up.
-    private func readBackupScribeKey() {
-        backupScribeRead?.cancel(); backupScribeRead = nil
-        guard !stopped, !elevenLabsDirect else { backupScribeKey = nil; return }
-        let read = scribeCredentialRead
-        backupScribeRead = Task { [weak self] in
-            let key = await Task.detached { CloudCredentials.validated(read()) }.value
-            guard let self, !Task.isCancelled, !stopped else { return }
-            backupScribeKey = key; backupScribeRead = nil
+        guard allowed(), outbox.authorizes(result.admission) else { return .cancelled }
+        let heard = result.text
+        guard heard.utf8.count <= Policy.textLimit else { return failure("The transcript was too long.") }
+        guard !heard.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return failure("Couldn’t hear any words.")
         }
-    }
-    // Set when Scribe backed up OpenRouter: shown in History and the badge like any fallback,
-    // because the audio went to a provider with standard retention. (A switch between
-    // OpenRouter models is recorded as the delivery's speechModel instead.)
-    private var cloudBackupNote: String?
-    private var scribeBackupFailure: String?
-    // The last panel retry went to ElevenLabs Scribe as a backup; App says so in History.
-    private(set) var retryUsedScribeBackup = false
-    // Scribe takes over only after a quick refusal (gone or provider down) and never for one-step,
-    // whose single call already cleans; a key, credit or rate refusal is not a model problem.
-    nonisolated static func scribeBacksUp(_ error: Error, oneStep: Bool, elapsed: TimeInterval) -> Bool {
-        !oneStep && elapsed < 3 && CloudSpeech.tryNextModel(after: error)
-    }
-    private var speechCredentialReady: Bool { elevenLabsDirect ? elevenLabsKey != nil : cloudKey != nil }
-    private let scribe = ScribeSpeech()
-    // Cloud speech as one step (hear and clean in one call) instead of Grok then cleanup.
-    var liveSpeechModels: Set<String>? {
-        get { cloud.liveModels }
-        set { cloud.liveModels = newValue }
-    }
-    var oneStep: Bool {
-        get { cloud.oneStep }
-        set { cloud.oneStep = newValue }
-    }
-    var cloudModel: String { elevenLabsDirect ? ScribeSpeech.id(scribeModel) : cloud.model }
-    // The picked transcription model, persisted by App; Grok until changed.
-    var transcriptionModel: String {
-        get { cloud.transcriptionModel }
-        set { cloud.transcriptionModel = newValue }
-    }
-    // On-device speech with AI cleanup: the audio stays on this Mac, only the text is cleaned
-    // in the cloud (measured 2026-10-13: 5.5% WER, cheapest of every engine tested).
-    var cloudCleanupOnDevice = false
-    func select(_ value: SpeechBackend) {
-        guard !stopped else { return }
-        if let admitted { close(admitted) }
-        backend = value
-        if value == .cloud && elevenLabsDirect { readScribeCredential() }
-        else { elevenLabsKey = nil }
-        if value == .cloud { readBackupScribeKey() }
-        if value == .apple && !cloudCleanupOnDevice { selectedCloudKey = nil; authorizationPending = false }
-        else if value == .apple, selectedCloudKey == nil, credentialTask == nil {
-            startCredentialRead(credentialRead, interactive: false)
+        var options = context
+        options.savedConfiguration = .recovered
+        options.language = result.language
+        let cleaned = await cleanup?(heard, 4, options)
+        guard allowed(), outbox.authorizes(result.admission) else { return .cancelled }
+        let text = cleaned?.text ?? options.rules(heard, vocabulary: options.vocabulary ?? Vocabulary(terms: []))
+        guard text.utf8.count <= Policy.textLimit else { return failure("The transcript was too long.") }
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return failure("There were no words to save.")
         }
-        else if selectedCloudKey == nil && credentialTask == nil {
-            startCredentialRead(credentialRead, interactive: false)
-        }
-        discover()
+        let row = DictationItem(text: text, at: Date())
+        guard allowed(), let saved = outbox.finishRetry(result.admission, save: {
+            history.saveRecovery(row, permitted: true)
+        }) else { return .cancelled }
+        guard saved else { return failure("Couldn’t save the transcript to history.") }
+        words.awaitCopy(row.id, count: SpokenTotals.wordCount(heard))
+        return .saved
     }
-    func authorizeCloudCredential() {
-        if elevenLabsDirect {
-            guard backend == .cloud, elevenLabsKey == nil else { return }
-            readScribeCredential(interactive: true)
-            discover(); return
-        }
-        guard !stopped, needsCloudKey, selectedCloudKey == nil else { return }
-        if credentialTask != nil {
-            guard !credentialUnresponsive else { return }
-            // An explicit request survives one pending passive read, but repeated
-            // clicks never queue another OS dialogue behind an active one.
-            if !credentialInteractive { authorizationPending = true }
-            return
-        }
-        startCredentialRead(credentialAuthorize, interactive: true)
-        discover()
-    }
-    private func startCredentialRead(_ read: @escaping @Sendable () -> String?, interactive: Bool) {
-        guard !stopped, credentialTask == nil else { return }
-        credentialInteractive = interactive
-        credentialUnresponsive = false
-        let deadline = interactive ? interactiveCredentialDeadline : passiveCredentialDeadline
-        credentialWatchdog = Task { [weak self] in
-            do { try await Task.sleep(for: deadline) } catch { return }
-            guard let self, !stopped, credentialTask != nil else { return }
-            credentialUnresponsive = true
-            authorizationPending = false
-            if needsCloudKey { discover() }
-        }
-        // Native Security calls cannot be canceled. Retain one owner until the
-        // call returns, then discard a result for a changed backend or shutdown.
-        credentialTask = Task { [weak self] in
-            let result = await Task.detached(priority: .userInitiated) { read() }.value
-            guard let self else { return }
-            credentialWatchdog?.cancel(); credentialWatchdog = nil
-            credentialTask = nil; credentialInteractive = false
-            let requested = authorizationPending
-            authorizationPending = false
-            guard !Task.isCancelled, !stopped, needsCloudKey else { return }
-            guard !credentialUnresponsive else { discover(); return }
-            selectedCloudKey = CloudCredentials.validated(result)
-            if selectedCloudKey == nil && requested {
-                startCredentialRead(credentialAuthorize, interactive: true)
-            }
-            discover()
-        }
-    }
-    private var cloudKey: String? {
-        selectedCloudKey
-    }
-    // The OpenRouter key, loaded only while Grok is selected. On-device mode keeps
-    // text on the Mac too, so it gets the rule pass and no AI cleanup.
-    // Grok, or on-device speech whose text is cleaned in the cloud.
-    private var needsCloudKey: Bool { backend == .cloud || (backend == .apple && cloudCleanupOnDevice) }
-    func cleanupKey(saved: RecoveryConfiguration?) async -> String? {
-        guard let saved else { return openRouterKey }
-        guard saved.cleanupEnabled, !stopped else { return nil }
-        if let selectedCloudKey { return selectedCloudKey }
-        let read = credentialRead
-        let key = await Task.detached { CloudCredentials.validated(read()) }.value
-        guard !stopped, !Task.isCancelled else { return nil }
-        return key
-    }
-    var openRouterKey: String? { backend == .cloud || cloudCleanupOnDevice ? selectedCloudKey : nil }
-    private func microphoneStatus() -> Authorization {
+
+    private static func systemMicrophoneStatus() -> Authorization {
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
         case .authorized: return .authorized
         case .notDetermined: return .unknown
         default: return .denied
         }
     }
-    private func speechStatus() -> Authorization {
+    private static func systemSpeechStatus() -> Authorization {
         switch SFSpeechRecognizer.authorizationStatus() {
         case .authorized: return .authorized
         case .notDetermined: return .unknown
         default: return .denied
         }
     }
-    private func inspectApple() async -> (Availability, SpeechTranscriber?) {
+    private static func systemRecognizer(showPreview: Bool) async -> (Availability, (any LocalRecognizer)?) {
+        let (availability, module) = await systemInspection(live: showPreview)
+        return (availability, module.map { AppleRecognizer($0, volatileResults: showPreview) })
+    }
+    private static func systemInspection(live: Bool = false) async -> (Availability, SpeechTranscriber?) {
         guard SpeechTranscriber.isAvailable else {
             return (Availability(frameworkAvailable: false, localeSupported: false,
-                assetsInstalled: false, microphone: microphoneStatus(), speech: speechStatus()), nil)
+                assetsInstalled: false, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), nil)
         }
         guard let locale = await SpeechLanguageStore.locale() else {
             return (Availability(frameworkAvailable: true, localeSupported: false,
-                assetsInstalled: false, microphone: microphoneStatus(), speech: speechStatus()), nil)
+                assetsInstalled: false, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), nil)
         }
-        let module = SpeechTranscriber(locale: locale, preset: .transcription)
+        // The progressive preset trades accuracy for latency. Ask only for
+        // tentative updates, preserving the full transcription context.
+        var preset = SpeechTranscriber.Preset.transcription
+        if live { preset.reportingOptions.insert(.volatileResults) }
+        let module = SpeechTranscriber(locale: locale, preset: preset)
         let installed = await AssetInventory.status(forModules: [module]) == .installed
         return (Availability(frameworkAvailable: true, localeSupported: true,
-            assetsInstalled: installed, microphone: microphoneStatus(), speech: speechStatus()), module)
-    }
-    func discover() {
-        discoveryTask?.cancel()
-        let selected = backend
-        localReadiness = nil
-        if selected == .apple { discovery = "Checking installed local speech" }
-        discoveryTask = Task { [weak self] in
-            guard let self else { return }
-            if selected == .cloud {
-                if elevenLabsDirect {
-                    discovery = scribeCredentialUnresponsive ? "ElevenLabs Keychain is not responding; using on-device speech"
-                        : scribeCredentialTask != nil ? "Checking ElevenLabs key…"
-                        : elevenLabsKey == nil ? "ElevenLabs not set up; using on-device speech" : "ElevenLabs key available; see Health for connection status"
-                } else {
-                discovery = credentialUnresponsive
-                    ? "Keychain is not responding; using on-device speech"
-                    : credentialReadPending ? "Checking Grok key…"
-                    : cloudKey == nil ? "Grok not set up; using on-device speech"
-                    : "OpenRouter key available; see Health for connection status"
-                }
-            } else {
-                let (value, _) = await inspectApple()
-                guard !Task.isCancelled, backend == selected else { return }
-                let readiness = LocalSpeechReadiness(availability: value)
-                localReadiness = readiness
-                discovery = readiness.message
-            }
-            guard !Task.isCancelled, backend == selected else { return }
-            updated?()
-        }
+            assetsInstalled: installed, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), module)
     }
     private func valid(_ id: UInt64) -> Bool { admitted == id && !Task.isCancelled }
-    func startup(_ generation: UInt64, context: CleanupContext = CleanupContext(), cleanOneStep: Bool = true) {
+    func startup(_ generation: UInt64, context: CleanupContext = CleanupContext()) {
         if let admitted { close(admitted) }
-        guard !stopped, startupTask == nil, recognitionTask == nil, cleanupTask == nil else {
-            event?(.recognitionFailed(generation, "Previous recording is still releasing its resources; try again when cleanup finishes"))
-            return
-        }
+        guard !stopped else { return }
+        let previousStartup = startupTask
+        let previousRecognition = recognitionTask
         admitted = generation
-        activeRecoveryConfiguration = recoveryConfiguration
+        savedRecording = nil
+        activeRecoveryConfiguration = .recovered
         cleanupContext = context
-        effectiveSpeechModel = context.preset?.configuration.speechModel ?? cloud.transcriptionModel
-        activeKeyterms = context.vocabulary?.terms ?? keyterms()
-        let frozenTerms = activeKeyterms
+        let frozenTerms = context.vocabulary?.terms ?? keyterms()
         preview.keyterms = { frozenTerms }
-        let frozenRules = context.vocabulary.map { Dictionary($0.replacements.map { ($0.from, $0.to) }, uniquingKeysWith: { a,_ in a }) } ?? replacements()
-        cloud.replacements = { frozenRules }
-        cleanupContext.recordingID = UUID()
-        cloud.usageRecordingID = cleanupContext.recordingID
-        scribe.usageRecordingID = cleanupContext.recordingID
-        cleanupContext.oneStep = oneStep
-        cloud.cleans = { cleanOneStep }
-        lastSpeechCost = nil; lastSpeechModel = nil
-        let selected = backend
         startupTask = Task { [weak self] in
             guard let self else { return }
-            defer { startupTask = nil }
             do {
                 guard valid(generation) else { return }
-                var module: SpeechTranscriber?
-                if selected == .apple {
-                    let (availability, inspected) = await inspectApple()
-                    guard valid(generation) else { return }
-                    guard availability.frameworkAvailable, availability.localeSupported,
-                          availability.assetsInstalled, let inspected else {
-                        event?(.startupCompleted(generation, availability, acquiredAdapter: false))
-                        return
-                    }
-                    module = inspected
-                } else if !speechCredentialReady {
-                    let (availability, _) = await inspectApple()
-                    guard valid(generation) else { return }
-                    guard availability.assetsInstalled, speechStatus() == .authorized else {
-                        fail(generation, "The speech provider is not set up and on-device speech is not ready; open Mercurius setup")
-                        return
-                    }
-                }
-                // This method is called only by an admitted explicit Record gesture.
-                if microphoneStatus() == .unknown {
-                    _ = await AVCaptureDevice.requestAccess(for: .audio)
-                }
-                guard valid(generation) else { return }
-                guard microphoneStatus() == .authorized else {
-                    fail(generation, "Microphone permission is required; allow it in System Settings")
+                // Only setup may request access. Never trigger a prompt from the tap.
+                guard microphoneStatus() == .authorized, speechStatus() == .authorized else {
+                    fail(generation, "Check Microphone and Speech Recognition in System Settings.")
                     return
                 }
-                if selected == .apple {
-                    if speechStatus() == .unknown {
-                        let _: SFSpeechRecognizerAuthorizationStatus = await withCheckedContinuation { continuation in
-                            let reply: @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void = {
-                                result in continuation.resume(returning: result)
+                try audio.prepare()
+                event?(.inputReady(generation))
+                guard valid(generation) else { return }
+                // Drain the previous SDK work while the new recording accumulates.
+                await previousStartup?.value
+                await previousRecognition?.value
+                await cleanupTask?.value
+                guard valid(generation) else { return }
+                do {
+                    let wantsPreview = previewEnabled && running
+                    do {
+                        try await prepareRecording(generation, preview: wantsPreview)
+                    } catch {
+                        // An optional reporting mode must not make an otherwise
+                        // usable final-only recognizer unavailable.
+                        guard wantsPreview, valid(generation), !permissionsRevoked else { throw error }
+                        liveInput?.finish()
+                        liveInput = nil
+                        audio.setPreviewTap(nil)
+                        await cleanupTask?.value
+                        guard valid(generation) else { return }
+                        try await prepareRecording(generation, preview: false)
+                    }
+                    guard valid(generation), let module = analyzer else { return }
+                    if running, let input = liveInput {
+                        do {
+                            try await module.start(input) { [weak self] text, final in
+                                guard let self, self.valid(generation), self.running, self.previewEnabled else { return }
+                                self.preview.report(text, final: final)
                             }
-                            SFSpeechRecognizer.requestAuthorization(reply)
+                            guard valid(generation) else { return }
+                            liveStarted = running
+                        } catch {
+                            input.finish()
+                            if valid(generation) { audio.setPreviewTap(nil) }
                         }
                     }
-                    guard valid(generation) else { return }
-                    guard speechStatus() == .authorized, let module else {
-                        fail(generation, "Speech permission is required; allow it in System Settings")
-                        return
-                    }
-                    // Nothing downloads here: languages are installed only from the language picker.
-                    guard await AssetInventory.status(forModules: [module]) == .installed,
-                          valid(generation) else {
-                        if valid(generation) { fail(generation, "Choose your language for on-device speech in Settings") }
-                        return
-                    }
-                    guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
-                          valid(generation) else {
-                        if valid(generation) { fail(generation, "Local speech has no compatible audio format") }
-                        return
-                    }
-                    let analyzer = SpeechAnalyzer(modules: [module])
-                    self.analyzer = analyzer
-                    self.transcriber = module
-                    providerFormat = format
-                    do {
-                        try await analyzer.prepareToAnalyze(in: format)
-                    } catch {
-                        retireAnalyzer(analyzer)
-                        throw error
-                    }
-                    guard valid(generation) else {
-                        retireAnalyzer(analyzer)
-                        return
-                    }
                 }
-                try audio.prepare()
-                guard valid(generation) else { audio.close(); return }
-                event?(.startupCompleted(generation, Availability(frameworkAvailable: true,
-                    localeSupported: true, assetsInstalled: true, microphone: .authorized,
-                    speech: .authorized), acquiredAdapter: true))
             } catch {
-                if valid(generation) { fail(generation, "Recording setup failed; no audio result was produced") }
+                guard valid(generation) else { return }
+                let failure = error as? PreparationFailure ?? PreparationFailure(reason: "Recording setup failed")
+                // Only a normal stop may preserve the batch. Cancel and short
+                // holds close the session without ever running recognition.
+                if running || pendingAudio != nil {
+                    preparationFailure = failure
+                } else {
+                    fail(generation, failure.reason)
+                }
             }
         }
     }
-    private func retireAnalyzer(_ instance: SpeechAnalyzer) {
-        if analyzer === instance {
-            analyzer = nil; transcriber = nil; providerFormat = nil
+    private func prepareRecording(_ id: UInt64, preview: Bool) async throws {
+        let (availability, inspected) = try await prepareLocalSpeech(preview)
+        guard valid(id) else { throw CancellationError() }
+        guard availability.microphone == .authorized, availability.speech == .authorized else {
+            fail(id, "Permission revoked")
+            return
         }
+        guard availability.ready, let instance = inspected else {
+            throw PreparationFailure(reason: availability.explanation)
+        }
+        try await prepare(instance, id: id)
+    }
+    private func prepare(_ instance: any LocalRecognizer, id: UInt64) async throws {
+        analyzer = instance
+        do { try await instance.prepare() }
+        catch {
+            retireAnalyzer(instance)
+            if error as? AudioFailure == .format {
+                throw PreparationFailure(reason: "Local speech has no compatible audio format")
+            }
+            throw error
+        }
+        if !valid(id) { retireAnalyzer(instance) }
+    }
+    private func retireAnalyzer(_ instance: any LocalRecognizer) {
+        // close() may already have retired it during prepareToAnalyze.
+        guard analyzer === instance else { return }
+        analyzer = nil
         let previous = cleanupTask
         cleanupSerial &+= 1
         let serial = cleanupSerial
         cleanupTask = Task { [weak self] in
             await previous?.value
-            await instance.cancelAndFinishNow()
+            await instance.cancel()
             guard self?.cleanupSerial == serial else { return }
             self?.cleanupTask = nil
             self?.updated?()
         }
     }
     func capture(_ generation: UInt64) {
-        guard admitted == generation else { return }
+        guard admitted == generation, !running, pendingAudio == nil else { return }
         do {
+            let input = DictationStream()
+            liveInput = input
+            audio.setPreviewTap { input.append($0, $1) }
             try audio.start(); running = true
-            if previewEnabled { audio.setPreviewTap(preview.begin()) }
         }
         catch { fail(generation, "Microphone capture could not start") }
     }
@@ -532,44 +377,57 @@ struct LocalSpeechReadiness {
             event?(.captureLimitReached(admitted))
             return
         }
-        if let error = audio.failure {
-            fail(admitted, error == .limit || error == .overflow
-                ? "Audio capacity exceeded; recording cancelled without a transcript"
-                : "Microphone or audio conversion failed; recording cancelled")
+        if audio.failure != nil {
+            // The policy applies the held-tap threshold. Device changes can
+            // still seal, and a converter failure leaves its completed prefix.
+            event?(.inputChanged(admitted))
         }
     }
     func finalize(_ generation: UInt64) {
         guard admitted == generation, running else { return }
         running = false
         preview.end()
+        if liveInput == nil { audio.setPreviewTap(nil) }
+        let stoppedAt = ProcessInfo.processInfo.systemUptime
         let batch: AudioBatch
-        do { batch = try audio.finish() }
+        do { batch = try audio.finish(allowInterruptedInput: true) }
         catch {
             fail(generation, "Audio capture could not be finalized; no transcript was produced")
             return
         }
+        // Event handlers can synchronously invalidate and close this recording.
+        pendingAudio = batch
+        liveInput?.finish()
         if batch.durationLimitReached { event?(.captureLimitReached(generation)) }
-        let selected = backend
-        let stoppedAt = ProcessInfo.processInfo.systemUptime
+        let duration = Double(batch.frames) / 16_000
+        let budget = Policy.finalizationBudget(captured: duration)
+        event?(.audioSealed(generation, seconds: duration))
+        guard admitted == generation else { return }
         let context = cleanupContext
         recognizing = generation
+        let preparation = startupTask
         recognitionTask = Task { [weak self] in
             guard let self else { return }
-            defer { recognitionTask = nil; recognizing = nil; updated?() }
+            defer {
+                if recognizing == generation { recognitionTask = nil; recognizing = nil }
+                updated?()
+            }
+            await preparation?.value
+            guard valid(generation) else { return }
             do {
-                let raw = try await recognize(batch, id: generation, selected: selected)
+                if let preparationFailure { throw preparationFailure }
+                let raw = try await recognize(batch, id: generation)
                 audioHighWater = batch.budget.highWater
                 guard let engine = lastEngine else { return }
                 let facts = Facts(generation: generation, raw: raw, engine: engine,
                     speechMillis: lastSpeechMillis ?? 0, fallback: lastFallbackReason, cleanup: nil,
-                    at: ProcessInfo.processInfo.systemUptime, speechCost: engine == .cloud ? lastSpeechCost : nil,
-                    speechModel: engine == .cloud ? lastSpeechModel : nil,
-                    usageRecordingID: cleanupContext.recordingID, speechCredits: engine == .cloud && ScribeSpeech.isDirect(lastSpeechModel))
-                let left = Self.finalizeLimit - Self.deliveryMargin - (ProcessInfo.processInfo.systemUptime - stoppedAt)
+                    at: ProcessInfo.processInfo.systemUptime, language: analyzer?.language)
+                let left = budget - Self.deliveryMargin - (ProcessInfo.processInfo.systemUptime - stoppedAt)
                 guard let text = await finishRecognized(facts, context: context, budget: left,
                     isCurrent: { self.valid(generation) }) else { return }
                 guard text.utf8.count <= Policy.textLimit else {
-                    fail(generation, "Result exceeds 256 KiB")
+                    let kept = saveTimedOutAudio(generation)
+                    fail(generation, kept ? "Result exceeds 256 KiB. Recording saved for retry." : "Result exceeds 256 KiB. Recording was not saved.")
                     return
                 }
                 event?(.final(generation, text))
@@ -577,189 +435,122 @@ struct LocalSpeechReadiness {
                 audioHighWater = batch.budget.highWater
                 if valid(generation) {
                     // Keep the audio so it can be retried instead of spoken again.
-                    var kept = false
-                    if !(error is CancellationError) { kept = retainFailedAudio(batch) }
-                    let reason = lastCloudFailure.map { " (\($0))" } ?? ""
-                    let failure = retention == .transient
-                        ? "Transcription failed\(reason). Audio was not retained; record the command again."
-                        : AudioOutbox.shared.problem ?? "Transcription failed\(reason) or exceeded a limit; no final transcript was produced"
+                    let kept = saveTimedOutAudio(generation)
+                    let reason = ((error as? PreparationFailure)?.reason).map { " (\($0))" } ?? ""
+                    let failure = (recoveryOutbox ?? .shared).problem ?? "Transcription failed\(reason). Recording was not saved."
                     fail(generation, kept ? "Transcription failed\(reason); the recording is kept for 10 minutes. Retry it from the panel." : failure)
                 }
             }
         }
     }
-    // Command audio must never enter ordinary dictation recovery.
-    func retainFailedAudio(_ batch: AudioBatch, outbox: AudioOutbox = .shared) -> Bool {
-        guard retention == .recoverable, let (wav, lease) = try? NativeAudio.wav(batch) else { return false }
+    func saveTimedOutAudio(_ generation: UInt64) -> Bool {
+        guard admitted == generation, let batch = pendingAudio else { return false }
+        pendingAudio = nil
+        return retainFailedAudio(batch)
+    }
+    func retainFailedAudio(_ batch: AudioBatch, outbox: AudioOutbox? = nil) -> Bool {
+        guard let (wav, lease) = try? NativeAudio.wav(batch) else {
+            batch.checkpoint?.releaseForRecovery()
+            return false
+        }
         defer { withExtendedLifetime(lease) {} }
-        return outbox.save(wav, configuration: activeRecoveryConfiguration) != nil
+        // One identity survives a crash between index commit and PCM removal.
+        savedRecording = (outbox ?? recoveryOutbox ?? .shared).save(wav, configuration: activeRecoveryConfiguration,
+                                                                    checkpointID: batch.checkpoint?.id)
+        guard savedRecording != nil else {
+            batch.checkpoint?.releaseForRecovery()
+            return false
+        }
+        batch.checkpoint?.discard()
+        return true
     }
-    // Tries each planned engine in order. A cloud failure (network, status,
-    // timeout, missing key) falls back to installed on-device speech.
-    private func recognize(_ batch: AudioBatch, id: UInt64, selected: SpeechBackend) async throws -> String {
-        let (availability, _) = selected == .apple && analyzer != nil
-            ? (Availability(frameworkAvailable: true, localeSupported: true, assetsInstalled: true,
-                            microphone: .authorized, speech: .authorized), nil)
-            : await inspectApple()
-        let appleReady = availability.assetsInstalled && speechStatus() == .authorized
-        var lastError: Error = CancellationError()
-        let cloudReady = speechCredentialReady
-        var fallback: String? = selected == .cloud && !cloudReady ? "Speech provider not set up" : nil
-        lastCloudFailure = fallback; cloudBackupNote = nil; scribeBackupFailure = nil
+    private func recognize(_ batch: AudioBatch, id: UInt64) async throws -> String {
+        guard valid(id), speechStatus() == .authorized else { throw AudioFailure.device }
         let began = ProcessInfo.processInfo.systemUptime
-        for engine in RecognitionPlan.engines(selected: selected, cloudKey: cloudReady, appleReady: appleReady) {
-            guard valid(id) else { throw CancellationError() }
-            do {
-                let text = engine == .cloud ? try await recognizeCloud(batch, id: id)
-                                            : try await recognizeAppleOnDemand(batch, id: id)
-                lastEngine = engine
-                lastSpeechMillis = Int((ProcessInfo.processInfo.systemUptime - began) * 1000)
-                lastFallbackReason = fallback ?? cloudBackupNote
-                return text
-            } catch {
-                lastError = error
-                if engine == .cloud {
-                    fallback = Self.describe(error) + (scribeBackupFailure.map { "; ElevenLabs Scribe backup also failed: \($0)" } ?? "")
-                    lastCloudFailure = fallback
-                }
-            }
-        }
-        throw lastError
-    }
-    private func recognizeAppleOnDemand(_ source: AudioBatch, id: UInt64) async throws -> String {
-        if analyzer == nil {
-            let (_, inspected) = await inspectApple()
-            guard valid(id), let module = inspected,
-                  let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
-                  valid(id) else { throw CancellationError() }
-            let analyzer = SpeechAnalyzer(modules: [module])
-            self.analyzer = analyzer; transcriber = module; providerFormat = format
-            do {
-                try await analyzer.prepareToAnalyze(in: format)
-            } catch {
-                retireAnalyzer(analyzer)
-                throw error
-            }
-            guard valid(id) else {
-                retireAnalyzer(analyzer)
-                throw CancellationError()
-            }
-        }
-        return try await recognizeApple(source, id: id)
+        let text = try await recognizeApple(batch, id: id)
+        lastEngine = .apple
+        lastSpeechMillis = Int((ProcessInfo.processInfo.systemUptime - began) * 1000)
+        return text
     }
     private func recognizeApple(_ source: AudioBatch, id: UInt64) async throws -> String {
-        guard valid(id), let analyzer, let transcriber, let providerFormat else { throw CancellationError() }
-        var attempt = UsageEvent(recordingID: cleanupContext.recordingID, provider: "apple-local", model: "apple-speech", operation: .speech, charge: 0)
-        usage?(attempt)
-        defer { if attempt.outcome == .interrupted { attempt.outcome = Task.isCancelled ? .cancelled : .failed }; usage?(attempt) }
-        let text = try await BatchSpeechRecognition.transcribe(source, analyzer: analyzer,
-            transcriber: transcriber, format: providerFormat)
+        guard valid(id), let analyzer else { throw CancellationError() }
+        if let input = liveInput, liveStarted, input.covers(source.frames),
+           let text = await analyzer.liveResult(within: liveFinishLimit), valid(id), input.drained(source.frames),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return text
+        }
         guard valid(id) else { throw CancellationError() }
-        attempt.outcome = .succeeded
+        liveInput = nil
+        let text = try await analyzer.transcribe(source)
+        guard valid(id) else { throw CancellationError() }
         return text
     }
 
-    private func recognizeCloud(_ batch: AudioBatch, id: UInt64) async throws -> String {
-        if let config = activeRecoveryConfiguration, config.engine == .cloud { cloud.transcriptionModel = config.speechModel }
-        if elevenLabsDirect {
-            guard valid(id), let key = elevenLabsKey else { throw CancellationError() }
-            scribe.model = activeRecoveryConfiguration.map { ScribeSpeech.model($0.speechModel) } ?? scribeModel
-            let text = try await scribe.transcribe(batch, key: key, keyterms: activeKeyterms)
-            lastSpeechCost = nil; lastSpeechModel = ScribeSpeech.id(scribe.lastModel)
-            return text
-        }
-        guard valid(id), let key = cloudKey else { throw CancellationError() }
-        let began = ProcessInfo.processInfo.systemUptime
-        let result: CloudSpeech.Result
-        do {
-            result = try await cloud.transcribe(batch, key: key, keyterms: activeKeyterms, oneStep: cleanupContext.oneStep, model: effectiveSpeechModel)
-        } catch {
-            // Every OpenRouter model refused quickly: ElevenLabs Scribe, when its key is saved,
-            // gets the same audio while on-device speech still fits the deadline.
-            guard let scribeKey = backupScribeKey, valid(id), Self.scribeBacksUp(error, oneStep: cleanupContext.oneStep,
-                  elapsed: ProcessInfo.processInfo.systemUptime - began) else { throw error }
-            scribe.timeout = CloudSpeech.requestTimeout - (ProcessInfo.processInfo.systemUptime - began)
-            defer { scribe.timeout = CloudSpeech.requestTimeout }
-            let text: String
-            scribe.model = scribeModel
-            do { text = try await scribe.transcribe(batch, key: scribeKey, keyterms: activeKeyterms) }
-            catch let backup {
-                // The audio already went to ElevenLabs, so say so; OpenRouter's reason stays first.
-                scribeBackupFailure = Self.describe(backup)
-                throw error
-            }
-            lastSpeechCost = nil; lastSpeechModel = ScribeSpeech.id(scribe.lastModel)
-            cloudBackupNote = "\(Self.describe(error)); ElevenLabs Scribe transcribed it (standard retention)"
-            return text
-        }
-        lastSpeechCost = result.costUSD
-        lastSpeechModel = cleanupContext.oneStep ? CloudSpeech.oneStepModel : result.model ?? effectiveSpeechModel
-        return result.text
-    }
-    // Keep billing facts before deciding whether this result can still be delivered.
+    // Delivery still requires the current generation after an asynchronous polish pass.
     func finishRecognized(_ recognized: Facts, context: CleanupContext, budget: TimeInterval,
                           isCurrent: () -> Bool) async -> String? {
         var facts = recognized
         facts.dictionaryCorrections = context.vocabulary?.appliedCorrections(in: facts.raw) ?? []
-        if isCurrent(), !facts.raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let cleanup {
-            // Only an on-device fallback skips AI cleanup; a cloud backup (Scribe) still gets it.
-            facts.cleanup = await cleanup(facts.raw, budget, facts.fallback != nil && facts.engine != .cloud, context)
+        if isCurrent() {
+            event?(.recognizedSpeech(facts.generation, facts.raw, context.vocabulary ?? Vocabulary(terms: []),
+                                     language: facts.language, spokenBreaks: context.spokenBreaks))
         }
-        lastFacts = retention == .recoverable ? facts : nil
+        if isCurrent(), !facts.raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let cleanup {
+            var context = context
+            context.language = facts.language
+            facts.cleanup = await cleanup(facts.raw, budget, context)
+        }
+        lastFacts = facts
         recordedFacts?(facts)
         guard isCurrent() else { return nil }
         return facts.cleanup?.text ?? facts.raw
     }
-    // A short, text-free reason for the log: never the response body.
-    private static func describe(_ error: Error) -> String {
-        switch error {
-        case let failure as URLError where failure.code == .timedOut: "Speech provider timed out"
-        case is URLError: "Speech provider network error"
-        case CloudFailure.accountingUnavailable: "Usage could not be saved. Open Usage & budget before retrying."
-        case let CloudFailure.status(code):
-            code == 401 ? "Speech provider key rejected (HTTP 401)" : code == 402 ? "Speech provider credit required (HTTP 402)"
-                : code == 429 ? "Speech provider rate limited (HTTP 429)" : "Speech provider returned HTTP \(code)"
-        case AudioFailure.conversion: "Speech provider returned an unreadable reply"
-        case AudioFailure.limit: "Speech provider response too large"
-        default: "Speech provider failed"
-        }
-    }
     private func fail(_ id: UInt64, _ message: String) {
         guard admitted == id else { return }
+        running = false
         audioHighWater = audio.budget.highWater
         event?(.recognitionFailed(id, message))
     }
-    func close(_ generation: UInt64) {
+    // Policy closes the adapter before the same pump submits history.
+    private var handoff: (generation: UInt64, spool: RecordingSpool)?
+    func takeCheckpoint(for generation: UInt64) -> RecordingSpool? {
+        guard handoff?.generation == generation else { return nil }
+        defer { handoff = nil }
+        return handoff?.spool
+    }
+
+    func close(_ generation: UInt64, keepingForHistory: Bool = false) {
         guard admitted == generation else { return }
-        admitted = nil
         running = false
+        if let checkpoint = pendingAudio?.checkpoint {
+            if keepingForHistory { handoff = (generation, checkpoint) }
+            else { checkpoint.discard() }
+        }
+        admitted = nil
+        activeRecoveryConfiguration = nil
+        preparationFailure = nil
+        liveInput?.finish()
+        liveInput = nil
+        liveStarted = false
+        pendingAudio = nil
         preview.end()
         // Retain owners until their SDK operation actually returns. A canceled
         // Task is not proof that Apple's non-cancellable work has finished.
         startupTask?.cancel()
         recognitionTask?.cancel()
-        cloud.cancel(); scribe.cancel()
         audioHighWater = max(audioHighWater, audio.budget.highWater)
         audio.close()
         if let analyzer {
             retireAnalyzer(analyzer)
         }
-        analyzer = nil; transcriber = nil; providerFormat = nil
+        analyzer = nil
     }
     func shutdown() {
         stopped = true
-        authorizationPending = false
-        credentialWatchdog?.cancel(); credentialWatchdog = nil
-        credentialTask?.cancel()
         if let admitted { close(admitted) }
-        discoveryTask?.cancel(); discoveryTask = nil
         event = nil; updated = nil
-        selectedCloudKey = nil; elevenLabsKey = nil
-        scribeCredentialWatchdog?.cancel(); scribeCredentialWatchdog = nil
-        scribeCredentialTask?.cancel()
-        backupScribeRead?.cancel(); backupScribeRead = nil; backupScribeKey = nil
     }
     var permissionsRevoked: Bool {
-        microphoneStatus() == .denied || (backend == .apple && speechStatus() == .denied)
+        microphoneStatus() == .denied || speechStatus() == .denied
     }
 }

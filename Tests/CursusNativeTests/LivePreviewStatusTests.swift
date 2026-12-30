@@ -1,5 +1,6 @@
 import AppKit
 import Speech
+import CursusCore
 import Testing
 @testable import CursusVox
 
@@ -19,6 +20,7 @@ import Testing
 @MainActor @Test func unavailablePreviewShowsAReasonWithoutReplacingHeardWords() {
     _ = NSApplication.shared
     let pill = RecordingPill()
+    pill.orderPanel = { _ in }
     pill.reduceMotion = { true }
     defer { pill.hide() }
     pill.show(.listening, now: 0)
@@ -37,6 +39,7 @@ import Testing
     let screens = NSScreen.screens
     try #require(!screens.isEmpty)
     let pill = RecordingPill()
+    pill.orderPanel = { _ in }
     pill.reduceMotion = { true }
     defer { pill.hide() }
     pill.show(.listening, now: 0)

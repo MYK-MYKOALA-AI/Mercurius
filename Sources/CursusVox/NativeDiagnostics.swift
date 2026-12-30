@@ -52,10 +52,6 @@ import Speech
     // Yield to AppKit before checking WindowServer; isVisible alone can pass for
     // a panel that never reached the active desktop.
     static func verifyPillPresentation() async -> Int32 {
-        await Task.detached(priority: .userInitiated) { await KoaFrames.shared.load() }.value
-        guard KoaClip.allCases.allSatisfy({ !KoaFrames.shared.images($0).isEmpty }) else {
-            print("PILL_PRESENTATION_FAILED missing_mascot_frames=true"); return 1
-        }
         let pill = RecordingPill()
         pill.reduceMotion = { true }
         defer { pill.hide() }

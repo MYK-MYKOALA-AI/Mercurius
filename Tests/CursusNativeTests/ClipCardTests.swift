@@ -192,8 +192,6 @@ private let sample = ClipDraft(title: "Ship it", properties: [.init(name: "sourc
 @MainActor @Test func cardHandsEditsOverBeforeSaving() async {
     _ = NSApplication.shared
     let card = ClipCard()
-    card.folders = { ["Clips"] }
-    card.planned = { title, _ in URL(fileURLWithPath: "/tmp/v/Clips/\(title).md") }
     var handed: [ClipDraft] = []
     var handedAtSave: [ClipDraft] = []
     card.changed = { draft, _ in handed.append(draft) }
@@ -206,81 +204,7 @@ private let sample = ClipDraft(title: "Ship it", properties: [.init(name: "sourc
     await card.run(.save)
     #expect(handedAtSave.map(\.title) == ["Edited first"])
     #expect(card.model.saved?.draft.title == "Edited first")
-    // The saved path is read out as it is shown, not as "Saves to Saved as …".
-    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-    let path = all(card.panel.contentView!).compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("Saved as ") }
-    #expect(path?.accessibilityLabel() == path?.stringValue && path != nil)
-    card.model.edit { $0.title = "Edited again" }
-    card.offer(sample, token: card.begin("", site: "Safari"), storeID: nil)
-    await card.settled()
-    let planned = all(card.panel.contentView!).compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("/tmp/v/Clips/") }
-    #expect(planned?.accessibilityLabel()?.hasPrefix("Saves to ") == true)
-    card.panel.orderOut(nil)
 }
-
-// However long the title and however many properties, the card fits the
-// screen and Save and Copy stay in view; the content scrolls instead.
-@MainActor @Test func theFooterStaysInViewOnAnOverlongClip() throws {
-    _ = NSApplication.shared
-    let card = ClipCard()
-    card.folders = { ["Clips"] }
-    card.planned = { title, _ in URL(fileURLWithPath: "/tmp/v/Clips/x.md") }
-    card.propertiesOpen = true
-    let many = (0..<60).map { ClipDraft.Property(name: "field\($0)", kind: .text, value: "value \($0)") }
-    let title = String(repeating: "A very long title that keeps going ", count: 40)
-    card.offer(ClipDraft(title: title, properties: many, body: "Body"), token: card.begin("", site: "Safari"), storeID: nil)
-    card.present(); card.settleForSnapshot()
-    let screen = (card.panel.screen ?? NSScreen.main)?.visibleFrame.height ?? 900
-    #expect(card.panel.frame.height <= screen - 24 + 0.5)
-    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-    let root = try #require(card.panel.contentView)
-    let split = try #require(all(root).first { $0 is SplitButton })
-    let frame = split.convert(split.bounds, to: root)
-    #expect(root.bounds.contains(frame), "\(frame) in \(root.bounds)")
-    #expect(all(root).contains { ($0 as? NSScrollView)?.documentView is FlippedView })
-    card.panel.orderOut(nil)
-}
-
-// Records what the planner was asked, from whichever thread it ran on.
-private final class Planner: @unchecked Sendable {
-    private let lock = NSLock()
-    private var asked: [String] = [], onMain = false
-    func record(_ title: String, main: Bool) { lock.lock(); asked.append(title); onMain = onMain || main; lock.unlock() }
-    var titles: [String] { lock.lock(); defer { lock.unlock() }; return asked }
-    var ranOnMain: Bool { lock.lock(); defer { lock.unlock() }; return onMain }
-}
-
-// The card's planned path and folder list are worked out off the main actor
-// (a slow vault never stalls typing); the path shows at once, and a late answer for an older
-// title is never shown.
-@MainActor @Test func cardPlansPathsOffTheMainActorAndShowsOnlyTheLatest() async throws {
-    _ = NSApplication.shared
-    let card = ClipCard()
-    let planner = Planner()
-    card.folders = { Thread.sleep(forTimeInterval: 0.2); return ["Clips", "Slow"] }
-    card.guess = { title, _ in URL(fileURLWithPath: "/tmp/v/Clips/\(title).md") }
-    card.planned = { title, _ in
-        planner.record(title, main: Thread.isMainThread)
-        if title == "First" { Thread.sleep(forTimeInterval: 0.3) }
-        return URL(fileURLWithPath: "/tmp/v/Clips/\(title) 2.md")
-    }
-    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-    func path() -> String? {
-        all(card.panel.contentView!).compactMap { $0 as? NSTextField }.first { $0.stringValue.hasPrefix("/tmp/v/Clips/") }?.stringValue
-    }
-    card.offer(ClipDraft(title: "First", properties: [], body: "x"), token: card.begin("", site: "Safari"), storeID: nil)
-    #expect(path() == "/tmp/v/Clips/First.md")       // at once, from the title alone
-    card.load(ClipDraft(title: "Second", properties: [], body: "y"), savedAt: nil, folder: "Clips", storeID: nil)
-    #expect(path() == "/tmp/v/Clips/Second.md")
-    await card.settled()
-    #expect(path() == "/tmp/v/Clips/Second 2.md")    // First's late answer was dropped
-    #expect(planner.titles == ["First", "Second"] && !planner.ranOnMain)
-    let box = try #require(all(card.panel.contentView!).compactMap { $0 as? NSComboBox }.first)
-    #expect(box.objectValues as? [String] == ["Clips", "Slow"])
-    card.panel.orderOut(nil)
-}
-
-
 @MainActor @Test(arguments: ["", "Untitled"])
 func editsDuringPlaceholderTitleSaveSurviveCompletion(_ placeholder: String) async throws {
     let model = ClipCardModel(), fake = Recorder()

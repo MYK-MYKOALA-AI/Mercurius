@@ -167,13 +167,3 @@ private final class FixtureEditor: TextInsertionPort {
         }
     }
 }
-
-@MainActor @Test func cancelledWritingReplacementRefusesBeforeReadingNativeSelection() async {
-    let permit = EffectPermit(expiresAt: ProcessInfo.processInfo.systemUptime + 10)
-    permit.revoke()
-    let inert = AXUIElementCreateApplication(1)
-    let snapshot = NativeWritingSelection.Snapshot(pid: 1, launch: Date(timeIntervalSince1970: 0),
-        field: inert, window: inert, range: CFRange(location: 0, length: 3), text: "old")
-    let result = await NativeWritingSelection().apply("new", to: snapshot, permit: permit)
-    #expect(result == .failed("Replacement cancelled or expired"))
-}

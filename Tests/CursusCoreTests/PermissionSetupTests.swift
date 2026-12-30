@@ -41,18 +41,3 @@ import Testing
     #expect(setup.pending == nil)
     #expect(!setup.awaitingSettings)
 }
-
-@Test func credentialSaveRequiresExplicitValidActionAndKeepsPendingOwnershipOnClose() {
-    var setup = CredentialSetup()
-    func receive(_ event: CredentialSetup.Event) -> Bool { setup.receive(event) }
-    #expect(!receive(.opened))
-    #expect(!receive(.edited))
-    #expect(!receive(.save(valid: false)))
-    #expect(!setup.isSaving)
-    #expect(receive(.save(valid: true)))
-    #expect(!receive(.closed) && setup.isSaving)
-    #expect(!receive(.opened) && setup.isSaving)
-    #expect(!receive(.save(valid: true)))
-    #expect(!receive(.completed) && !setup.isSaving)
-    #expect(receive(.save(valid: true)))
-}

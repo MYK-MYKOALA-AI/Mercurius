@@ -77,7 +77,7 @@ final class SafeFolder: @unchecked Sendable {   // the descriptor is fixed for t
     // the file really has now (F_GETPATH on its descriptor) before it is kept. A file that can't
     // be written whole, doesn't read back the same, or isn't accepted is removed again. Returns
     // that path, so the caller only ever reports the file that was written.
-    func create(_ name: String, data: Data, mode: mode_t = 0o600, accept: (URL) -> Bool = { _ in true }) throws -> URL {
+    func create(_ name: String, data: Data, mode: mode_t = 0o600, modifiedAt: Date? = nil, accept: (URL) -> Bool = { _ in true }) throws -> URL {
         guard Self.plain(name) else { throw Problem.system(EINVAL) }
         let file = openat(fd, name, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode)
         guard file >= 0 else {
@@ -90,6 +90,12 @@ final class SafeFolder: @unchecked Sendable {   // the descriptor is fixed for t
             close(file)
         }
         if let code = Self.writeAll(file, data) { throw Problem.system(code) }
+        if let modifiedAt {
+            // Retain the original expiry even if the outbox index is damaged.
+            let seconds = modifiedAt.timeIntervalSince1970
+            let stamp = timeval(tv_sec: Int(seconds), tv_usec: Int32((seconds - floor(seconds)) * 1e6))
+            guard futimes(file, [stamp, stamp]) == 0 else { throw Problem.system(errno) }
+        }
         if fsync(file) != 0 { throw Problem.system(errno) }
         guard Self.read(file, from: 0, limit: data.count) == data, let path = Self.path(of: file) else { throw Problem.notVerified }
         guard accept(path) else { throw Problem.rejected }
@@ -121,7 +127,7 @@ final class SafeFolder: @unchecked Sendable {   // the descriptor is fixed for t
         Self.plain(name) && unlinkat(fd, name, 0) == 0
     }
     // Removes `name` only while it is still the file open as `file`.
-    @discardableResult private func removeIfSame(_ name: String, as file: Int32) -> Bool {
+    @discardableResult func removeIfSame(_ name: String, as file: Int32) -> Bool {
         var open = stat(), here = stat()
         guard fstat(file, &open) == 0, fstatat(fd, name, &here, AT_SYMLINK_NOFOLLOW) == 0,
               open.st_dev == here.st_dev, open.st_ino == here.st_ino else { return false }

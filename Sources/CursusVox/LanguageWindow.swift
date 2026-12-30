@@ -6,7 +6,7 @@ import Speech
 @MainActor enum SpeechLanguageStore {
     private static var defaults: UserDefaults { .standard }
     static var choice: SpeechLanguageChoice {
-        get { SpeechLanguageChoice(chosen: defaults.stringArray(forKey: "speechLanguages") ?? [], active: defaults.string(forKey: "speechLanguage")) }
+        get { MacPreferences(defaults: defaults).languages }
         set {
             defaults.set(newValue.chosen, forKey: "speechLanguages")
             if let active = newValue.active { defaults.set(active, forKey: "speechLanguage") } else { defaults.removeObject(forKey: "speechLanguage") }
@@ -53,19 +53,19 @@ import Speech
         // No request also means nothing to fetch, so ask Apple whether it's really ready.
         guard await AssetInventory.status(forModules: [module]) == .installed else { throw CocoaError(.featureUnsupported) }
     }
-    // After launch, so a language chosen earlier is ready again. Does nothing if none were chosen.
-    static func prepareChosen() async {
-        for id in choice.chosen { try? await install(id) }
-    }
 }
 
 @MainActor final class LanguageWindow {
-    private let panel = FeatureWindow(title: "Speech languages")
+    let panel = FeatureWindow(title: "Speech languages")
     private var pending = SpeechLanguageChoice()
     private var boxes: [String: NSButton] = [:]
     private let active = NSPopUpButton()
     private let status = NSTextField(wrappingLabelWithString: "")
+    private lazy var installButton = ActionButton(title: "Install and use") { [weak self] in
+        Task { await self?.apply() }
+    }
     private var working = false
+    private var latestBuild = UUID()
     var changed: (() -> Void)?
 
     func show() {
@@ -74,12 +74,19 @@ import Speech
         guard !working else { return }
         Task { await build() }
     }
-    private func build() async {
+    func build(locales: () async -> [String] = { await SpeechTranscriber.supportedLocales.map(\.identifier) },
+               selection: () -> SpeechLanguageChoice = { SpeechLanguageStore.choice }) async {
+        guard !working else { return }
+        let buildID = UUID(); latestBuild = buildID
         panel.clear(); boxes = [:]
-        panel.text("Which languages do you speak? Only the ones you tick are installed. They run on this Mac, and you can change them any time.")
-        let supported = await SpeechTranscriber.supportedLocales.map(\.identifier)
-        guard !supported.isEmpty else { panel.text("On-device speech isn't available on this Mac."); return }
-        pending = SpeechLanguageStore.choice
+        let heading = panel.text("Speech languages")
+        heading.font = .systemFont(ofSize: 17, weight: .semibold)
+        let description = panel.text("Choose up to \(SpeechLanguageChoice.limit) languages to use on this Mac.")
+        description.textColor = .secondaryLabelColor
+        let supported = await locales()
+        guard buildID == latestBuild, !Task.isCancelled, !working else { return }
+        guard !supported.isEmpty else { panel.text("On-device speech isn't available on this Mac."); panel.fitContent(); return }
+        pending = selection()
         if pending.chosen.isEmpty, let suggested = SpeechLanguageChoice.suggested(preferred: SpeechLanguageStore.preferred, supported: supported) {
             pending.toggle(suggested)
         }
@@ -87,19 +94,38 @@ import Speech
             let ta = pending.chosen.contains(a), tb = pending.chosen.contains(b)
             return ta != tb ? ta : SpeechLanguageStore.name(a).localizedCaseInsensitiveCompare(SpeechLanguageStore.name(b)) == .orderedAscending
         }
-        panel.button("Install and use") { [weak self] in Task { await self?.apply() } }
-        status.font = .systemFont(ofSize: 12); status.textColor = .secondaryLabelColor
-        panel.stack.addArrangedSubview(status)
-        let speak = NSStackView(views: [NSTextField(labelWithString: "Dictate in"), active]); speak.orientation = .horizontal
-        active.target = self; active.action = #selector(activeChanged); active.setAccessibilityLabel("Language to dictate in")
-        panel.stack.addArrangedSubview(speak)
         for id in order {
             let box = NSButton(checkboxWithTitle: SpeechLanguageStore.name(id), target: self, action: #selector(toggled(_:)))
             box.identifier = NSUserInterfaceItemIdentifier(id)
             box.state = pending.chosen.contains(id) ? .on : .off
             boxes[id] = box; panel.stack.addArrangedSubview(box)
         }
+        let divider = NSBox()
+        divider.boxType = .separator
+        panel.stack.addArrangedSubview(divider)
+        divider.widthAnchor.constraint(equalTo: panel.stack.widthAnchor).isActive = true
+        let speak = NSStackView(views: [NSTextField(labelWithString: "Dictate in"), NSView(), active])
+        speak.orientation = .horizontal
+        active.target = self; active.action = #selector(activeChanged)
+        active.setAccessibilityLabel("Language to dictate in")
+        panel.stack.addArrangedSubview(speak)
+        speak.widthAnchor.constraint(equalTo: panel.stack.widthAnchor).isActive = true
+        status.font = .systemFont(ofSize: 12); status.textColor = .secondaryLabelColor
+        status.preferredMaxLayoutWidth = 354
+        panel.stack.addArrangedSubview(status)
+        installButton.keyEquivalent = "\r"
+        installButton.controlSize = .large
+        installButton.bezelColor = NSColor(srgbRed: 149/255, green: 62/255, blue: 38/255, alpha: 1)
+        panel.stack.addArrangedSubview(installButton)
         refresh()
+        panel.fitContent()
+    }
+    private func showStatus(_ message: String) {
+        let wasHidden = status.isHidden
+        let height = status.fittingSize.height
+        status.stringValue = message
+        status.isHidden = message.isEmpty
+        if wasHidden != status.isHidden || height != status.fittingSize.height { panel.fitContent() }
     }
     private func refresh() {
         active.removeAllItems()
@@ -110,8 +136,9 @@ import Speech
         let full = pending.chosen.count >= SpeechLanguageChoice.limit
         for (id, box) in boxes { box.isEnabled = !working && (!full || pending.chosen.contains(id)) }
         active.isEnabled = !working && pending.chosen.count > 1
+        installButton.isEnabled = !working && !pending.chosen.isEmpty
         if !working {
-            status.stringValue = full ? "That's the limit of \(SpeechLanguageChoice.limit) languages." : pending.chosen.isEmpty ? "Tick at least one language." : ""
+            showStatus(full ? "That's the limit of \(SpeechLanguageChoice.limit) languages." : pending.chosen.isEmpty ? "Tick at least one language." : "")
         }
     }
     @objc private func toggled(_ sender: NSButton) {
@@ -129,23 +156,23 @@ import Speech
         var failed: [String] = []
         for id in target.chosen {
             let name = SpeechLanguageStore.name(id)
-            status.stringValue = "Getting \(name) ready…"
+            showStatus("Getting \(name) ready…")
             do {
                 try await SpeechLanguageStore.install(id) { [weak self] fraction in
-                    self?.status.stringValue = "Getting \(name) ready, about \(Int(fraction * 100))%"
+                    self?.showStatus("Getting \(name) ready, about \(Int(fraction * 100))%")
                 }
             } catch { failed.append(name) }
         }
         // The result is set after refresh(), which would otherwise wipe it.
         guard failed.isEmpty else {
             working = false; refresh()
-            status.stringValue = "Couldn't install \(failed.joined(separator: ", ")). Check your connection and try again."
+            showStatus("Couldn't install \(failed.joined(separator: ", ")). Check your connection and try again.")
             return
         }
         for id in removed { _ = await AssetInventory.release(reservedLocale: Locale(identifier: id)) }
         SpeechLanguageStore.choice = target
         changed?()
         working = false; refresh()
-        status.stringValue = "Ready."
+        showStatus("Ready.")
     }
 }

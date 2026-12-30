@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import unittest
 
 WEB = Path(__file__).resolve().parents[2] / 'apps/web'
@@ -146,6 +148,30 @@ class VisitCounter(unittest.TestCase):
 
 
 class SitePages(unittest.TestCase):
+    def test_macos_setup_and_optional_service_disclosures(self):
+        root = WEB.parents[1]
+        for path in (root / 'README.md', WEB / 'index.html'):
+            with self.subTest(file=path.name):
+                text = ' '.join(path.read_text().split())
+                for label in ('Speech Recognition', 'Input Monitoring', 'Accessibility',
+                              'Apple Development', 'Developer ID Application', 'sh scripts/install.sh'):
+                    self.assertIn(label, text)
+        for path in (root / 'README.md', root / 'SECURITY.md'):
+            with self.subTest(file=path.name):
+                for disclosure in ('Google', 'YouTube', 'Settings → Online clips', 'Not now', 'seven days'):
+                    self.assertIn(disclosure, path.read_text())
+        html = ' '.join((WEB / 'index.html').read_text().split())
+        self.assertNotIn('noindex', html.lower())
+        self.assertIn('noindex', (WEB / '404.html').read_text().lower())
+        archive = 'https://github.com/MYK-MYKOALA-AI/Mercurius/archive/refs/heads/main.zip'
+        self.assertEqual(html.count(archive), 3)
+        self.assertIn(archive, (root / 'README.md').read_text())
+        for page in [html, (root / 'README.md').read_text(), (root / 'apps/desktop/README.md').read_text()]:
+            self.assertNotRegex(page.lower(), r'private (?:preview|source zip|build)|does not yet ship')
+        for disclosure in ('Upgrading from an older Mac build?', 'Keychain', 'on-device rules',
+                           'Settings → Online clips', 'Not now', 'seven days'):
+            self.assertIn(disclosure, html)
+
     def test_csp_allows_only_self_hosted_scripts_and_posthog(self):
         headers = (WEB / '_headers').read_text()
         csp = re.search(r'Content-Security-Policy: (.+)', headers).group(1)
@@ -155,21 +181,131 @@ class SitePages(unittest.TestCase):
         self.assertEqual(directives['script-src'], "'self'")
         self.assertEqual(directives['connect-src'], 'https://us.i.posthog.com/i/v0/e/')
         self.assertNotIn('unsafe', csp)
+        self.assertNotIn('media-src', directives)
+        for kind in ('style', 'font', 'img'):
+            self.assertEqual(directives[kind + '-src'], "'self'")
 
     def test_every_page_loads_only_hashed_self_hosted_files(self):
-        expected = {'index.html': ['assets/visits.js', 'styles.css'], '404.html': ['styles.css']}
-        self.assertEqual(sorted(p.relative_to(WEB).as_posix() for p in WEB.glob('**/*.html')), sorted(expected))
+        expected = {
+            'index.html': ['assets/site.js', 'assets/visits.js', 'styles.css'],
+            '404.html': ['styles.css'],
+        }
+        self.assertEqual(sorted(p.relative_to(WEB).as_posix() for p in WEB.rglob('*.html')), sorted(expected))
         for page, files in expected.items():
             html = (WEB / page).read_text()
             with self.subTest(page=page):
+                self.assertNotRegex(html, r'(?i)<style\b|\s(?:style|on\w+)=|data:|javascript:')
                 for tag in re.findall(r'<script\b[^>]*>', html):
-                    self.assertRegex(tag, r'^<script src="/?assets/visits\.js\?v=[0-9a-f]{8}" defer>$')
+                    self.assertRegex(tag, r'^<script src="assets/(?:site|visits)\.js\?v=[0-9a-f]{8}" defer>$')
+                assets = re.findall(r'(?:href|src)="([^"]+)"', html)
+                loaded = []
+                for url in assets:
+                    if url.startswith(('#', 'https://')) or url == '/':
+                        continue
+                    if page == '404.html':
+                        self.assertTrue(url.startswith('/'))
+                    name, _, version = url.lstrip('/').partition('?v=')
+                    self.assertEqual(hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:8], version, name)
+                    if name.endswith(('.css', '.js')):
+                        loaded.append(name)
+                self.assertEqual(sorted(loaded), files)
                 self.assertNotRegex(html, r'(?:src|href)="(?:https?:)?//[^"]*\.(?:js|css)')
-                prefix = '/' if page == '404.html' else '/?'
-                refs = re.findall(r'(?:src|href)="' + prefix + r'((?:assets/visits\.js|styles\.css))\?v=([0-9a-f]{8})"', html)
-                self.assertEqual(sorted(name for name, _ in refs), files)
-                for name, tag in refs:
-                    self.assertEqual(hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:8], tag, name)
+        css = (WEB / 'styles.css').read_text()
+        for font in ('InstrumentSans', 'PixelifySans'):
+            name = 'assets/fonts/' + font + '.woff2'
+            self.assertIn(name + '?v=' + hashlib.sha256((WEB / name).read_bytes()).hexdigest()[:8], css)
+            self.assertIn('SIL OPEN FONT LICENSE', (WEB / 'assets/fonts' / ('OFL-' + font + '.txt')).read_text())
+
+    def test_static_page_has_all_install_paths_and_a_worked_example(self):
+        html = (WEB / 'index.html').read_text()
+        self.assertNotRegex(html, r'<video|\.mp4|<noscript>')
+        self.assertIn('Which day should Mercury deliver?', html)
+        self.assertFalse(list(WEB.rglob('*.mp4')))
+        self.assertIn('Can we book a meeting for Wednesday this week?', html)
+        self.assertIn('libpulse-dev', html)
+        for command in ('sh scripts/install.sh', 'py -3 apps/desktop/scripts/install.py',
+                        'python3 apps/desktop/scripts/install.py', 'py -3 install.py', 'python3 install.py'):
+            self.assertIn('>' + command + '</code>', html)
+        ids = re.findall(r'\bid="([^"]+)"', html)
+        self.assertEqual(len(ids), len(set(ids)))
+        for anchor in re.findall(r'href="#([^"]+)"', html):
+            self.assertIn(anchor, ids)
+
+    def test_install_default_is_local_and_manually_overridable(self):
+        script = (WEB / 'assets/site.js').read_text()
+        # Exercise the real setup against a minimal browser, without system clipboard access.
+        probe = """
+const vm = require('node:vm');
+const source = require('node:fs').readFileSync(0, 'utf8');
+function check(platform, mobile = false) {
+  const item = (dataset) => ({dataset, setAttribute(k, v) { this[k] = v; },
+      addEventListener(k, v) { this[k] = v; }});
+  const systems = ['mac', 'windows', 'linux'].map(os => item({os}));
+  const modes = ['src', 'pkg'].map(mode => item({mode}));
+  const nodes = {'[data-os]': systems, '[data-mode]': modes, '[data-install]': []};
+  const context = {
+    navigator: {platform, userAgentData: {platform, mobile}},
+    document: {getElementById: () => ({}), querySelectorAll: s => nodes[s], querySelector: () => ({})}
+  };
+  vm.runInNewContext(source.split('setupQuest();')[0], context);
+  const active = () => systems.find(s => s['aria-pressed'] === 'true')?.dataset.os;
+  const initial = active();
+  systems[1].click();
+  modes[1].click();
+  if (active() !== 'windows' || modes[1]['aria-pressed'] !== 'true') throw Error('switch failed');
+  return initial;
+}
+console.log(JSON.stringify([check('Win32'), check('Windows'), check('Linux x86_64'),
+  check('Linux'), check('MacIntel'), check('Android', true), check('')]));
+"""
+        result = subprocess.run(['node', '-e', probe], input=script, text=True,
+                                capture_output=True, check=True)
+        self.assertEqual(json.loads(result.stdout),
+                         ['windows', 'windows', 'linux', 'linux', 'mac', 'mac', 'mac'])
+
+    def test_readme_artwork_and_install_links(self):
+        root = WEB.parents[1]
+        readme = (root / 'README.md').read_text()
+        for os_name in ('mac', 'windows', 'linux'):
+            self.assertIn(f'href="#{os_name}"', readme)
+            self.assertIn(f'### {os_name.title()}\n', readme)
+            self.assertIn(f'assets/go-{os_name}.png', readme)
+        self.assertIn('assets/mercurius-sky.png', readme)
+        for src, alt in re.findall(r'<img src="([^"]+)"[^>]+alt="([^"]*)"', readme):
+            self.assertTrue(alt and (root / src).is_file(), src)
+
+    def test_readme_relative_links(self):
+        root = WEB.parents[1]
+        readme = (root / 'README.md').read_text()
+        for link in re.findall(r'\]\(([^)]+)\)', readme):
+            if link.startswith('https://'):
+                continue
+            file, _, anchor = link.partition('#')
+            target = root / (file or 'README.md')
+            self.assertTrue(target.is_file(), link)
+            if anchor:
+                headings = re.findall(r'^#+ (.+)$', target.read_text(), re.MULTILINE)
+                slugs = [re.sub(r'[^\w -]', '', title.lower()).replace(' ', '-') for title in headings]
+                self.assertIn(anchor, slugs, link)
+
+    def test_export_includes_search_metadata(self):
+        from runpy import run_path
+        export = run_path(str(WEB.parents[1] / 'scripts/export-demo.py'))
+        self.assertTrue({'sitemap.xml', 'robots.txt'}.issubset(export['FILES']))
+        self.assertIn('Sitemap: https://mercurius.mykoala.com.au/sitemap.xml', (WEB / 'robots.txt').read_text())
+        self.assertIn('<loc>https://mercurius.mykoala.com.au/</loc>', (WEB / 'sitemap.xml').read_text())
+
+    def test_demo_export_refuses_missing_and_unapproved_media(self):
+        script = WEB.parents[1] / 'scripts/export-demo.py'
+        with tempfile.TemporaryDirectory() as tmp:
+            for error in ('Missing', 'Unexpected'):
+                result = subprocess.run([sys.executable, script, '--videos', tmp],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, '')
+                for clip in ('tour', 'speed', 'portrait'):
+                    (Path(tmp) / (clip + '.mp4')).write_bytes(b'invalid video')
 
     def test_only_pages_that_say_so_count_visits(self):
         for path in WEB.glob('**/*.html'):

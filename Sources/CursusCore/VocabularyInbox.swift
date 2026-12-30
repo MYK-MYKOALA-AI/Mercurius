@@ -73,7 +73,7 @@ public struct VocabularyInbox: Codable, Equatable, Sendable {
         if approval == .hintAndReplacement, let from = suggestion.from, from.caseInsensitiveCompare(term) != .orderedSame {
             if let existing = rules.first(where: { $0.key.caseInsensitiveCompare(from) == .orderedSame }) {
                 guard existing.value == term else { return nil }
-            } else { rules[from] = term; addedRule = true }
+            } else { rules[from.lowercased()] = term; addedRule = true }
         }
         var change = VocabularyChange(id: UUID(),term: term,from: suggestion.from,addedTerm: added,addedRule: addedRule,revision: revision)
         change.recognitionOnlyBefore = wasRecognitionOnly
@@ -87,7 +87,9 @@ public struct VocabularyInbox: Codable, Equatable, Sendable {
         if let expected = change.recognitionOnlyAfter, recognitionOnly != expected { return nil }
         var rules = replacements
         if change.addedRule, let from = change.from {
-            guard rules[from] == change.term else { return nil }; rules.removeValue(forKey: from)
+            let keys = rules.keys.filter { $0.lowercased() == from.lowercased() }
+            guard keys.count == 1, let key = keys.first, rules[key] == change.term else { return nil }
+            rules.removeValue(forKey: key)
         }
         var words = terms
         if change.addedTerm {

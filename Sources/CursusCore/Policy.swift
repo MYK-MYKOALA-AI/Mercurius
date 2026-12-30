@@ -4,12 +4,17 @@ import Foundation
 // adapters use commit; worker adapters use commitAsync and must revalidate a
 // revocable submission permit immediately before their irreversible operation.
 @MainActor public final class Policy {
-    public nonisolated static let audioLimit = 8 * 1024 * 1024
+    public nonisolated static let audioLimit = RecordingTime.limit * 32_000 + 44
     public nonisolated static let textLimit = 256 * 1024
     public nonisolated static let recoveryLifetime: TimeInterval = 600
     // Shorter held taps are discarded: Fn was used for something else.
     public nonisolated static let minimumHeld: TimeInterval = 0.25
     public nonisolated static let startupLifetime: TimeInterval = 15
+    public nonisolated static let finalizationLifetime: TimeInterval = 15
+    // Same allowance as local file recognition: 15...135 seconds.
+    public nonisolated static func finalizationBudget(captured seconds: TimeInterval) -> TimeInterval {
+        finalizationLifetime + (min(Double(RecordingTime.limit), max(0, seconds)) / 5).rounded(.down)
+    }
     public private(set) var state: State = .idle
     public private(set) var generation: UInt64 = 0
     public private(set) var partialText = ""
@@ -42,16 +47,37 @@ import Foundation
         let copyAtStart: Bool
         var startCounter: Int?
         var captured = false
+        var warned = false
         var captureAt: TimeInterval?
         var stopAt: TimeInterval?
+        var sealedDuration: TimeInterval?
+        var budget: TimeInterval {
+            Policy.finalizationBudget(captured: sealedDuration ?? ((stopAt ?? 0) - (captureAt ?? 0)))
+        }
+        var recognized: (raw: String, vocabulary: Vocabulary, language: String?, spokenBreaks: Bool)?
         var outcomes: [Outcome] = []
     }
     private enum Intent { case autoCopy, autoInsert, manualCopy, manualPaste }
-    private struct Job { let intent: Intent; let recovery: Recovery; var warning: String? = nil; var expectedDestination: Destination? = nil }
+    private struct Job { let intent: Intent; let recovery: Recovery; var warning: String? = nil; var expectedDestination: Destination? = nil; var initialFocus: Context? = nil }
     private var session: Session?
     public init(clock: any PolicyClock) { self.clock = clock }
+    public var recordingTime: RecordingTime? {
+        guard state == .recordingHeld || state == .recordingToggle, let start = session?.captureAt else { return nil }
+        return RecordingTime(elapsed: clock.now - start)
+    }
     public var activeGeneration: UInt64? { session?.id }
     public var isActive: Bool { session != nil }
+
+    // Only an admitted recording can be saved on sleep or lock. A release,
+    // Escape or secure observation can precede the adapter cleanup action.
+    public var interruptibleRecording: UInt64? {
+        guard let session, session.captured, !context.secure else { return nil }
+        switch state {
+        case .recordingHeld where clock.now - session.startupAt < Self.minimumHeld: return nil
+        case .recordingHeld, .recordingToggle, .finalizing: return session.id
+        default: return nil
+        }
+    }
     public var recovery: Recovery? {
         expireRecovery()
         return storedRecovery
@@ -71,9 +97,13 @@ import Foundation
             default: nil
             }
         })
-        for id in generations.sorted() { addOutcome(.deliveryBlocked, id: id) }
+        for id in generations.sorted() {
+            addOutcome(.deliveryBlocked, id: id)
+            actions.append(.manualDeliveryFailed(generation, "Copy or paste cancelled. Choose the text again in Activity."))
+        }
     }
     private func clearRecovery() {
+        guard storedRecovery != nil || !jobs.isEmpty || state == .delivering else { return }
         refuseQueuedRecoveryActions()
         storedRecovery = nil
         jobs.removeAll()
@@ -109,15 +139,18 @@ import Foundation
         guard binding != value else { return }
         if isActive { cancel(reason: "Binding changed") }
         binding = value
-        gestureBlocked = !rearmed
+        let waitForRelease = !rearmed
         setListener(Listener())
+        gestureBlocked = waitForRelease
     }
     public func setListener(_ value: Listener) {
         listener = value
-        if !value.selected {
-            if isActive { cancel(reason: "Global listener unavailable") }
-            status("Shortcuts off")
-        }
+        guard !value.selected else { return }
+        // Nobody can press stop any more, so finish with what was said. Work past
+        // capture needs no shortcut and carries on.
+        stop()
+        forgetGesture()
+        if !isActive { status("Shortcuts off") }
     }
     public static func validateBinding(_ value: String) -> Bool {
         value == Binding.fn.rawValue || value == Binding.controlOption.rawValue
@@ -131,14 +164,34 @@ import Foundation
     private func latchHeldGesture(_ mode: Mode) {
         if mode == .held && !rearmed { gestureBlocked = true }
     }
-    @discardableResult public func key(_ event: KeyEvent, context newContext: Context) -> Bool {
+    private func forgetGesture() {
+        fn = false
+        control = false
+        option = false
+        consumedSpace = false
+        gestureBlocked = false
+    }
+    private func competingShortcut() {
+        gestureBlocked = true
+        if state == .startingHeld || state == .recordingHeld {
+            invalidate(clear: false, error: false, reason: "Held chord used by another shortcut")
+        }
+    }
+    @discardableResult public func key(_ event: KeyEvent, context newContext: Context,
+                                       claim: () -> Bool = { true }) -> Bool {
         observe(newContext)
         switch event {
-        case let .flags(f, c, o):
+        case let .flags(f, c, o, commandOrShift):
             let wasHeld = physicalHeld
             fn = f; control = c; option = o
             if rearmed { gestureBlocked = false }
             guard listener.selected else { return false }
+            if physicalHeld && (commandOrShift || (binding == .fn ? c || o : f)) {
+                if state == .recordingHeld, let start = session?.captureAt,
+                   clock.now - start >= Self.minimumHeld { return false }
+                competingShortcut()
+                return false
+            }
             if !wasHeld && physicalHeld && !gestureBlocked {
                 if session?.mode == .toggle { return false }
                 _ = start(mode: .held, context: newContext)
@@ -146,9 +199,18 @@ import Foundation
                 stop()
             }
             return false
+        // `claim` only decides who sees the key. When it comes too late the app in front has
+        // the key as well, but the gesture still counts: a busy moment must not cost speech.
         case let .spaceDown(repeated):
-            if repeated { return consumedSpace }
-            guard !repeated, listener.selected, physicalHeld, !gestureBlocked else { return false }
+            if repeated { return consumedSpace && claim() }
+            guard listener.selected, physicalHeld, !gestureBlocked else { return false }
+            switch state {
+            case .startingHeld, .recordingHeld, .startingToggle, .recordingToggle: break
+            default:
+                status(isActive ? "Busy: start refused" : "Chord refused; release modifiers to rearm")
+                return false
+            }
+            consumedSpace = claim()
             switch state {
             case .startingHeld:
                 session?.mode = .toggle
@@ -156,31 +218,23 @@ import Foundation
             case .recordingHeld:
                 session?.mode = .toggle
                 state = .recordingToggle
-            case .startingToggle, .recordingToggle:
-                stop()
-            default:
-                status(isActive ? "Busy: start refused" : "Chord refused; release modifiers to rearm")
-                return false
+            default: stop()
             }
-            consumedSpace = true
-            return true
+            return consumedSpace
         case .spaceUp:
             let consumed = consumedSpace
             consumedSpace = false
-            return consumed
+            return consumed && claim()
         case .otherKeyDown:
             guard listener.selected, physicalHeld else { return false }
             if session?.mode == .toggle { return false }
-            if session?.mode == .held {
-                if state == .startingHeld { stop() }
-                else { cancel(reason: "Held chord used by another shortcut") }
-            }
-            gestureBlocked = true
+            competingShortcut()
             return false
         case let .escape(repeated):
             guard !repeated, listener.selected, isActive else { return false }
+            let claimed = claim()
             cancel(reason: "Cancelled")
-            return true
+            return claimed
         }
     }
     @discardableResult public func start(mode: Mode = .toggle, context newContext: Context) -> Bool {
@@ -211,12 +265,12 @@ import Foundation
             invalidate(clear: false, error: false, reason: "Stopped before capture began")
         case .recordingHeld where s.mode == .held && clock.now - s.startupAt < Self.minimumHeld:
             // Like a stop before capture: the tap is dropped, the last recovery kept.
-            invalidate(clear: false, error: false, reason: "Too short; hold Fn while you talk")
+            invalidate(clear: false, error: false, reason: "Too short. Hold \(binding.displayName) while you talk.")
         case .recordingHeld, .recordingToggle:
             session?.stopAt = clock.now
             state = .finalizing
             actions.append(.finalizeRequested(s.id, timed: timed))
-            status(timed ? "Timed stop at sixty seconds; finalizing" : "Finalizing")
+            status(timed ? "Ten minutes reached. Finalizing" : "Finalizing")
         default: break
         }
     }
@@ -288,10 +342,13 @@ import Foundation
     }
     public func send(_ event: Event) {
         switch event {
+        case let .inputChanged(id):
+            guard session?.id == id, state == .recordingHeld || state == .recordingToggle else { return }
+            stop()
         case let .captureLimitReached(id):
             guard session?.id == id else { return }
             if state == .recordingHeld || state == .recordingToggle { stop(timed: true) }
-            else if state == .finalizing { status("Timed stop at sixty seconds; finalizing") }
+            else if state == .finalizing { status("Ten minutes reached. Finalizing") }
         case let .observed(value): observe(value)
         case let .interrupted(reason): invalidate(clear: true, error: true, reason: reason)
         case .tick:
@@ -299,11 +356,14 @@ import Foundation
             guard let s = session else { return }
             if (state == .startingHeld || state == .startingToggle), clock.now - s.startupAt >= Self.startupLifetime {
                 invalidate(clear: false, error: true, reason: "Recording setup timed out; check permissions and try again")
-            } else if let stop = s.stopAt, state == .finalizing, clock.now - stop >= 15 {
-                invalidate(clear: false, error: true, reason: "Finalization timed out; incomplete text cleared")
-            } else if let start = s.captureAt,
-                      (state == .recordingHeld || state == .recordingToggle), clock.now - start >= 60 {
-                stop(timed: true)
+            } else if let stop = s.stopAt, state == .finalizing, clock.now - stop >= s.budget {
+                finalizationTimedOut(s)
+            } else if let time = recordingTime {
+                if time.secondsLeft == 0 { stop(timed: true) }
+                else if time.warning && !s.warned {
+                    session?.warned = true
+                    status("One minute left")
+                }
             }
         case let .startClipboardSample(id, counter):
             guard copyEnabled, session?.id == id, session?.copyAtStart == true,
@@ -311,41 +371,74 @@ import Foundation
                   state == .startingHeld || state == .startingToggle else { return }
             session?.startCounter = counter
         case let .startupCompleted(id, value, acquired):
-            guard session?.id == id, state == .startingHeld || state == .startingToggle else {
-                if acquired { actions.append(.closeAdapters(id)) }
-                return
-            }
-            guard let startupAt = session?.startupAt, clock.now - startupAt < Self.startupLifetime else {
-                invalidate(clear: false, error: true, reason: "Recording setup timed out; check permissions and try again")
-                return
-            }
-            availability = value
-            guard value.ready else {
-                invalidate(clear: false, error: true, reason: value.explanation)
-                return
-            }
-            session?.captured = true
-            session?.captureAt = clock.now
-            state = session?.mode == .held ? .recordingHeld : .recordingToggle
-            actions.append(.captureStarted(id))
-            status("Recording locally")
+            startCapture(id, availability: value, acquired: acquired)
+        case let .inputReady(id):
+            startCapture(id, availability: nil, acquired: true)
         case let .partial(id, text):
             guard session?.id == id,
                   state == .recordingHeld || state == .recordingToggle || state == .finalizing else { return }
             if text.utf8.count <= Self.textLimit { partialText = text }
+        case let .audioSealed(id, seconds):
+            guard let s = session, s.id == id, s.sealedDuration == nil, state == .finalizing,
+                  seconds.isFinite, seconds >= 0 else { return }
+            session?.sealedDuration = seconds
+        case let .recognizedSpeech(id, raw, vocabulary, language, spokenBreaks):
+            guard let s = session, s.id == id, state == .finalizing, let stop = s.stopAt,
+                  clock.now - stop < s.budget, raw.utf8.count <= Self.textLimit else { return }
+            session?.recognized = (raw, vocabulary, language, spokenBreaks)
         case let .recognitionFailed(id, reason):
             guard session?.id == id else { return }
             invalidate(clear: false, error: true, reason: reason)
-        case let .final(id, text): receiveFinal(id, text)
+        case let .final(id, text):
+            guard let s = session, s.id == id, s.captured, state == .finalizing else { return }
+            // The final callback can beat a delayed watchdog tick.
+            if let stop = s.stopAt, clock.now - stop >= s.budget {
+                finalizationTimedOut(s)
+            } else {
+                receiveFinal(id, text)
+            }
         }
     }
-    private func receiveFinal(_ id: UInt64, _ text: String) {
-        guard session?.id == id, session?.captured == true, state == .finalizing else { return }
-        // A watchdog also applies when its tick callback was delayed.
-        if let stop = session?.stopAt, clock.now - stop >= 15 {
-            invalidate(clear: false, error: true, reason: "Finalization timed out")
+    private func startCapture(_ id: UInt64, availability value: Availability?, acquired: Bool) {
+        guard session?.id == id, state == .startingHeld || state == .startingToggle else {
+            if acquired { actions.append(.closeAdapters(id)) }
             return
         }
+        guard let startupAt = session?.startupAt, clock.now - startupAt < Self.startupLifetime else {
+            invalidate(clear: false, error: true, reason: "Recording setup timed out; check permissions and try again")
+            return
+        }
+        availability = value
+        if let value, !value.ready {
+            invalidate(clear: false, error: true, reason: value.explanation)
+            return
+        }
+        session?.captured = true
+        session?.captureAt = clock.now
+        state = session?.mode == .held ? .recordingHeld : .recordingToggle
+        actions.append(.captureStarted(id))
+        status("Recording locally")
+    }
+    private func finalizationTimedOut(_ s: Session) {
+        if let recognized = s.recognized {
+            let text = TranscriptCleanup.rules(recognized.raw, vocabulary: recognized.vocabulary, language: recognized.language,
+                                               spokenBreaks: recognized.spokenBreaks)
+            if text.utf8.count <= Self.textLimit, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                receiveFinal(s.id, text)
+                return
+            }
+        }
+        actions.append(.saveTimedOutAudio(s.id))
+        invalidate(clear: false, error: true, reason: "Finalization timed out")
+    }
+    public func reportTimedOutAudio(_ id: UInt64, saved: Bool, problem: String?) {
+        // Invalidation advances the generation once. Never overwrite a newer session's status.
+        guard state == .recoverableError, generation == id &+ 1 else { return }
+        status(saved ? "Finalization timed out. The recording is kept for 10 minutes. Retry it from the panel."
+                     : problem ?? "Finalization timed out. The recording could not be saved for retry.")
+    }
+    private func receiveFinal(_ id: UInt64, _ text: String) {
+        session?.recognized = nil
         actions.append(.closeAdapters(id))
         buffers.removeAll(); queuedAudioBytes = 0; partialText = ""
         if text.utf8.count > Self.textLimit {
@@ -370,7 +463,7 @@ import Foundation
               state == .startingHeld || state == .startingToggle || state == .recordingHeld
               || state == .recordingToggle || state == .finalizing else { return nil }
         guard bytes <= Self.audioLimit - queuedAudioBytes else {
-            invalidate(clear: true, error: true, reason: "Aggregate queued audio exceeds 8 MiB")
+            invalidate(clear: true, error: true, reason: "Aggregate queued audio exceeds the recording limit")
             return nil
         }
         serial += 1
@@ -384,10 +477,13 @@ import Foundation
     public func releaseAudio(_ token: BufferToken) {
         if let bytes = buffers.removeValue(forKey: token) { queuedAudioBytes -= bytes }
     }
-    private func enqueue(_ intent: Intent, _ r: Recovery) {
+    // Only the paired insertion inherits the copy's target. A clipboard
+    // counter is never inherited, even when the destination is unchanged.
+    public func deliveryFocus(for token: CommitToken) -> Context? { jobs[token]?.initialFocus }
+    private func enqueue(_ intent: Intent, _ r: Recovery, focus: Context? = nil) {
         serial += 1
         let token = CommitToken(serial: serial, generation: r.generation)
-        jobs[token] = Job(intent: intent, recovery: r)
+        jobs[token] = Job(intent: intent, recovery: r, initialFocus: focus)
         actions.append(.commitReady(token))
     }
     public func refuseRecovery(expectedGeneration: UInt64, context value: Context) {
@@ -396,27 +492,30 @@ import Foundation
         addOutcome(.deliveryBlocked, id: expectedGeneration)
         status("Recovery destination unavailable")
     }
+    private func manualFailure(_ reason: String) {
+        status(reason)
+        actions.append(.manualDeliveryFailed(generation, reason))
+    }
     @discardableResult public func request(_ action: RecoveryAction, context value: Context, expectedDestination: Destination? = nil) -> CommitToken? {
         let recoveringGeneration = storedRecovery?.generation
         observe(value)
         expireRecovery()
         if value.secure {
             if let recoveringGeneration { addOutcome(.deliveryBlocked, id: recoveringGeneration) }
-            status("Protected destination: recovery action refused"); return nil
+            manualFailure("Protected destination: recovery action refused"); return nil
         }
-        guard let r = storedRecovery else { status("No valid recovery text"); return nil }
-        guard !isActive else { addOutcome(.deliveryBlocked, id: r.generation); status("Busy: recovery action refused"); return nil }
-        if action == .copy && !copyEnabled { addOutcome(.deliveryBlocked, id: r.generation); status("Copy is Off"); return nil }
+        guard let r = storedRecovery else { manualFailure("No valid recovery text"); return nil }
+        guard !isActive else { addOutcome(.deliveryBlocked, id: r.generation); manualFailure("Busy: recovery action refused"); return nil }
+        if action == .copy && !copyEnabled { addOutcome(.deliveryBlocked, id: r.generation); manualFailure("Copy is Off"); return nil }
         serial += 1
         let token = CommitToken(serial: serial, generation: r.generation)
         jobs[token] = Job(intent: action == .copy ? .manualCopy : .manualPaste, recovery: r, expectedDestination: expectedDestination)
         actions.append(.commitReady(token))
         return token
     }
-    // The native caller uses this before obtaining a counter. Copy Off always returns false.
-    // The supplied Context must then be freshly obtained immediately before commit.
-    public func needsClipboardCounter(for token: CommitToken) -> Bool {
-        guard copyEnabled, let job = jobs[token] else { return false }
+    // Sample against the same fresh snapshot that will be passed to commit.
+    public func needsClipboardCounter(for token: CommitToken, context: Context) -> Bool {
+        guard copyEnabled, !context.secure, let job = jobs[token] else { return false }
         switch job.intent {
         case .autoCopy: return true
         case .autoInsert, .manualPaste: return context.destination?.route == .qualifiedClipboard
@@ -434,6 +533,9 @@ import Foundation
         observe(value)
         expireRecovery()
         guard var job = jobs.removeValue(forKey: token) else { return nil }
+        if (job.intent == .autoCopy || job.intent == .manualCopy), !value.secure, value.destination?.qualified == true {
+            job.initialFocus = Context(destination: value.destination)
+        }
         let automatic = job.intent == .autoCopy || job.intent == .autoInsert
         guard let r = storedRecovery, r.generation == token.generation,
               r.receivedAt == job.recovery.receivedAt,
@@ -460,14 +562,18 @@ import Foundation
                     job.warning = "destination classification unavailable"
                     status("Explicit Copy: destination classification unavailable")
                 }
-                effect = .clipboardWrite(token, r.text, expectedCounter: nil)
+                if let target = job.expectedDestination, !target.matchesDelivery(value.destination) { break }
+                effect = .clipboardWrite(token, r.text, expectedCounter: nil, restoreForPaste: job.expectedDestination != nil)
             }
         case .autoInsert, .manualPaste:
-            if !automatic, let expected = job.expectedDestination, value.destination != expected {
+            if !automatic, let expected = job.expectedDestination, !expected.matchesDelivery(value.destination) {
                 status("Recovery destination changed; choose Paste again"); return (job, nil)
             }
             let eligible = automatic ? automaticEligible(value) : value.destination?.qualified == true
             if eligible, let target = value.destination {
+                // Focus may move to a terminal after rules have already expanded
+                // a line break. Keep the recovery text without submitting it.
+                guard target.acceptsLineBreaks || !r.text.contains(where: \.isNewline) else { return (job, nil) }
                 if target.route == .qualifiedAX { effect = .axInsert(token, target, r.text) }
                 else if target.route == .qualifiedClipboard, copyEnabled,
                         let owned = r.ownedClipboardCounter, value.clipboardCounter == owned {
@@ -503,12 +609,24 @@ import Foundation
         }
         let automatic = job.intent == .autoCopy || job.intent == .autoInsert
         if automatic && session?.id == token.generation && state == .delivering {
-            if job.intent == .autoCopy, let current = storedRecovery { enqueue(.autoInsert, current) }
+            if job.intent == .autoCopy, let current = storedRecovery { enqueue(.autoInsert, current, focus: job.initialFocus) }
             else { finishDelivery(blocked: !successful) }
         } else if !automatic {
-            if !successful { addOutcome(.deliveryBlocked, id: token.generation) }
-            let result = successful ? (lastSubmittedOutcome?.label ?? "Recovery action submitted")
-                : "Recovery action blocked; explicit Copy may be required"
+            let pasteAfterCopy = job.intent == .manualCopy && job.expectedDestination != nil
+            if !successful || (pasteAfterCopy && storedRecovery?.ownedClipboardCounter == nil) {
+                addOutcome(.deliveryBlocked, id: token.generation)
+                manualFailure(job.intent == .manualPaste || pasteAfterCopy
+                    ? "Couldn’t paste. Check the destination and try again."
+                    : "Couldn’t copy. Check the clipboard and try again.")
+                return
+            }
+            if pasteAfterCopy {
+                if let next = request(.paste, context: context, expectedDestination: job.expectedDestination) {
+                    jobs[next]?.initialFocus = job.initialFocus
+                }
+                return
+            }
+            let result = lastSubmittedOutcome?.label ?? "Recovery action submitted"
             status(job.warning.map { result + " — " + $0 } ?? result)
         }
     }

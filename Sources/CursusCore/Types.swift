@@ -72,6 +72,7 @@ public struct Destination: Equatable, Sendable {
     public var editable: Bool
     public var route: InsertionRoute
     public var selection: SelectionAnchor?
+    public var acceptsLineBreaks = true
     public init(process: String, window: String, element: String,
                 classification: Classification, enabled: Bool, editable: Bool,
                 route: InsertionRoute, selection: SelectionAnchor? = nil) {
@@ -86,6 +87,15 @@ public struct Destination: Equatable, Sendable {
     }
     public var qualified: Bool {
         classification == .normal && enabled && editable && route != .unavailable
+    }
+    // Cmd-V follows the caret. A different selection could overwrite text,
+    // and direct AX edits still require their exact selection anchor.
+    public func matchesDelivery(_ current: Destination?) -> Bool {
+        guard var current else { return false }
+        if route == .qualifiedClipboard, selection?.length == 0, current.selection?.length == 0 {
+            current.selection = selection
+        }
+        return self == current
     }
     public func sameIdentity(as other: Destination) -> Bool {
         process == other.process && window == other.window && element == other.element
@@ -120,7 +130,7 @@ public struct Listener: Equatable, Sendable {
     }
 }
 public enum KeyEvent: Sendable {
-    case flags(fn: Bool, control: Bool, option: Bool)
+    case flags(fn: Bool, control: Bool, option: Bool, commandOrShift: Bool = false)
     case spaceDown(repeated: Bool), spaceUp, escape(repeated: Bool)
     case otherKeyDown
 }
@@ -137,7 +147,7 @@ public struct BufferToken: Hashable, Sendable {
     public let generation: UInt64
 }
 public enum Effect: Equatable, Sendable {
-    case clipboardWrite(CommitToken, String, expectedCounter: Int?)
+    case clipboardWrite(CommitToken, String, expectedCounter: Int?, restoreForPaste: Bool = false)
     case axInsert(CommitToken, Destination, String)
     case pasteKey(CommitToken, Destination)
 }
@@ -170,6 +180,7 @@ public enum Action: Equatable, Sendable {
     case sampleStartClipboard(UInt64)
     case captureStarted(UInt64)
     case finalizeRequested(UInt64, timed: Bool)
+    case saveTimedOutAudio(UInt64)
     case closeAdapters(UInt64)
     case bufferGranted(BufferToken, bytes: Int)
     case commitReady(CommitToken)
@@ -177,13 +188,18 @@ public enum Action: Equatable, Sendable {
     case outcome(UInt64, Outcome)
     case decision(UInt64, [Outcome])
     case status(String)
+    case manualDeliveryFailed(UInt64, String)
     case recoveryCleared
 }
 public enum Event: Sendable {
+    case inputChanged(UInt64)
     case captureLimitReached(UInt64)
+    case inputReady(UInt64)
     case startupCompleted(UInt64, Availability, acquiredAdapter: Bool)
     case startClipboardSample(UInt64, Int)
     case partial(UInt64, String)
+    case audioSealed(UInt64, seconds: TimeInterval)
+    case recognizedSpeech(UInt64, String, Vocabulary, language: String? = nil, spokenBreaks: Bool = true)
     case final(UInt64, String)
     case recognitionFailed(UInt64, String)
     case observed(Context)

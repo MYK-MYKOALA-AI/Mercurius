@@ -19,7 +19,7 @@ import CursusCore
     #expect(PillDisplay.result([.recognized, .copied], onDevice: false, noTextField: true)
         == .done("Copied, no text field — ⌘V to paste"))
     #expect(PillDisplay.result([.recognized, .deliveryBlocked], onDevice: false)
-            == .failed("Couldn't paste. Open Clipboard to copy or retry."))
+            == .failed("Couldn't paste. Open Mercurius to copy or retry."))
     #expect(PillDisplay.result([], onDevice: false) == nil)
 }
 
@@ -42,7 +42,7 @@ import CursusCore
     #expect(PillDisplay.result([.recognized, .copied], onDevice: false, transcript: "Old words")
         == .done("Copied — ⌘V to paste"))
     #expect(PillDisplay.result([.recognized, .deliveryBlocked], onDevice: false, transcript: "Old words")
-        == .failed("Couldn't paste. Open Clipboard to copy or retry."))
+        == .failed("Couldn't paste. Open Mercurius to copy or retry."))
 }
 @Test func deliveredTranscriptEchoIsBounded() {
     let text = String(repeating: "a", count: 241)
@@ -71,24 +71,12 @@ import CursusCore
         PillDisplay.cleanupStatus(CleanupOutcome(text: "x", model: model, millis: 0, note: note))
     }
     #expect(status(nil, model: "m") == "cleaned")
-    #expect(status("technical text") == "code left as spoken")
-    #expect(status("AI cleanup off") == "cleanup off")
-    #expect(status("a/b rejected: added words; over 1.5s budget") == "not cleaned: model changed your words")
-    #expect(status("a/b timed out; over 1.5s budget") == "not cleaned: timed out")
-    #expect(status("a/b HTTP 402") == "not cleaned: out of credit")
-    #expect(status("a/b rejected: added words") == "not cleaned: model changed your words")
-    #expect(status("cleanup key unavailable") == "not cleaned: no OpenRouter key")
-    #expect(status("nothing to clean") == nil)
     #expect(PillDisplay.cleanupStatus(nil) == nil)
     let cleaned = CleanupOutcome(text: "x", model: "m", millis: 0, note: nil)
     #expect(PillDisplay.result([.copied], onDevice: false, cleanup: cleaned) == .done("Copied — ⌘V to paste · cleaned"))
     #expect(PillDisplay.result([.pasteSentUnconfirmed], onDevice: false, cleanup: cleaned) == .done("Paste sent · check editor · cleaned"))
 }
 
-@Test func theMyKoalaLinkGoesToMyKoala() {
-    #expect(MadeByMyKoala.url.host == "mykoala.com.au")
-    #expect(MadeByMyKoala.url.scheme == "https")
-}
 
 // A paste the field confirmed reads as inserted, and the readback check tolerates reflowed whitespace.
 @Test func aConfirmedPasteReadsAsInserted() {

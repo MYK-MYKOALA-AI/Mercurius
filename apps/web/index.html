@@ -1,88 +1,402 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#963f28">
-  <meta name="description" content="Free, open-source dictation for your Mac. Bring your own keys.">
-  <meta name="referrer" content="no-referrer">
-  <meta property="og:title" content="Mercurius — Open-source dictation. Your own keys.">
-  <meta property="og:description" content="Free, open-source dictation for your Mac. Bring your own keys.">
-  <meta property="og:type" content="website">
-  <meta property="og:url" content="https://mercurius.mykoala.com.au/">
-  <meta property="og:image" content="https://mercurius.mykoala.com.au/assets/mercurius-logo.webp">
-  <link rel="canonical" href="https://mercurius.mykoala.com.au/">
-  <link rel="icon" href="assets/mercurius-logo.webp" type="image/webp">
-  <link rel="preload" href="assets/fonts/cinzel-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="preload" href="assets/fonts/eb-garamond-latin.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=a55349ab">
-  <title>Mercurius — Open-source dictation. Your own keys.</title>
-  <script src="assets/visits.js?v=0bafaa32" defer></script>
-</head>
-<body>
-  <a class="skip" href="#main">Skip to content</a>
-  <div class="opening">
-    <header class="nav wrap">
-      <a class="brand" href="./" aria-label="Mercurius home"><img src="assets/mercurius-logo.webp" alt="" width="48" height="48"><span>Mercurius</span></a>
-      <nav aria-label="Main"><a href="#about">The app</a><a href="#processing">Local &amp; cloud</a><a href="#install">Install</a><a href="https://github.com/MYK-MYKOALA-AI/Mercurius">GitHub <span aria-hidden="true">↗</span></a></nav>
-      <span class="status">Open source</span>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#180f20" />
+    <meta
+      name="description"
+      content="Open-source voice typing for Mac, Windows and Linux. Dictate locally, try a correction and build Mercurius from source."
+    />
+    <meta name="referrer" content="no-referrer" />
+    <meta property="og:title" content="Mercurius — Your voice. Delivered." />
+    <meta
+      property="og:description"
+      content="Open-source voice typing for Mac, Windows and Linux. Dictate locally, try a correction and build Mercurius from source."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://mercurius.mykoala.com.au/" />
+    <meta property="og:image" content="https://mercurius.mykoala.com.au/assets/mercurius-logo.webp" />
+    <link rel="canonical" href="https://mercurius.mykoala.com.au/" />
+    <link rel="icon" href="assets/mercurius-logo.webp?v=304d5f88" type="image/webp" />
+    <title>Mercurius — Voice typing for Mac, Windows and Linux</title>
+    <link rel="preload" href="assets/fonts/PixelifySans.woff2?v=4a5633a0" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="assets/fonts/InstrumentSans.woff2?v=a9e243f6" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="styles.css?v=7042fa1a" />
+    <script src="assets/visits.js?v=0bafaa32" defer></script>
+    <script src="assets/site.js?v=0d76b3f6" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="bound">
+      <a class="brand" href="#top">
+        <img src="assets/mercurius-logo.webp?v=304d5f88" alt="" />
+        Mercurius
+      </a>
+      <nav aria-label="Main">
+        <a class="play" href="#about">Play</a>
+        <a href="#demo">Demos</a>
+        <a href="#processing">Privacy</a>
+        <a class="repo" href="https://github.com/MYK-MYKOALA-AI/Mercurius">GitHub ↗</a>
+      </nav>
     </header>
     <main id="main" tabindex="-1">
-      <section class="hero wrap" aria-labelledby="hero-title">
-        <div class="hero-copy">
-          <p class="eyebrow">Voice dictation / macOS</p>
-          <h1 id="hero-title">A little<br>less typing.</h1>
-          <p class="intro">For the note, the message, the thought<br class="desktop-break"> you’d rather say out loud.</p>
-          <p class="hero-description">Free, open-source dictation for your Mac. Bring your own keys.</p>
-          <a class="button" href="#install">Install on your Mac <span aria-hidden="true">↓</span></a>
-          <div class="hero-note"><p>Independent software.<br>Made by MyKoala, in Australia.</p></div>
-        </div>
-        <figure class="hero-art">
-          <img src="assets/mercury-1528.webp" alt="A 1528 etching of Mercury wearing a winged helmet and holding his messenger’s staff" width="900" height="1456" fetchpriority="high">
-          <figcaption><span>Mercury, the messenger.</span><a href="https://www.metmuseum.org/art/collection/search/399744">Master I.B., 1528 <span aria-hidden="true">↗</span></a></figcaption>
-        </figure>
-      </section>
-      <div class="hero-baseline wrap" aria-hidden="true"><span>Voice → Words</span><span>macOS 26+ &nbsp; / &nbsp; In development</span><span>01 — Mercurius</span></div>
-      <section class="about paper" id="about" aria-labelledby="about-title">
-        <div class="wrap">
-          <div class="section-top"><p class="eyebrow">The app</p><span class="section-index" aria-hidden="true">I</span></div>
-          <div class="about-heading"><h2 id="about-title">Hold a key.<br>Say your piece.</h2><p>Then let go and carry on.<br>Mercurius puts the words into the app you’re using, so you can stay with the thought.</p></div>
-          <div class="features">
-            <article><p class="label">01 / Dictation</p><h3>Write where you work.</h3><p>Notes, emails, messages. Use your dictation shortcut in the app you have open.</p></article>
-            <article><p class="label">02 / Your vocabulary</p><h3>Keep the names right.</h3><p>Add the people, projects and words you use. Save phrases you find yourself repeating.</p></article>
-            <article><p class="label">03 / Optional cleanup</p><h3>Leave the ums behind.</h3><p>Choose whether to tidy filler words and punctuation. Set a writing style for each app.</p></article>
+      <section class="hero">
+        <img
+          class="scene"
+          src="assets/mercury.webp?v=76b659e5"
+          fetchpriority="high"
+          alt="Mercury leaps across the rooftops of Rome with a sealed letter."
+        />
+        <span aria-hidden="true" class="twinkle">✦</span>
+        <span aria-hidden="true" class="twinkle b">✦</span>
+        <span aria-hidden="true" class="twinkle c">✦</span>
+        <div class="bound">
+          <small>
+            Voice typing
+            <span class="midDot">·</span>
+            <span class="desktopNames">Mac / Windows / Linux</span>
+          </small>
+          <h1>
+            Your voice.
+            <br />
+            <span>Delivered.</span>
+          </h1>
+          <p>Hold a key and speak. Release to type your words in the app you’re using.</p>
+          <div class="btns">
+            <a class="btn" href="#install">Install ↓</a>
+            <a class="btn ghost" href="#demo">▶ See demo</a>
+            <a class="questLink" href="#about">Play quest →</a>
           </div>
         </div>
       </section>
-      <section class="processing paper" id="processing" aria-labelledby="processing-title">
-        <div class="wrap processing-grid">
-          <div><p class="eyebrow">Your Mac. Your choice.</p><h2 id="processing-title">Decide where<br>the words go.</h2></div>
-          <div class="processing-copy">
-            <div><h3>On your Mac.</h3><p>On-device speech with AI cleanup switched off keeps your audio and text on your Mac. No per-call API charges.</p></div>
-            <div><h3>Or through a provider.</h3><p>Use your own OpenRouter or ElevenLabs key. Cloud speech sends audio to your selected provider. Dictionary hints go to Grok, Gemini one-step and ElevenLabs. Gemini one-step also receives replacement rules, even with cleanup off. Optional AI cleanup sends your transcript, app name and dictionary to OpenRouter. Provider charges or credits apply.</p></div>
+      <section class="install" id="install">
+        <div class="bound">
+          <div class="space platform-head">
+            <h2>Install Mercurius</h2>
+            <div class="system" hidden role="group" aria-label="Choose your operating system">
+              <button data-os="mac" aria-pressed="false">Mac</button>
+              <button data-os="windows" aria-pressed="false">Windows</button>
+              <button data-os="linux" aria-pressed="false">Linux</button>
+            </div>
+          </div>
+          <div class="modes" role="group" aria-label="Install method" id="modes" hidden>
+            <button data-mode="src" aria-pressed="true">Source ZIP</button>
+            <button data-mode="pkg" aria-pressed="false">App package</button>
+          </div>
+          <div id="platform" aria-live="polite">
+            <div class="instructions" data-install="mac-src">
+              <h3>Mac · Source ZIP</h3>
+              <p class="where">Extract the <a href="https://github.com/MYK-MYKOALA-AI/Mercurius/archive/refs/heads/main.zip">source ZIP</a>. Open Terminal in the folder with README.md.</p>
+              <p class="needs">
+                Apple Silicon · macOS 26+ · Xcode with Swift 6.2+ · Apple Development or Developer ID
+                Application identity
+              </p>
+              <div class="cmd">
+                <code tabindex="0">sh scripts/install.sh</code>
+                <button class="btn" hidden>Copy command</button>
+              </div>
+              <p class="warning">
+                Quit Mercurius first. The default build replaces ~/Applications/Mercurius.app and opens the
+                new copy.
+              </p>
+              <details class="guide">
+                <summary>Mac setup, troubleshooting and updates</summary>
+                <p>
+                  Open Xcode once. Under Settings → Accounts, add your Apple Account. Choose Manage
+                  Certificates → + → Apple Development. For a separate Beta copy use
+                  <code>MERCURIUS_CHANNEL=beta sh scripts/install.sh</code>. Keep the same signing identity and
+                  channel for updates. Allow Microphone, Speech Recognition, Accessibility and Input
+                  Monitoring when needed. Finish setup, focus an editor and hold Fn to talk.
+                </p>
+                <p>
+                  Read the installer before running it as a regular user. If setup stops, fix the reported
+                  problem and retry. To update, quit Mercurius and repeat with a fresh trusted copy.
+                </p>
+              </details>
+            </div>
+            <div class="instructions" data-install="windows-src">
+              <h3>Windows · Source ZIP</h3>
+              <p class="where">
+                Extract the <a href="https://github.com/MYK-MYKOALA-AI/Mercurius/archive/refs/heads/main.zip">source ZIP</a>. Open PowerShell in the folder with README.md.
+              </p>
+              <p class="needs">
+                Windows 10 or 11 x64 · 64-bit Python 3.10+ from python.org with py · Windows PowerShell and
+                Windows Script Host · stable Rust 1.95+ MSVC · C++ Build Tools and Windows SDK
+              </p>
+              <div class="cmd">
+                <code tabindex="0">py -3 apps/desktop/scripts/install.py</code>
+                <button class="btn" hidden>Copy command</button>
+              </div>
+              <p class="warning">
+                Use a regular account. Password fields aren’t detected. Never dictate passwords.
+              </p>
+              <details class="guide">
+                <summary>Windows setup, troubleshooting and updates</summary>
+                <p>
+                  Choose Desktop development with C++ in Visual Studio Build Tools. Use 64-bit Python, Windows
+                  PowerShell, Windows Script Host and the x86_64-pc-windows-msvc Rust toolchain. After
+                  installing, open Mercurius from Start. Choose a model in Settings, then hold Ctrl + Alt to
+                  dictate. Native Windows verification is pending.
+                </p>
+                <p>
+                  Read the installer before running it as a regular user. If setup stops, fix the reported
+                  problem and retry. To update, quit Mercurius and repeat with a fresh trusted copy.
+                </p>
+              </details>
+            </div>
+            <div class="instructions" data-install="windows-pkg">
+              <h3>Windows · App package</h3>
+              <p class="where">
+                Check the SHA-256 against the maintainer’s separate checksum. Stop if missing or different.
+                Extract into a new folder and open PowerShell beside install.py.
+              </p>
+              <p class="needs">
+                Windows 10 or 11 x64 · 64-bit Python 3.10+ from python.org with py · Windows PowerShell and
+                Windows Script Host
+              </p>
+              <div class="cmd">
+                <code tabindex="0">py -3 install.py</code>
+                <button class="btn" hidden>Copy command</button>
+              </div>
+              <p class="warning">
+                Use a regular account. Password fields aren’t detected. Never dictate passwords.
+              </p>
+              <details class="guide">
+                <summary>Windows setup, troubleshooting and updates</summary>
+                <p>
+                  Use Get-FileHash -Algorithm SHA256 with the archive path before extraction. After
+                  installing, open Mercurius from Start. Choose a model in Settings, then hold Ctrl + Alt to
+                  dictate. Native Windows verification is pending.
+                </p>
+                <p>
+                  Read the installer before running it as a regular user. If setup stops, fix the reported
+                  problem and retry. To update, quit Mercurius and repeat with a fresh trusted copy.
+                </p>
+              </details>
+            </div>
+            <div class="instructions" data-install="linux-src">
+              <h3>Linux · Source ZIP</h3>
+              <p class="where">Extract the <a href="https://github.com/MYK-MYKOALA-AI/Mercurius/archive/refs/heads/main.zip">source ZIP</a>. Open Terminal in the folder with README.md.</p>
+              <p class="needs">
+                Linux x86-64 with glibc · 64-bit Python 3.10+ · X11 or Wayland · D-Bus, graphics and audio ·
+                stable Rust 1.95+ · C/C++, ALSA and PulseAudio development files
+              </p>
+              <div class="cmd">
+                <code tabindex="0">python3 apps/desktop/scripts/install.py</code>
+                <button class="btn" hidden>Copy command</button>
+              </div>
+              <p class="warning">
+                Run as your normal user. Password fields aren’t detected. Never dictate passwords.
+              </p>
+              <details class="guide">
+                <summary>Linux setup, troubleshooting and updates</summary>
+                <p>
+                  On Debian or Ubuntu, install build-essential, pkg-config, libasound2-dev, libpulse-dev,
+                  libxkbcommon-x11-0 and libgl1 first. You’ll need a working desktop, D-Bus and audio. Launch
+                  ~/.local/bin/mercurius and choose a model. Hold Ctrl + Alt on X11. Wayland shortcuts and
+                  automatic paste depend on your desktop. See apps/desktop/README.md for setup.
+                </p>
+                <p>
+                  Read the installer before running it as a regular user. If setup stops, fix the reported
+                  problem and retry. To update, quit Mercurius and repeat with a fresh trusted copy.
+                </p>
+              </details>
+            </div>
+            <div class="instructions" data-install="linux-pkg">
+              <h3>Linux · App package</h3>
+              <p class="where">
+                Check the SHA-256 against the maintainer’s separate checksum. Stop if missing or different.
+                Extract into a new folder and open Terminal beside install.py.
+              </p>
+              <p class="needs">
+                Linux x86-64 with glibc · 64-bit Python 3.10+ · X11 or Wayland · D-Bus, graphics and audio ·
+                libgl1 and libxkbcommon-x11-0
+              </p>
+              <div class="cmd">
+                <code tabindex="0">python3 install.py</code>
+                <button class="btn" hidden>Copy command</button>
+              </div>
+              <p class="warning">
+                Run as your normal user. Password fields aren’t detected. Never dictate passwords.
+              </p>
+              <details class="guide">
+                <summary>Linux setup, troubleshooting and updates</summary>
+                <p>
+                  Use sha256sum with the archive path before extraction. Launch ~/.local/bin/mercurius and
+                  choose a model. Hold Ctrl + Alt on X11. Wayland shortcuts and automatic paste depend on your
+                  desktop. See README.md for setup.
+                </p>
+                <p>
+                  Read the installer before running it as a regular user. If setup stops, fix the reported
+                  problem and retry. To update, quit Mercurius and repeat with a fresh trusted copy.
+                </p>
+              </details>
+            </div>
+          </div>
+          <p role="status" id="copyStatus"></p>
+          <p class="sourceNote">
+            Build from source. Windows and Linux are experimental. No prebuilt download is available yet.
+          </p>
+        </div>
+      </section>
+      <section class="game" id="about">
+        <div class="bound columns">
+          <div>
+            <small>Side quest · The messenger’s trial</small>
+            <h2>
+              Three messages.
+              <br />
+              One sleepy koala.
+            </h2>
+            <p>
+              Koa’s waiting for your plans. You changed your mind mid-sentence. Help Mercury deliver the date
+              you actually meant.
+            </p>
+            <p class="sub">
+              Mac beta only. Play with sample text. No microphone needed. Only the first line comes from a
+              measured beta run. The next two are illustrations.
+            </p>
+          </div>
+          <div class="gamebox" id="sample">
+            <small>Delivery 1 · Mac beta</small>
+            <blockquote>
+              “Can we book a meeting for next week, Tuesday? No, I mean this week, Wednesday.”
+            </blockquote>
+            <details>
+              <summary>Which day should Mercury deliver?</summary>
+              <p>This Wednesday. The last correction replaces next Tuesday.</p>
+            </details>
+          </div>
+          <div class="gamebox" id="box" hidden>
+            <div class="space">
+              <small id="level"></small>
+              <span id="stars" class="score" aria-hidden="true"></span>
+            </div>
+            <div class="path" aria-hidden="true">
+              <svg class="letter" viewBox="0 0 36 28" shape-rendering="crispEdges">
+                <path fill="#fff0c4" stroke="#9c5438" stroke-width="2" d="M1 2h34v24H1z" />
+                <path fill="#ffd486" stroke="#a56448" stroke-width="2" d="M1 2l17 14L35 2z" />
+                <circle fill="#cc402a" cx="18" cy="15" r="5" />
+              </svg>
+              <span></span>
+              <svg viewBox="0 0 30 30" shape-rendering="crispEdges">
+                <path
+                  fill="#ad8ba1"
+                  stroke="#160b1c"
+                  stroke-width="2"
+                  d="M3 6h6v2h12V6h6v2h2v9h-4v7h-4v2H9v-2H5v-7H1V8h2z"
+                />
+                <path fill="#f8b79e" d="M3 9h4v6H3zm20 0h4v6h-4z" />
+                <path fill="#ffe1b4" d="M9 20h12v4H9z" />
+                <path fill="#241323" d="M8 14h3v3H8zm11 0h3v3h-3zm-6 1h4v2h1v4h-6v-4h1z" />
+                <path fill="#ffc067" d="M9 8L8 2l5 3 2-4 3 4 4-3-1 6z" />
+              </svg>
+            </div>
+            <blockquote id="question" tabindex="-1"></blockquote>
+            <div id="choices" role="group" aria-labelledby="question" class="btns"></div>
+            <div class="feedback" role="status" id="feedback"></div>
+            <div class="space">
+              <button class="reset" id="reset">Start over</button>
+              <button class="btn" id="next" hidden>Next delivery →</button>
+            </div>
           </div>
         </div>
       </section>
-      <section class="release" id="install" aria-labelledby="release-title">
-        <div class="wrap release-grid">
-          <div><p class="eyebrow">Install from source</p><h2 id="release-title">One command.<br>Your Mac.</h2><p>There is no signed download yet. Until there is, Mercurius builds on your Mac and signs itself with your own free Apple certificate. It ships with no keys and no accounts; you add your own.</p></div>
-          <div class="install">
-            <ol class="needs">
-              <li>An Apple Silicon Mac on macOS 26 or later.</li>
-              <li>Xcode from the App Store, opened once.</li>
-              <li>A free Apple Development certificate: Xcode › Settings › Accounts › Manage Certificates › +.</li>
-            </ol>
-            <pre tabindex="0" aria-label="Terminal commands"><code>git clone https://github.com/MYK-MYKOALA-AI/Mercurius.git
-cd Mercurius
-sh scripts/install.sh</code></pre>
-            <p>It builds Mercurius, signs it with your one Apple Development certificate (or the one you name in <code>MERCURIUS_SIGNING_IDENTITY</code>), puts it in your Applications folder and opens it. To update, run <code>git pull</code> and the script again; the old copy goes to your Trash once the new one is in place.</p>
-            <p>The script reads no keys and uploads nothing. Once open, Mercurius fetches OpenRouter’s public price list, and your ElevenLabs credit balance if you saved that key. Allow the microphone and Accessibility, then add an OpenRouter or ElevenLabs key, or use on-device speech with no key at all.</p>
-            <a class="underlined" href="https://github.com/MYK-MYKOALA-AI/Mercurius/blob/main/scripts/install.sh">Read the script before you run it <span aria-hidden="true">↗</span></a>
+      <section id="demo">
+        <div class="bound screen">
+          <!-- Demo start -->
+          <figure class="player example">
+            <small>Spoken</small>
+            <p>“Can we book a meeting for next week, Tuesday? No, I mean this week, Wednesday.”</p>
+            <small>Delivered</small>
+            <p><strong>“Can we book a meeting for Wednesday this week?”</strong></p>
+          </figure>
+          <!-- Demo end -->
+          <div class="watch">
+            <small>Mac beta only</small>
+            <h2>See the correction.</h2>
+            <!-- Replay controls -->
+            <p>Mercurius keeps the last correction, replacing next Tuesday with Wednesday this week.</p>
+            <p class="sub">
+              This example uses on-device rules on Mac. Features and timings differ on Windows and Linux.
+            </p>
+            <details>
+              <summary>How we measured speed</summary>
+              <p>
+                One 6.03-second synthetic phrase on an M4 Mac mini. From the last audio frame to text read
+                back in an offscreen editor, the first run took 335 ms. Across 12 warm runs, the median was
+                156 ms and the 95th percentile was 197 ms.
+              </p>
+              <p>
+                All 13 runs used the local batch fallback and on-device cleanup rules. The Mac beta replay
+                shows the first warm run at 1×. No physical key, microphone, AI polish or paste into another
+                app was timed.
+              </p>
+            </details>
+            <details>
+              <summary>Read the Mac tour</summary>
+              <p>
+                Mercurius keeps the corrected date. The tour then shows hands-free dictation, searching and
+                pinning history, word counts, estimated time saved, settings, word replacements, clipping,
+                online permission prompts, retry, copying and password-field protection. These are scripted
+                native views with sample data.
+              </p>
+            </details>
           </div>
+        </div>
+      </section>
+      <section class="privacy" id="processing">
+        <div class="bound">
+          <small>Local voice typing</small>
+          <h2>Where do my words go?</h2>
+          <details open>
+            <summary>Dictation runs on your computer</summary>
+            <p>
+              Mercurius uses Apple speech on Mac and a downloaded speech model on Windows and Linux.
+              Dictation audio and transcripts stay on your device. The build and speech model downloads
+              require internet access.
+            </p>
+          </details>
+          <details>
+            <summary>Windows and Linux</summary>
+            <p>
+              Choose Moonshine Tiny for English (108 MB) or Parakeet v3 for 25 European languages (672 MB).
+              The app keeps your most recent dictation available to copy for up to ten minutes. It doesn’t
+              detect password fields. The popup, saved notes and clipping shown in the Mac tour aren’t
+              included here.
+            </p>
+          </details>
+          <details>
+            <summary>Mac history and online clips</summary>
+            <p>
+              Unpinned dictations stay on this Mac for seven days. On-device polish is optional. Google Docs
+              and YouTube clips can contact those services with permission. You can decline. Choose Not now
+              for visible text only. Change your choice under Settings → Online clips. Google exports use your
+              signed-in browser session. YouTube receives the video ID.
+              Avoid dictating secrets. Some custom password fields may escape detection.
+            </p>
+          </details>
+          <details>
+            <summary>Upgrading from an older Mac build?</summary>
+            <p>
+              Earlier versions offered optional cloud speech and cleanup. This build ignores those settings
+              and leaves existing Keychain items untouched. It uses local speech and on-device rules.
+              Online clips are separate and ask for permission by default.
+            </p>
+          </details>
         </div>
       </section>
     </main>
-    <footer class="wrap"><a class="footer-brand" href="./">Mercurius</a><span>A MyKoala project <span aria-hidden="true">·</span> © 2026</span><p class="visits-note">This page counts visits and clicks on links to other sites with PostHog: no cookies, nothing stored in your browser, no recordings. Do Not Track and Global Privacy Control turn it off.</p><a href="https://mykoala.com.au">mykoala.com.au <span aria-hidden="true">↗</span></a></footer>
-  </div>
-</body>
+    <footer class="bound">
+      <a href="https://mykoala.com.au/">Made by MyKoala ↗</a>
+      <a href="https://github.com/MYK-MYKOALA-AI/Mercurius/blob/main/LICENSE">MIT code</a>
+      <a href="https://github.com/MYK-MYKOALA-AI/Mercurius/blob/main/SECURITY.md">Security</a>
+      <a href="#top">Back to top ↑</a>
+      <p>
+        This page counts visits and clicks on links to other sites with PostHog on the official site only. No
+        cookies, browser storage, profiles or recordings. Do Not Track and Global Privacy Control turn it off.
+      </p>
+    </footer>
+  </body>
 </html>

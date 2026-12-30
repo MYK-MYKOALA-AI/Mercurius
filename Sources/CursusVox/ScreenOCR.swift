@@ -11,7 +11,7 @@ enum ScreenOCR {
         case permission, windowNotFound, captureFailed, noText, cancelled
         var message: String {
             switch self {
-            case .permission: return "This window has no readable text, so Mercurius needs to look at it. Allow Mercurius in System Settings › Privacy & Security › Screen Recording, reopen Mercurius, then try again."
+            case .permission: return "This window has no readable text, so Mercurius needs to look at it. Allow \(AppIdentity.current.name) in System Settings › Privacy & Security › Screen Recording, reopen Mercurius, then try again."
             case .windowNotFound: return "The window to read could not be pinned down. Click it, then try again."
             case .captureFailed: return "The window could not be read as an image. Try again."
             case .noText: return "No text was found in this window."
@@ -39,9 +39,29 @@ enum ScreenOCR {
     nonisolated static func prefers(ocrWords: Int, over accessibleWords: Int) -> Bool {
         ocrWords >= accessibleWords * 2 && ocrWords >= accessibleWords + 20
     }
-    nonisolated static func recognise(_ image: CGImage) -> [String] {
+    nonisolated static func recognitionRequest(preferred: [String]) -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate; request.usesLanguageCorrection = true
+        request.automaticallyDetectsLanguage = true
+        // Use only identifiers offered by this revision of Vision. Match a
+        // regional preference to the same language and script before English.
+        if let supported = try? request.supportedRecognitionLanguages() {
+            var languages: [String] = []
+            for id in preferred + ["en-US"] {
+                let wanted = Locale(identifier: id).language
+                let match = supported.first { Locale(identifier: $0).identifier == Locale(identifier: id).identifier }
+                    ?? supported.first {
+                        let candidate = Locale(identifier: $0).language
+                        return candidate.languageCode == wanted.languageCode && candidate.script == wanted.script
+                    }
+                if let match, !languages.contains(match) { languages.append(match) }
+            }
+            if !languages.isEmpty { request.recognitionLanguages = languages }
+        }
+        return request
+    }
+    nonisolated static func recognise(_ image: CGImage, preferred: [String] = Locale.preferredLanguages) -> [String] {
+        let request = recognitionRequest(preferred: preferred)
         try? VNImageRequestHandler(cgImage: image).perform([request])
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
@@ -107,7 +127,9 @@ enum ScreenOCR {
             return try? await SCScreenshotManager.captureImage(
                 contentFilter: SCContentFilter(desktopIndependentWindow: selection.0), configuration: configuration)
         }, recognize: { image in
-            markdown(lines: await Task.detached { recognise(image) }.value)
+            let preferred = SpeechLanguageStore.choice.active.map { [$0] } ?? []
+            let languages = preferred + Locale.preferredLanguages
+            return markdown(lines: await Task.detached { recognise(image, preferred: languages) }.value)
         })
         if !CGPreflightScreenCaptureAccess(), case .failure(.captureFailed) = result { return .failure(.permission) }
         return result

@@ -6,7 +6,7 @@ import os
 // the text went. It never contains transcript or field text.
 struct DeliveryRecord: Codable, Equatable {
     var time: Date
-    var engine: String            // "grok", "gemini" or "on-device"
+    var engine: String
     var speechModel: String? = nil
     var speechMs: Int? = nil
     var fallback: String? = nil   // why the selected engine wasn't the one used
@@ -18,66 +18,6 @@ struct DeliveryRecord: Codable, Equatable {
     var editable: Bool? = nil
     var outcome: String           // pasted, copied, refused, failed, discarded, retried
     var reason: String? = nil     // why it wasn't pasted
-    var costUSD: Double? = nil    // speech + cleanup, as OpenRouter charged
-
-    static func addToDay(speech: Double?, cleanup: Double?, count: Bool,
-                         day: String?, total: Double, dictations: Int, words: Int = 0,
-                         allTimeWords: Int = 0, spokenWords: Int = 0, now: Date)
-        -> (cost: Double?, day: String, total: Double, dictations: Int, words: Int, allTimeWords: Int) {
-        let today = Application.dayKey(now)
-        let total = day == today ? total : 0
-        let dictations = day == today ? dictations : 0
-        let words = day == today ? words : 0
-        let cost = (speech ?? 0) + (cleanup ?? 0)
-        let added = count ? max(0, spokenWords) : 0
-        return (cost > 0 ? cost : nil, today, total + cost, dictations + (count ? 1 : 0),
-                words + added, max(0, allTimeWords) + added)
-    }
-
-    static func retry(oneStep: Bool, heardSpeech: Bool, cost: Double?, model: String? = nil, direct: Bool = false, now: Date = Date()) -> Self {
-        Self(time: now, engine: direct ? "elevenlabs-direct" : engineName(backend: .cloud, oneStep: oneStep),
-             speechModel: model ?? (oneStep ? CloudSpeech.oneStepModel : CloudSpeech.model),
-             outcome: heardSpeech ? "retried" : "discarded", reason: heardSpeech ? nil : "no speech", costUSD: cost)
-    }
-
-    static func engineName(backend: SpeechBackend, oneStep: Bool) -> String {
-        backend == .apple ? "on-device" : oneStep ? "gemini" : "grok"
-    }
-
-    // unknown: some of today's charges weren't reported, so the total is a floor ("+ unknown").
-    static func daySummary(day: String?, total: Double, words: Int, allTimeWords: Int = 0,
-                           unknown: Bool = false, now: Date = Date()) -> String? {
-        guard day == Application.dayKey(now), words > 0 || total > 0 || unknown || allTimeWords > 0 else { return nil }
-        let cost = String(format: "Today $%.3f", total) + (unknown ? " + unknown" : "")
-        var parts = [cost]
-        if words > 0 { parts.append("\(words.formatted()) word\(words == 1 ? "" : "s") today") }
-        if allTimeWords > 0 { parts.append("\(allTimeWords.formatted()) all-time") }
-        return parts.joined(separator: " · ")
-    }
-    // Word counts for a footer that already has a usage cost line from the ledger.
-    static func wordsFooter(today: Int, allTime: Int, day: String?, now: Date = Date()) -> String? {
-        let today = day == Application.dayKey(now) ? max(0, today) : 0
-        let allTime = max(0, allTime)
-        guard today > 0 || allTime > 0 else { return nil }
-        var parts: [String] = []
-        if today > 0 { parts.append("\(today.formatted()) word\(today == 1 ? "" : "s") today") }
-        if allTime > 0 { parts.append("\(allTime.formatted()) all-time") }
-        return parts.joined(separator: " · ")
-    }
-
-    // Count the speech result without retaining text. One-step engines may already remove fillers.
-    static func wordCount(_ transcript: String) -> Int {
-        var count = 0
-        transcript.enumerateSubstrings(in: transcript.startIndex..., options: [.byWords, .substringNotRequired]) {
-            _, _, _, _ in count += 1
-        }
-        return count
-    }
-
-    static func didDeliver(_ results: [EffectResult]) -> Bool {
-        ["pasted", "copied"].contains(outcome(results))
-    }
-
     enum Heard { case nothing, silence, speech }
     // Why a recording ended without any delivery, or nil if something was delivered.
     static func discardReason(results: [EffectResult], heard: Heard, failure: String?) -> String? {
@@ -109,11 +49,10 @@ struct LearningEvent: Codable, Equatable {
 
 final class DeliveryLog: @unchecked Sendable {
     static let rotateAt = 1024 * 1024
-    static let directory = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Logs/Mercurius", isDirectory: true)
+    static let directory = AppIdentity.current.logFolder()
     static let shared = DeliveryLog(directory: directory)
     static let learning = DeliveryLog(directory: directory, name: "learning.jsonl")
-    private let logger = Logger(subsystem: "au.com.mykoala.mercurius", category: "delivery")
+    private let logger = Logger(subsystem: AppIdentity.current.id, category: "delivery")
     private let lock = NSLock()
     let file: URL
     init(directory: URL, name: String = "deliveries.jsonl") { file = directory.appendingPathComponent(name) }

@@ -16,11 +16,26 @@ private func judged(_ raw: String, _ output: String) -> TranscriptCleanup.Verdic
         ("okay so basically i think we need like three more days to finish this", "Okay, basically, I think we need three more days to finish this."),
         ("hey can you tell me like how many people signed up yesterday", "Hey, can you tell me how many people signed up yesterday?"),
         ("you know i think it works", "I think it works."),
+        ("so basically we think this works", "We think this works."),
+        ("so like i think we can go", "I think we can go."),
+        ("tell me like how much it costs", "Tell me how much it costs."),
+        ("We should, like, go.", "We should go."),
+        ("So, we should go.", "We should go."),
+        ("You know, this works.", "This works."),
         ("actually i think it works", "I think it works."),
     ])
     func fillersMayGo(raw: String, output: String) { #expect(judged(raw, output) == .accepted, "\(raw)") }
 
     @Test(arguments: [
+        ("What I have to do is like a puzzle.", "What I have to do is a puzzle."),
+        ("Works like magic", "Works magic"),
+        ("Move like lightning.", "Move lightning."),
+        ("Like I said, we should wait.", "I said, we should wait."),
+        ("So beautiful today.", "Beautiful today."),
+        ("So close to home.", "Close to home."),
+        ("You know my address.", "My address."),
+        ("Invite friends you know.", "Invite friends."),
+        ("You know French.", "French."),
         ("i like you", "I you."),
         ("we really like the plan", "We really the plan."),
         ("it looks like rain today", "It looks rain today."),
