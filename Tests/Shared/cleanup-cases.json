@@ -1,6 +1,56 @@
 {
   "cases" : [
     {
+      "heard" : "Wir treffen uns um acht Uhr",
+      "typed" : "Wir treffen uns um acht Uhr",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "Quero um café.",
+      "typed" : "Quero um café.",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "Um café, por favor.",
+      "typed" : "Um café, por favor.",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "um I think we should go",
+      "typed" : "I think we should go",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "Wir treffen uns um acht Uhr",
+      "typed" : "Wir treffen uns um acht Uhr",
+      "vocabulary" : "german"
+    },
+    {
+      "heard" : "Um café, por favor.",
+      "typed" : "Um café, por favor.",
+      "vocabulary" : "portuguese"
+    },
+    {
+      "heard" : "Quero, um, café.",
+      "typed" : "Quero, café.",
+      "vocabulary" : "portuguese"
+    },
+    {
+      "heard" : "um hello",
+      "typed" : "hello",
+      "vocabulary" : "plain"
+    },
+    {
+      "heard" : "um teste",
+      "typed" : "um teste",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "um, teste",
+      "typed" : "teste",
+      "vocabulary" : "automatic"
+    },
+    {
       "heard" : "If you can, can you send it?",
       "typed" : "If you can, can you send it?",
       "vocabulary" : "plain"
@@ -8587,7 +8637,11 @@
     }
   ],
   "vocabularies" : {
+    "automatic" : {"terms" : [], "replacements" : {}},
+    "german" : {"terms" : [], "replacements" : {}, "language" : "de-DE"},
+    "portuguese" : {"terms" : [], "replacements" : {}, "language" : "pt_BR"},
     "personal" : {
+      "language" : "en",
       "replacements" : {
         "base" : "BASE",
         "dot env" : ".env",
@@ -8603,6 +8657,7 @@
       ]
     },
     "plain" : {
+      "language" : "en",
       "replacements" : {
 
       },

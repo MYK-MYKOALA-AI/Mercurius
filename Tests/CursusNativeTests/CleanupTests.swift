@@ -41,6 +41,17 @@ private let raw = "Can you open Cursor's box and check the Grok transcription ac
 private let rules = "Can you open CursusVox and check the Grok transcription accuracy on OpenRouter?"
 
 @Suite(.serialized) @MainActor struct CleanupTests {
+    @Test func modelCannotDropAnUmThatLocalRulesKept() async {
+        let spoken = "Wir treffen uns um acht Uhr"
+        for smart in [false, true] {
+            ChatFixture.replies = ["Wir treffen uns acht Uhr"]
+            ChatFixture.delay = 0; ChatFixture.requests = 0; ChatFixture.finish = "stop"
+            let outcome = await AICleanup(protocolClasses: [ChatFixture.self]).clean(spoken, rules: spoken,
+                context: CleanupContext(), vocabulary: Vocabulary(terms: []), key: "fixture", smart: smart)
+            #expect(outcome.text == spoken)
+            #expect(outcome.model == nil)
+        }
+    }
     @Test func smartOffCorrectionFallsBackToRulesThroughTheAIPath() async {
         let spoken = "We should go Friday, actually, Saturday."
         ChatFixture.replies = ["We should go Saturday.", "We should go Saturday."]
