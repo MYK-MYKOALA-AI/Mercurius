@@ -4,7 +4,7 @@ import Testing
 @Suite @MainActor struct CaptureRouteTests {
     @Test func physicalKeysHaveDistinctRoutes() {
         #expect(Application.CaptureRoute(keyCode: 13) == .clip)
-        #expect(Application.CaptureRoute(keyCode: 17) == .text)
+        #expect(Application.CaptureRoute(keyCode: 17) == .clip)
         #expect(Application.CaptureRoute(keyCode: 14) == nil)
         #expect(Application.CaptureRoute(keyCode: 15) == nil)
     }

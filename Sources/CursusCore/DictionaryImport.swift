@@ -30,7 +30,10 @@ public struct DictionaryImport: Equatable, Sendable {
             if keptLower.contains(term.lowercased()) { result.terms.removeAll { $0 == term } }
             else { result.terms.removeAll { $0.lowercased() == term.lowercased() } }
         }
-        for pair in before.newReplacements where keptPairs[pair.from] == nil { result.replacements[pair.from] = nil }
+        // The parser folds source keys. Older learned rules retained the
+        // spoken casing, so match the saved keys without respelling other rules.
+        let removed = Set(before.newReplacements.map(\.from)).subtracting(keptPairs.keys)
+        result.replacements = result.replacements.filter { !removed.contains($0.key.lowercased()) }
         let had = Set(before.newTerms)
         var added = DictionaryImport()
         added.newTerms = after.newTerms.filter { !had.contains($0) }
@@ -60,22 +63,21 @@ public struct DictionaryImport: Equatable, Sendable {
         for line in text.components(separatedBy: .newlines) {
             let cleaned = clean(line)
             guard !cleaned.isEmpty else { continue }
-            // "Here are the terms:" is a heading, not a term.
-            if line.trimmingCharacters(in: .whitespaces).hasSuffix(":") {
-                result.skipped.append(line.trimmingCharacters(in: .whitespaces)); continue
-            }
-            if let arrow = ["→", "->", "=>"].first(where: { cleaned.contains($0) }) {
-                let parts = cleaned.components(separatedBy: arrow).map(clean)
-                guard parts.count == 2, isTerm(parts[0]), isTerm(parts[1]) else { result.skipped.append(cleaned); continue }
-                guard parts[0].count <= Vocabulary.maxTermLength, parts[1].count <= Vocabulary.maxTermLength else {
+            if let arrow = ["→", "->", "=>"].compactMap({ line.range(of: $0) }).min(by: { $0.lowerBound < $1.lowerBound }) {
+                let from = clean(String(line[..<arrow.lowerBound])).lowercased()
+                let to = line[arrow.upperBound...].trimmingCharacters(in: .whitespaces)
+                guard isTerm(from), !to.isEmpty, !to.contains("\0") else { result.skipped.append(cleaned); continue }
+                guard from.count <= Vocabulary.maxTermLength, to.utf8.count <= Policy.textLimit else {
                     result.tooLong.append(cleaned); continue
                 }
-                if !knownFrom.contains(parts[0].lowercased()),
-                   !result.newReplacements.contains(where: { $0.from == parts[0].lowercased() }) {
-                    result.newReplacements.append(Replacement(from: parts[0].lowercased(), to: parts[1]))
+                if !knownFrom.contains(from), !result.newReplacements.contains(where: { $0.from == from }) {
+                    result.newReplacements.append(Replacement(from: from, to: to))
                 }
-                pairTerms.append(parts[1])
+                if isTerm(to) { pairTerms.append(to) }
                 continue
+            }
+            if line.trimmingCharacters(in: .whitespaces).hasSuffix(":") {
+                result.skipped.append(line.trimmingCharacters(in: .whitespaces)); continue
             }
             let items = cleaned.contains(",") ? cleaned.components(separatedBy: ",").map(clean) : [cleaned]
             for item in items where !item.isEmpty {
@@ -96,8 +98,9 @@ public struct DictionaryImport: Equatable, Sendable {
     // The additions applied to what the user already has saved.
     public func merged(into saved: (terms: [String], replacements: [String: String]))
         -> (terms: [String], replacements: [String: String]) {
-        var replacements = saved.replacements
-        for pair in newReplacements { replacements[pair.from] = pair.to }
+        let changed = Set(newReplacements.map { $0.from.lowercased() })
+        var replacements = saved.replacements.filter { !changed.contains($0.key.lowercased()) }
+        for pair in newReplacements { replacements[pair.from.lowercased()] = pair.to }
         var terms = saved.terms
         for term in newTerms where !terms.contains(where: { $0.lowercased() == term.lowercased() }) { terms.append(term) }
         return (terms, replacements)
@@ -161,7 +164,7 @@ public enum CorrectionLearner {
     // `before` is the field's text once the paste landed and `pastedAt` the
     // character offset where the pasted text starts in it (from the caret, so a
     // copy of the same words elsewhere in the field never counts); `now` is the
-    // field's text later. `isCommonWord` says whether a word is ordinary English
+    // field's text later. `isCommonWord` says whether a word is ordinary in the dictation language
     // (the app asks the system spell checker).
     public static func compare(before: String, pastedAt pastedStart: Int, pasted: String, now: String,
                                isCommonWord: (String) -> Bool = { _ in false }) -> Outcome {
@@ -202,16 +205,18 @@ public enum CorrectionLearner {
         // One word may start with any letter if it sounds close ("Casey" -> "Katie"); a run
         // of words must always spell close to the name ("super base" -> "Supabase"). Either
         // way the fix must be a name, with a capital: "as well" -> "aswel" is a typo, not a name.
-        let sameStart = heard.first?.lowercased() == correct.first?.lowercased()
-        let looseMatch = was.count > 1 || now.count > 1 || !sameStart
         guard !extends, was.allSatisfy({ $0.count >= 2 }), heard.count <= Vocabulary.maxTermLength,
               correct.count >= 3, correct.count <= Vocabulary.maxTermLength,
               was.allSatisfy({ $0.allSatisfy { $0.isLetter || $0 == "'" } }), correct.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "'" || $0 == " " }),
-              !looseMatch || close(heard, correct) && correct.contains(where: \.isUppercase),
-              !isCommonWord(correct) else { return .rewritten }
+              correct.contains(where: \.isUppercase), !isCommonWord(correct) else { return .rewritten }
+        // A common prefix like "sync" in "Syncthing" can teach a spelling
+        // hint only. It can never create a global substitution.
+        let common = was.count == 1 && isCommonWord(heard)
+        let prefixHint = common && heard.count >= 4 && correct.lowercased().hasPrefix(heard.lowercased())
+        guard prefixHint || close(heard, correct) else { return .rewritten }
         let caseOnly = heard.lowercased() == correct.lowercased()
         // A run of words is specific enough to replace everywhere; one ordinary word never is.
-        let replaces = !caseOnly && (was.count > 1 || !isCommonWord(heard))
+        let replaces = !caseOnly && !common
         return .learned(Correction(heard: heard, correct: correct, addsReplacement: replaces))
     }
 
@@ -245,19 +250,23 @@ public enum CorrectionLearner {
     public static func isNewWord(_ term: String, existing: [String]) -> Bool {
         isSafeToAdopt(term) && !existing.contains { $0.caseInsensitiveCompare(term) == .orderedSame || close(term, $0) }
     }
-    // Spelled close: at most a third of the letters differ (at least two may), comparing
+    // Spelled close: short names allow one edit, longer names about a third, comparing
     // letters only, with the common sound-alike spellings folded ("c"/"k", "ph"/"f", "y"/"i").
     static func close(_ heard: String, _ correct: String) -> Bool {
         func key(_ text: String) -> [Character] {
             var folded = text.lowercased().filter(\.isLetter)
-            for (from, to) in [("ph", "f"), ("ck", "k"), ("c", "k"), ("y", "i"), ("z", "s")] {
+            // Unstressed endings and soft c: Casey/Katie, Vassal/Vercel.
+            if folded.hasSuffix("ey") || folded.hasSuffix("ie") { folded = String(folded.dropLast(2)) + "i" }
+            if folded.hasSuffix("al") { folded = String(folded.dropLast(2)) + "el" }
+            for (from, to) in [("ce", "se"), ("ph", "f"), ("ck", "k"), ("c", "k"), ("y", "i"), ("z", "s")] {
                 folded = folded.replacingOccurrences(of: from, with: to)
             }
             return Array(folded)
         }
         let a = key(heard), b = key(correct)
         guard !a.isEmpty, !b.isEmpty else { return false }
-        return distance(a, b) <= max(2, max(a.count, b.count) / 3)
+        let limit = min(heard.count, correct.count) <= 4 ? 1 : max(2, max(a.count, b.count) / 3)
+        return distance(a, b) <= limit
     }
     // Levenshtein distance.
     static func distance(_ a: [Character], _ b: [Character]) -> Int {

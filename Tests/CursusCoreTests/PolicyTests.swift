@@ -308,7 +308,11 @@ private func effects(_ actions: [Action]) -> [Effect] {
     h.policy.key(.flags(fn: true, control: false, option: false), context: h.context)
     let id = h.policy.activeGeneration!
     h.policy.send(.startupCompleted(id, h.ready, acquiredAdapter: true))
-    h.clock.now = 60; h.policy.send(.tick); h.policy.send(.tick)
+    h.clock.now = 539; h.policy.send(.tick)
+    #expect(h.policy.state == .recordingHeld)
+    h.clock.now = 540; h.policy.send(.tick)
+    #expect(h.policy.message.contains("minute"))
+    h.clock.now = 600; h.policy.send(.tick); h.policy.send(.tick)
     h.policy.send(.final(id, "complete bounded segment"))
     h.commit(h.token()!, result: .copied(attributableCounter: nil))
     h.commit(h.token()!, result: .axConfirmed)
@@ -323,9 +327,11 @@ private func effects(_ actions: [Action]) -> [Effect] {
 @MainActor @Test func timedStopActionAndWatchdog() {
     let h = Harness()
     let id = h.begin()
-    h.clock.now = 60; h.policy.send(.tick)
+    h.clock.now = 600; h.policy.send(.tick)
     #expect(h.policy.drainActions().contains(.finalizeRequested(id, timed: true)))
-    h.clock.now = 75; h.policy.send(.tick)
+    h.clock.now = 615; h.policy.send(.tick)
+    #expect(h.policy.state == .finalizing)
+    h.clock.now = 735; h.policy.send(.tick)
     h.policy.send(.final(id, "late"))
     #expect(h.policy.state == .recoverableError)
     #expect(h.policy.recovery == nil)
@@ -337,9 +343,53 @@ private func effects(_ actions: [Action]) -> [Effect] {
     let h = Harness()
     let id = h.begin(); h.policy.stop()
     h.clock.now = 15
+    h.policy.send(.recognizedSpeech(id, "late speech", Vocabulary(terms: [])))
     h.policy.send(.final(id, "late without tick"))
     #expect(h.policy.state == .recoverableError)
     #expect(h.policy.recovery == nil)
+    #expect(h.policy.drainActions().contains(.saveTimedOutAudio(id)))
+}
+
+@MainActor @Test func timeoutSavesAudioBeforeCloseButEscapeDiscards() {
+    for escape in [false, true] {
+        let h = Harness()
+        let id = h.begin()
+        h.policy.stop()
+        h.policy.send(.partial(id, "unfinished preview"))
+        _ = h.policy.drainActions()
+        if escape {
+            h.policy.send(.recognizedSpeech(id, "discard these words", Vocabulary(terms: [])))
+            _ = h.policy.key(.escape(repeated: false), context: h.context)
+        }
+        h.clock.now = 15
+        h.policy.send(.tick)
+        h.policy.send(.tick)
+        let actions = h.policy.drainActions().filter { $0 == .saveTimedOutAudio(id) || $0 == .closeAdapters(id) }
+        let expected: [Action] = escape ? [.closeAdapters(id)] : [.saveTimedOutAudio(id), .closeAdapters(id)]
+        #expect(actions == expected)
+        #expect(h.policy.recovery == nil)
+    }
+}
+
+@MainActor @Test func delayedTickUsesOnlyWordsReadyBeforeTheDeadline() {
+    let h = Harness()
+    let id = h.begin()
+    h.policy.stop()
+    h.policy.send(.recognizedSpeech(id, "um first words", Vocabulary(terms: [])))
+    h.clock.now = 15
+    h.policy.send(.final(id, "late cleanup"))
+    #expect(h.policy.recovery?.text == "first words")
+    #expect(!h.policy.drainActions().contains(.saveTimedOutAudio(id)))
+}
+
+@MainActor @Test func timeoutKeepsRecognizedPortugueseNumber() {
+    let h = Harness()
+    let id = h.begin()
+    h.policy.stop()
+    h.policy.send(.recognizedSpeech(id, "Um, dois, três.", Vocabulary(terms: []), language: "pt_BR"))
+    h.clock.now = Policy.finalizationLifetime
+    h.policy.send(.tick)
+    #expect(h.policy.recovery?.text == "Um, dois, três.")
 }
 
 @MainActor @Test func aggregateBufferCapAndRelease() {
@@ -387,8 +437,8 @@ private func effects(_ actions: [Action]) -> [Effect] {
     let h = Harness()
     h.final()
     let copy = h.token()!
-    #expect(h.policy.needsClipboardCounter(for: copy))
     let changed = Context(destination: h.normal, clipboardCounter: 42)
+    #expect(h.policy.needsClipboardCounter(for: copy, context: changed))
     #expect(h.commit(copy, context: changed, result: .copied(attributableCounter: 43))
             == .clipboardWrite(copy, "original words", expectedCounter: 42))
 }
@@ -472,10 +522,10 @@ private func effects(_ actions: [Action]) -> [Effect] {
     let a = h.policy.drainActions()
     #expect(!a.contains { if case .sampleStartClipboard = $0 { true } else { false } })
     let copy = a.compactMap { if case let .commitReady(t) = $0 { t } else { nil } }.last!
-    #expect(!h.policy.needsClipboardCounter(for: copy))
+    #expect(!h.policy.needsClipboardCounter(for: copy, context: h.context))
     #expect(h.commit(copy, result: .copied(attributableCounter: 11)) == nil)
     let insert = h.token()!
-    #expect(!h.policy.needsClipboardCounter(for: insert))
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: h.context))
     #expect(h.commit(insert, result: .axConfirmed) != nil)
     #expect(h.policy.request(.copy, context: h.context) == nil)
     let paste = h.policy.request(.paste, context: h.context)!
@@ -489,7 +539,7 @@ private func effects(_ actions: [Action]) -> [Effect] {
     h.policy.setCopyEnabled(true)
     h.policy.stop(); h.policy.send(.final(id, "words"))
     let copy = h.token()!
-    #expect(h.policy.needsClipboardCounter(for: copy))
+    #expect(h.policy.needsClipboardCounter(for: copy, context: h.context))
     #expect(h.commit(copy, result: .copied(attributableCounter: 11)) != nil)
     h.commit(h.token()!, result: .axConfirmed)
     h.final()
@@ -608,8 +658,10 @@ private func effects(_ actions: [Action]) -> [Effect] {
     let id = h.policy.activeGeneration!
     h.policy.send(.startupCompleted(id, h.ready, acquiredAdapter: true))
     h.policy.setListener(Listener())
-    #expect(!h.policy.isActive)
-    #expect(closes(h.policy.drainActions(), id))
+    #expect(h.policy.state == .finalizing && h.policy.activeGeneration == id)
+    h.policy.send(.final(id, "spoken words"))
+    #expect(h.policy.recovery?.text == "spoken words")
+    h.policy.cancel()
     #expect(h.policy.start(context: h.context))
     h.policy.stop()
     #expect(!h.policy.isActive)
@@ -683,6 +735,20 @@ private func effects(_ actions: [Action]) -> [Effect] {
     #expect(h.policy.activeGeneration == nil)
     #expect(h.policy.recovery == nil)
     #expect(h.commit(oldToken, result: .copied(attributableCounter: 11)) == nil)
+}
+
+@MainActor @Test func changedInputFinishesOnlyTheCurrentRecordingOnce() {
+    let h = Harness()
+    let id = h.begin(.held)
+    h.clock.now = Policy.minimumHeld
+    h.policy.send(.inputChanged(id + 1))
+    #expect(h.policy.state == .recordingHeld)
+    h.policy.send(.inputChanged(id))
+    h.policy.send(.inputChanged(id))
+    #expect(h.policy.drainActions().filter { $0 == .finalizeRequested(id, timed: false) }.count == 1)
+    h.policy.send(.final(id, "kept words"))
+    h.policy.send(.inputChanged(id))
+    #expect(h.policy.recovery?.text == "kept words")
 }
 
 @MainActor @Test func captureLimitFinalizesOnceAndIgnoresStaleGenerations() {
@@ -933,4 +999,219 @@ private actor DeliveryGate {
     h.policy.confirmPaste(paste.generation)
     #expect(!h.policy.drainActions().contains { if case .outcome(_, .pasteConfirmed) = $0 { true } else { false } })
     #expect(h.policy.lastOutcomes.last != .pasteConfirmed)
+}
+
+@MainActor @Test func listenerInterruptionForgetsHeldModifiersAndConsumedSpace() {
+    let h = Harness()
+    let enabled = h.policy.listener
+    let down = KeyEvent.flags(fn: true, control: false, option: false)
+    h.policy.key(down, context: h.context)
+    #expect(h.policy.key(.spaceDown(repeated: false), context: h.context))
+    h.policy.setListener(Listener())
+    h.policy.setListener(enabled)
+    #expect(!h.policy.key(.spaceUp, context: h.context))
+    h.policy.key(down, context: h.context)
+    #expect(h.policy.isActive)
+}
+
+// Late means the tap thread stopped waiting, so the key also reached the app in front.
+// It must still do what was asked: timing decides who sees the key, not whether speech survives.
+@MainActor @Test func aLateSpaceStillLocksAndStopsHandsFree() {
+    let h = Harness()
+    let down = KeyEvent.flags(fn: true, control: false, option: false)
+    let up = KeyEvent.flags(fn: false, control: false, option: false)
+    let id = holdFn(h)
+    #expect(!h.policy.key(.spaceDown(repeated: false), context: h.context, claim: { false }))
+    #expect(h.policy.state == .recordingToggle)
+    // The app saw this space go down, so it must also see it come up.
+    #expect(!h.policy.key(.spaceDown(repeated: true), context: h.context))
+    #expect(!h.policy.key(.spaceUp, context: h.context))
+    h.policy.key(up, context: h.context)
+    #expect(h.policy.state == .recordingToggle)
+    h.policy.key(down, context: h.context)
+    #expect(!h.policy.key(.spaceDown(repeated: false), context: h.context, claim: { false }))
+    #expect(h.policy.state == .finalizing && h.policy.activeGeneration == id)
+}
+
+@MainActor @Test func aLateEscapeStillCancels() {
+    let h = Harness()
+    let id = holdFn(h)
+    #expect(!h.policy.key(.escape(repeated: false), context: h.context, claim: { false }))
+    #expect(!h.policy.isActive && closes(h.policy.drainActions(), id))
+}
+
+@MainActor private func holdFn(_ h: Harness) -> UInt64 {
+    h.policy.key(.flags(fn: true, control: false, option: false), context: h.context)
+    let id = h.policy.activeGeneration!
+    h.policy.send(.startupCompleted(id, h.ready, acquiredAdapter: true))
+    h.clock.now += 10
+    #expect(h.policy.state == .recordingHeld)
+    return id
+}
+
+// System Settings coming forward, or macOS stopping the key listener, takes the shortcut away.
+// It must not take the words away.
+@MainActor @Test func losingTheListenerFinishesDictationInsteadOfDiscardingIt() {
+    for mode in [Mode.held, .toggle] {
+        let h = Harness()
+        #expect(h.policy.offerRecovery("earlier words", expectedGeneration: h.policy.generation))
+        let id = h.begin(mode)
+        h.clock.now += 10
+        _ = h.policy.drainActions()
+        h.policy.setListener(Listener())
+        #expect(h.policy.state == .finalizing && h.policy.activeGeneration == id)
+        #expect(h.policy.drainActions().contains(.finalizeRequested(id, timed: false)))
+        #expect(h.policy.recovery?.text == "earlier words")
+        // A second loss while the text is on its way changes nothing.
+        h.policy.setListener(Listener())
+        #expect(h.policy.state == .finalizing)
+        h.policy.send(.final(id, "new words"))
+        #expect(h.policy.state == .delivering)
+        h.policy.setListener(Listener())
+        #expect(h.policy.state == .delivering && h.policy.recovery?.text == "new words")
+    }
+}
+
+@MainActor @Test func losingTheListenerBeforeCaptureStartsKeepsTheEarlierWords() {
+    let h = Harness()
+    #expect(h.policy.offerRecovery("earlier words", expectedGeneration: h.policy.generation))
+    h.policy.start(mode: .held, context: h.context)
+    let id = h.policy.activeGeneration!
+    h.policy.setListener(Listener())
+    #expect(!h.policy.isActive && closes(h.policy.drainActions(), id))
+    #expect(h.policy.recovery?.text == "earlier words")
+    #expect(h.policy.message == "Shortcuts off")
+}
+
+@MainActor @Test func freshClipboardTargetSurvivesAnOlderMissingFocusReading() throws {
+    let h = Harness()
+    var field = h.normal
+    field.route = .qualifiedClipboard
+    h.final(destination: field)
+    let copy = try #require(h.token())
+    h.commit(copy, context: Context(destination: field, clipboardCounter: 10), result: .copied(attributableCounter: 11))
+    let insert = try #require(h.token())
+    h.policy.send(.observed(Context(destination: nil)))
+    var fresh = Context(destination: field)
+    if h.policy.needsClipboardCounter(for: insert, context: fresh) { fresh.clipboardCounter = 11 }
+    #expect(h.commit(insert, context: fresh, result: .pasteSent) == .pasteKey(insert, field))
+
+    let manual = try #require(h.policy.request(.paste, context: fresh, expectedDestination: field))
+    h.policy.send(.observed(Context(destination: nil)))
+    fresh.clipboardCounter = nil
+    if h.policy.needsClipboardCounter(for: manual, context: fresh) { fresh.clipboardCounter = 11 }
+    #expect(h.commit(manual, context: fresh, result: .pasteSent) == .pasteKey(manual, field))
+}
+
+@MainActor @Test func olderClipboardRouteCannotRequestAnUnneededCounter() throws {
+    let h = Harness()
+    var field = h.normal
+    field.route = .qualifiedClipboard
+    h.final(destination: field)
+    let copy = try #require(h.token())
+    let secure = Context(destination: field, secureEventInput: true)
+    #expect(!h.policy.needsClipboardCounter(for: copy, context: secure))
+    h.commit(copy, context: Context(destination: field, clipboardCounter: 10), result: .copied(attributableCounter: 11))
+    let insert = try #require(h.token())
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: secure))
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: Context(destination: nil)))
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: h.context))
+    h.policy.setCopyEnabled(false)
+    #expect(!h.policy.needsClipboardCounter(for: insert, context: Context(destination: field)))
+}
+
+@MainActor @Test func competingShortcutDiscardsOnlyTheNewHeldRecording() throws {
+    let h = Harness()
+    h.final("keep this")
+    h.commit(try #require(h.token()), result: .copied(attributableCounter: 11))
+    h.commit(try #require(h.token()), result: .axConfirmed)
+    let earlier = h.policy.recovery
+    h.policy.key(.flags(fn: true, control: false, option: false), context: h.context)
+    let id = try #require(h.policy.activeGeneration)
+    h.policy.send(.startupCompleted(id, h.ready, acquiredAdapter: true))
+    h.clock.now = 1
+    h.policy.key(.otherKeyDown, context: h.context)
+    #expect(!h.policy.isActive)
+    #expect(h.policy.recovery == earlier)
+    #expect(!h.policy.drainActions().contains(.finalizeRequested(id, timed: false)))
+}
+
+@MainActor @Test func timeoutNeverTurnsSpokenBreaksIntoTerminalInput() {
+    let h = Harness()
+    let id = h.begin()
+    h.policy.stop()
+    h.policy.send(.recognizedSpeech(id, "um echo new line text", Vocabulary(terms: []), language: "en", spokenBreaks: false))
+    h.clock.now = Policy.finalizationLifetime
+    h.policy.send(.tick)
+    #expect(h.policy.recovery?.text == "echo new line text")
+}
+
+@MainActor @Test func switchIntoTerminalRefusesMultilinePasteButRetainsText() throws {
+    for route in [InsertionRoute.qualifiedAX, .qualifiedClipboard] {
+        let h = Harness()
+        let text = "first\nSecond"
+        h.final(text)
+        let copy = try #require(h.token())
+        h.commit(copy, result: .copied(attributableCounter: 11))
+        var terminal = h.normal
+        terminal.process = "terminal"
+        terminal.route = route
+        terminal.acceptsLineBreaks = false
+        let context = Context(destination: terminal, clipboardCounter: 11)
+        let insert = try #require(h.token())
+        #expect(h.commit(insert, context: context, result: .pasteSent) == nil)
+        #expect(h.policy.recovery?.text == text)
+        #expect(h.policy.lastOutcomes.contains(.deliveryBlocked))
+        let paste = try #require(h.policy.request(.paste, context: context))
+        #expect(h.commit(paste, context: context, result: .pasteSent) == nil)
+    }
+}
+
+@MainActor @Test func longRecordingCanFinishAfterTheShortDeadline() {
+    let h = Harness()
+    let id = h.begin()
+    h.clock.now = 600
+    h.policy.send(.tick)
+    h.clock.now = 616
+    h.policy.send(.tick)
+    #expect(h.policy.state == .finalizing)
+    h.clock.now = 734
+    h.policy.send(.recognizedSpeech(id, "um first words", Vocabulary(terms: [])))
+    h.clock.now = 735
+    h.policy.send(.final(id, "too late"))
+    #expect(h.policy.recovery?.text == "first words")
+    #expect(!h.policy.drainActions().contains(.saveTimedOutAudio(id)))
+}
+
+@MainActor @Test func lateFinalWithoutTickUsesScaledBound() {
+    let h = Harness()
+    let id = h.begin()
+    h.clock.now = 300
+    h.policy.stop()
+    h.clock.now = 375
+    h.policy.send(.final(id, "late"))
+    #expect(h.policy.state == .recoverableError)
+    #expect(h.policy.drainActions().contains(.saveTimedOutAudio(id)))
+}
+
+@MainActor @Test func dateTimeoutCommitsOneQualifiedPaste() throws {
+    let h = Harness()
+    var editor = h.normal
+    editor.route = .qualifiedClipboard
+    let id = h.begin(destination: editor)
+    h.policy.stop()
+    let words = Vocabulary(terms: [], takeBacks: TakeBack.defaults)
+    h.policy.send(.recognizedSpeech(id, "Meet next Friday? No, I mean this Monday at 3 pm with Priya.", words, language: "en"))
+    h.clock.now = Policy.finalizationLifetime
+    h.policy.send(.tick)
+    h.policy.send(.final(id, "late rewrite"))
+    let copy = try #require(h.token())
+    let current = Context(destination: editor, clipboardCounter: 10)
+    #expect(h.commit(copy, context: current, result: .copied(attributableCounter: 11))
+        == .clipboardWrite(copy, "Meet this Monday at 3 pm with Priya?", expectedCounter: 10))
+    let paste = try #require(h.token())
+    let owned = Context(destination: editor, clipboardCounter: 11)
+    #expect(h.commit(paste, context: owned, result: .pasteSent) == .pasteKey(paste, editor))
+    #expect(h.commit(paste, context: owned, result: .pasteSent) == nil)
+    #expect(h.token() == nil)
 }

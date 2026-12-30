@@ -152,11 +152,12 @@ private func compare(_ before: String, _ pasted: String, _ now: String,
     #expect(compare("ship to Vassal", "ship to Vassal", "ship to Vassals") == .rewritten)
 }
 
-@Test func pairsLongerThanATermAreRejected() {
+@Test func longTargetsAreReplacementsOnly() {
     let long = String(repeating: "x", count: 51)
     let result = DictionaryImport.parse("vassal → \(long)", existing: existing)
-    #expect(result.newReplacements.isEmpty)
-    #expect(result.tooLong.count == 1)
+    #expect(result.newReplacements.first?.to == long)
+    #expect(result.newTerms.isEmpty)
+    #expect(DictionaryImport.parse(long + " → word", existing: existing).tooLong.count == 1)
 }
 
 @Test func savingAnEditKeepsWordsAddedMeanwhile() {
@@ -295,4 +296,17 @@ private func compare(_ before: String, _ pasted: String, _ now: String,
     #expect(!CorrectionLearner.isKeyboardSlip(heard: "Versel", correct: "Vercel", isCommonWord: common))
     #expect(!CorrectionLearner.isKeyboardSlip(heard: "open router", correct: "OpenRouter", isCommonWord: common))
     #expect(!CorrectionLearner.isKeyboardSlip(heard: "Fala", correct: "Falah", isCommonWord: common))
+}
+
+@Test func similarNamesAreRequiredEvenWithTheSameInitial() {
+    #expect(compare("Deploy on Vercel", "Deploy on Vercel", "Deploy on Vite") == .rewritten)
+    #expect(compare("Ask Casey", "Ask Casey", "Ask Katie") == .learned(.init(heard: "Casey", correct: "Katie")))
+    #expect(compare("Deploy on Vassal", "Deploy on Vassal", "Deploy on Vercel")
+        == .learned(.init(heard: "Vassal", correct: "Vercel", addsReplacement: false)))
+}
+
+@Test func shortNameCorrectionsNeedASingleEdit() {
+    #expect(compare("Ask Sam", "Ask Sam", "Ask Sue") == .rewritten)
+    #expect(compare("Ask Ben", "Ask Ben", "Ask Bob") == .rewritten)
+    #expect(compare("Ask Jon", "Ask Jon", "Ask John") == .learned(.init(heard: "Jon", correct: "John")))
 }

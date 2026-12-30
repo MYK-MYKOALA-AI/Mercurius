@@ -5,25 +5,6 @@ import AppKit
 // direct page read, the Accessibility read and a full clip, and writes one JSON line per app with
 // counts and outcomes only (no page text, no URLs beyond the host).
 @MainActor enum CaptureSelfTest {
-    // `CursusVox --self-test-docs <browser bundle> <docs page address> <file>`: the Google Docs export
-    // alone, as fn+W and fn+T run it, with no keys pressed and no window brought forward. Writes one
-    // JSON line of counts (no document text, no file name).
-    static func docs(browser: String, page: String, writingTo path: String) async {
-        var row: [String: Any] = ["browser": browser]
-        if let export = GoogleDocs.export(for: page) {
-            row["format"] = export.fileExtension
-            let started = Date()
-            if let file = await DocsExport.fetch(export, browser: browser) {
-                let body = GoogleDocs.body(file.text, isTable: export.isTable)
-                row["words"] = body.split(whereSeparator: \.isWhitespace).count
-                row["bytes"] = file.text.utf8.count
-                row["trashed"] = file.left == nil
-            } else { row["export"] = "none" }
-            row["seconds"] = (Date().timeIntervalSince(started) * 10).rounded() / 10
-        } else { row["export"] = "not a docs page" }
-        let data = (try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys])) ?? Data()
-        FileManager.default.createFile(atPath: path, contents: data + Data("\n".utf8))
-    }
     static func run(writingTo path: String, also extra: [String] = []) async {
         let clipper = WebClipper()
         var lines: [String] = []
@@ -54,10 +35,6 @@ import AppKit
                 }
                 if let url = seen.url, url.hasPrefix("http"), seen.words > 0 {
                     row["axNoteChars"] = seen.note(url: url).markdown.count
-                    if let id = YouTubeTranscript.videoID(url) {
-                        let lines = await YouTubeTranscript.fetch(id: id)
-                        row["transcriptWords"] = lines.map { $0.reduce(0) { $0 + $1.text.split(separator: " ").count } } ?? -1
-                    }
                     if let copy = try? await clipper.clip(html: seen.html, url: url, timeout: 20) {
                         row["axViaClipperChars"] = copy.markdown.count
                     }

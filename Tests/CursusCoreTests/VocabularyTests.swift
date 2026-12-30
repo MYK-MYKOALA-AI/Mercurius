@@ -62,3 +62,10 @@ import Testing
         vocabulary: vocabulary
     ) == .accepted)
 }
+
+@Test func equalLengthRulesUseStableSpellingOrder() {
+    let keys = (10...59).map { "word\($0)" }
+    let pairs = Dictionary(uniqueKeysWithValues: keys.reversed().map { ($0, "value") })
+    let vocabulary = Vocabulary(terms: [], replacements: pairs)
+    #expect(vocabulary.replacements.map(\.from) == keys)
+}

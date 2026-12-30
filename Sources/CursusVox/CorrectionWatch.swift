@@ -1,4 +1,5 @@
 import AppKit
+import NaturalLanguage
 import ApplicationServices
 import Carbon
 import CursusCore
@@ -12,7 +13,8 @@ import CursusCore
 @MainActor final class CorrectionWatch {
     static let window: TimeInterval = 60
     static let interval: TimeInterval = 2
-    var learned: ((CorrectionLearner.Correction) -> Void)?
+    var learned: ((CorrectionLearner.Correction, String) -> Void)?
+    private var language = "en"
     private nonisolated(unsafe) var element: AXUIElement?
     private var pid: pid_t = 0
     private var app: String?
@@ -28,18 +30,24 @@ import CursusCore
 
     // `field` is the exact element the paste was delivered to (NativeContext.deliveredField),
     // so no focus query happens here and a different field can never be watched.
-    func start(pasted text: String, field: FieldHandle?, now: TimeInterval) {
+    nonisolated static func allowsLearning(bundleID: String?, name: String?) -> Bool {
+        NativeTargets.classifyAppLevel(bundleID: bundleID, name: name) == .normal
+            && !CleanupContext.terminals.contains(bundleID ?? "")
+    }
+
+    func start(pasted text: String, field: FieldHandle?, now: TimeInterval, language: String) {
         stop()
-        let front = NSWorkspace.shared.frontmostApplication
-        app = front?.bundleIdentifier
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              Self.allowsLearning(bundleID: front.bundleIdentifier, name: front.localizedName) else { return }
+        self.language = language
+        app = front.bundleIdentifier
         // A blind paste: the app shows macOS no focused field (many Electron and web apps).
         guard let field else { return log("skipped", "no field visible") }
         guard !IsSecureEventInputEnabled() else { return log("skipped", "secure input") }
         guard !TranscriptCleanup.isCodeShaped(text) else { return log("skipped", "technical text") }
         var owner: pid_t = 0
-        guard AXUIElementGetPid(field.element, &owner) == .success, let front, front.processIdentifier == owner
+        guard AXUIElementGetPid(field.element, &owner) == .success, front.processIdentifier == owner
         else { return log("skipped", "field's app isn't frontmost") }
-        guard !AICleanup.terminals.contains(front.bundleIdentifier ?? "") else { return log("skipped", "terminal") }
         AXUIElementSetMessagingTimeout(field.element, 0.2)
         element = field.element; pid = owner; pasted = text; until = now + Self.window; checkedAt = now - Self.interval
         log("watching")
@@ -56,7 +64,9 @@ import CursusCore
         guard now <= until else { return baseline == nil ? stop("no-baseline", "pasted text not found after the caret") : stop("expired") }
         guard now - checkedAt >= Self.interval else { return }
         checkedAt = now
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, !IsSecureEventInputEnabled() else { return }
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == pid,
+              Self.allowsLearning(bundleID: front.bundleIdentifier, name: front.localizedName),
+              !IsSecureEventInputEnabled() else { return }
         reading = true
         let current = session
         nonisolated(unsafe) let target = field
@@ -89,7 +99,7 @@ import CursusCore
         // Act only on text that has stayed the same for a poll, so a word half-typed mid-fix ("Vers") is never learned.
         guard snapshot.text == before.text || snapshot.text == settled else { settled = snapshot.text; return }
         switch CorrectionLearner.compare(before: before.text, pastedAt: before.at, pasted: pasted, now: snapshot.text,
-                                         isCommonWord: Self.isCommonWord) {
+                                         isCommonWord: { Self.isCommonWord($0, language: language) }) {
         case let .learned(fix):
             log("learned", fix.addsReplacement ? "name and replacement" : "name only")
             // Keep watching: a second name in the same dictation gets fixed a moment later.
@@ -98,7 +108,7 @@ import CursusCore
             if length > 0, before.at + length <= text.count {
                 pasted = String(text[before.at..<(before.at + length)]); baseline = (snapshot.text, before.at)
             } else { stop() }
-            learned?(fix)
+            learned?(fix, language)
         case let .outside(at): baseline = (snapshot.text, at)
         case .unchanged: break
         case .rewritten: stop("stopped", "edit isn't a name fix")
@@ -108,6 +118,10 @@ import CursusCore
     // Off the main thread: the field's text and caret (as a character offset), only
     // if it is provably not a password field and not a huge document.
     private nonisolated static func read(_ field: AXUIElement) -> (text: String, caret: Int?)? {
+        var role: CFTypeRef?
+        guard !IsSecureEventInputEnabled(),
+              AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success,
+              let role = role as? String, role != kAXSecureTextFieldSubrole as String else { return nil }
         var subrole: CFTypeRef?
         switch AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole) {
         case .success: if subrole as? String == kAXSecureTextFieldSubrole as String { return nil }
@@ -125,14 +139,19 @@ import CursusCore
         if AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, &range) == .success,
            let range, CFGetTypeID(range) == AXValueGetTypeID() {
             var selected = CFRange()
-            if AXValueGetValue(range as! AXValue, .cfRange, &selected), selected.length == 0,
-               selected.location <= text.utf16.count {
-                // AX counts UTF-16 units; the learner counts characters.
-                let index = String.Index(utf16Offset: selected.location, in: text)
-                caret = text.distance(from: text.startIndex, to: index)
+            if AXValueGetValue(range as! AXValue, .cfRange, &selected) {
+                caret = Self.caret(in: text, selected: selected)
             }
         }
         return (text, caret)
+    }
+
+    // AX counts UTF-16 units. A missing or invalid offset means no caret.
+    nonisolated static func caret(in text: String, selected: CFRange) -> Int? {
+        guard selected.length == 0, (0...text.utf16.count).contains(selected.location),
+              let index = String.Index(text.utf16.index(text.utf16.startIndex, offsetBy: selected.location), within: text)
+        else { return nil }
+        return text.distance(from: text.startIndex, to: index)
     }
 
     // Where the paste landed: right before the caret, or, in editors whose caret doesn't report
@@ -148,12 +167,23 @@ import CursusCore
         return text.components(separatedBy: needle).count - 1
     }
 
-    // Ordinary English per the system spell checker, as the user spelled it:
-    // "blue" and "Monday" are words, "Vercel" is a name.
-    static func isCommonWord(_ word: String) -> Bool {
-        let miss = NSSpellChecker.shared.checkSpelling(of: word, startingAt: 0, language: "en",
-                                                       wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
-        return miss.location == NSNotFound
+    // Prefer the actual recogniser locale. Cloud text has no locale, so
+    // estimate it locally before falling back to the selected language.
+    static func spellingLanguage(_ locale: String?, text: String) -> String {
+        let id = locale ?? NLLanguageRecognizer.dominantLanguage(for: text)?.rawValue
+            ?? SpeechLanguageStore.choice.active ?? "en"
+        return Locale(identifier: id).language.languageCode?.identifier ?? "en"
+    }
+
+    static func isCommonWord(_ word: String, language: String = "en") -> Bool {
+        isCommonWord(word, language: language) { text, language in
+            NSSpellChecker.shared.checkSpelling(of: text, startingAt: 0, language: language,
+                                                wrap: false, inSpellDocumentWithTag: 0, wordCount: nil)
+        }
+    }
+
+    static func isCommonWord(_ word: String, language: String = "en", checkSpelling: (String, String) -> NSRange) -> Bool {
+        checkSpelling(word, language).location == NSNotFound
     }
 }
 

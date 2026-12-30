@@ -44,34 +44,3 @@ private func judged(_ raw: String, _ output: String) -> TranscriptCleanup.Verdic
         #expect(TranscriptCleanup.isTechnical("can you open README.md"))
     }
 }
-
-@Suite struct LiteralAppPresetTests {
-    let global = RecoveryConfiguration(engine: .cloud, speechModel: "speech", cleanupModel: "clean", cleanupEnabled: true, smart: true)
-
-    @Test func literalAppsGetRemoveOnlyCleanup() {
-        let r = AppPreset.resolve(bundleID: "chat", presets: [], global: global, strictApps: ["term"], literalApps: ["chat"])
-        #expect(r.style == .clean); #expect(r.configuration.cleanupEnabled); #expect(!r.configuration.smart)
-    }
-    @Test func aPresetWithoutAStyleStaysRemoveOnly() {
-        let r = AppPreset.resolve(bundleID: "chat", presets: [.init(bundleID: "chat", cleanupModel: "other")], global: global, strictApps: [], literalApps: ["chat"])
-        #expect(r.style == .clean); #expect(r.configuration.cleanupModel == "other")
-    }
-    @Test func explicitChoicesWin() {
-        let natural = AppPreset.resolve(bundleID: "chat", presets: [.init(bundleID: "chat", style: .natural)], global: global, strictApps: [], literalApps: ["chat"])
-        #expect(natural.style == .natural)
-        let strict = AppPreset.resolve(bundleID: "chat", presets: [], global: global, strictApps: ["chat"], literalApps: ["chat"])
-        #expect(strict.style == .strict); #expect(!strict.configuration.cleanupEnabled)
-    }
-    @Test func theGlobalOffSwitchStillWins() {
-        var off = global; off.cleanupEnabled = false
-        #expect(!AppPreset.resolve(bundleID: "chat", presets: [], global: off, strictApps: [], literalApps: ["chat"]).configuration.cleanupEnabled)
-    }
-    @Test func unavailablePresetModelsFallBackInsteadOfRefusing() {
-        let r = AppPreset.resolve(bundleID: "app", presets: [.init(bundleID: "app", speechModel: "gone-s", cleanupModel: "gone-c")], global: global, strictApps: [], literalApps: [])
-        let fixed = r.falling(backTo: global, speechAvailable: { _ in false }, cleanupAvailable: { _ in false })
-        #expect(fixed.configuration.cleanupModel == "clean"); #expect(fixed.configuration.speechModel == "speech")
-        #expect(!fixed.cleanupOverride); #expect(!fixed.speechOverride)
-        let kept = r.falling(backTo: global, speechAvailable: { _ in true }, cleanupAvailable: { _ in true })
-        #expect(kept == r)
-    }
-}

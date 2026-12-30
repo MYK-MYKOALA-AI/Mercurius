@@ -21,9 +21,8 @@ enum NativeTargets {
     // Element identity used when an app exposes no focused AX element.
     static let appLevelElement = "app-level"
 
-    // Paste into whatever field is focused. A field whose subrole
-    // can't be read still pastes; password fields are refused by the secure event
-    // input check, which every macOS and browser password field turns on.
+    // Some ordinary browser fields have no subrole. Respect reported secure
+    // fields and secure event input, but neither signal is universal.
     static func classify(bundleID: String?, name: String? = nil, role: String?, subrole: String?) -> Classification {
         if role == kAXSecureTextFieldSubrole || subrole == kAXSecureTextFieldSubrole { return .secure }
         if let app = classifyApp(bundleID: bundleID, name: name) { return app }
@@ -77,6 +76,7 @@ enum NativeTargets {
         target.element != appLevelElement
     }
     private static func classifyApp(bundleID: String?, name: String?) -> Classification? {
+        if CaptureAdmission.isCredentialApplication(name: name, bundleID: bundleID) { return .custom }
         guard let bundleID, !bundleID.isEmpty else { return .unknown }
         let lowered = (name ?? "").lowercased()
         if remotes.contains(bundleID) || remoteNames.contains(where: lowered.contains) { return .remote }

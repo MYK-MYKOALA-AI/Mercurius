@@ -331,3 +331,77 @@ private let dictionary = Vocabulary(terms: ["Vercel", "Maelah"])
     #expect(TranscriptCleanup.judgeSmart(raw: "Ask Alice, Alice, Alicia.", output: "Ask Alicia.",
         vocabulary: Vocabulary(terms: ["Alice", "Alicia"], takeBacks: [])) != .accepted)
 }
+
+@Test func smartCorrectionKeepsTheRestOfTheDictation() {
+    let enabled = Vocabulary(terms: ["BlueRiver"], takeBacks: TakeBack.defaults)
+    for (raw, output) in [
+        ("Pay Mira 40 on Tuesday, sorry, Wednesday.", "Pay Mira on Wednesday."),
+        ("Pay Mira 40 on Tuesday, actually, Wednesday.", "Pay 40 on Wednesday."),
+        ("Send BlueRiver the report. Book Tuesday, sorry, Wednesday.", "Send the report. Book Wednesday."),
+        ("Book Tuesday, actually, Wednesday and pay Mira 40.", "Book Wednesday."),
+        ("Keep the original invoice. File it Tuesday, sorry, Wednesday.", "File it Wednesday."),
+        ("Pay 50, sorry, I forgot the invoice.", "Pay I forgot the invoice."),
+        ("Pay Mira 40 on Tuesday, actually, Wednesday.", "Pay Mira 40 on Tuesday."),
+        ("Do not pay Mira. Book Tuesday, sorry, Wednesday.", "Pay Mira. Book Wednesday."),
+        ("Pay Mira 40 on Tuesday, no, Wednesday.", "Pay Mira on Wednesday."),
+        ("Pay Mira 40 on Tuesday, no wait, Wednesday.", "Wednesday."),
+        ("Ask Mira, sorry, send a copy.", "Ask send a copy."),
+        ("Mira, sorry, please send a copy.", "Please send a copy."),
+        ("Book BlueRiver, sorry, send a copy.", "Book send a copy."),
+        ("Book Tuesday, actually no refunds.", "Book refunds.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) != .accepted, "\(output)")
+    }
+    for (raw, output) in [
+        ("Pay Mira 40 on Tuesday, sorry, Wednesday.", "Pay Mira 40 on Wednesday."),
+        ("Pay Mira 40 on Tuesday, no, Wednesday.", "Pay Mira 40 on Wednesday."),
+        ("Tuesday, no, Wednesday.", "Wednesday."),
+        ("Ask Mira, sorry, Lina about the invoice.", "Ask Lina about the invoice."),
+        ("Pay Mira 40, actually, 50.", "Pay Mira 50."),
+        ("Do not pay Mira. Book Tuesday, sorry, Wednesday.", "Do not pay Mira. Book Wednesday.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) == .accepted, "\(output)")
+    }
+}
+
+@Test func smartMatchesShortCorrectionsWithoutDroppingNearbyFacts() {
+    let enabled = Vocabulary(terms: [], takeBacks: TakeBack.defaults)
+    for (raw, output) in [
+        ("Let's meet at the office, sorry, the cafe at ten.", "Let's meet at the cafe at ten."),
+        ("The budget is five hundred, no, six hundred dollars.", "The budget is six hundred dollars."),
+        ("Book it for two, sorry, three people.", "Book it for three people."),
+        ("Order twelve chairs, sorry, ten chairs for the hall.", "Order ten chairs for the hall."),
+        ("We should use blue, actually, green for the button.", "We should use green for the button.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) == .accepted, "\(raw)")
+    }
+    for (raw, output) in [
+        ("Pay Jordan 500 dollars and pay Alice 100 dollars. Sorry, I forgot to attach the receipt.",
+         "Pay Jordan 100 dollars and forgot to attach the receipt."),
+        ("Reply yes, no, or maybe.", "Reply maybe."),
+        ("Tell Mia the code is 4417, sorry, this is urgent.", "Tell Mia this is urgent."),
+        ("Pay five hundred, sorry, send the invoice.", "Pay send the invoice.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) != .accepted, "\(raw)")
+    }
+}
+
+@Test func shortCorrectionsShareAnEdgeAndPreserveValueKinds() {
+    let enabled = Vocabulary(terms: [], takeBacks: TakeBack.defaults)
+    for (raw, output) in [
+        ("Meet at the big office, sorry, the small cafe.", "Meet at the small cafe."),
+        ("Use the old logo, no, the new logo.", "Use the new logo."),
+        ("Ring Dave, sorry, ring Dan.", "Ring Dan."),
+        ("It's on level two, sorry, level three.", "It's on level three.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) == .accepted, "\(raw)")
+    }
+    for (raw, output) in [
+        ("On level two, sorry, level blue.", "On level blue."),
+        ("Meet on Monday, sorry, on level four.", "Meet on level four."),
+        ("Send no gifts, sorry, send flowers.", "Send flowers."),
+        ("Send gifts. Sorry, send notes.", "Send notes.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) != .accepted, "\(raw)")
+    }
+}
