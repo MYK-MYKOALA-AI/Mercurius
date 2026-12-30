@@ -247,7 +247,7 @@ public enum CorrectionLearner {
     public static func isNewWord(_ term: String, existing: [String]) -> Bool {
         isSafeToAdopt(term) && !existing.contains { $0.caseInsensitiveCompare(term) == .orderedSame || close(term, $0) }
     }
-    // Spelled close: at most a third of the letters differ (at least two may), comparing
+    // Spelled close: short names allow one edit, longer names about a third, comparing
     // letters only, with the common sound-alike spellings folded ("c"/"k", "ph"/"f", "y"/"i").
     static func close(_ heard: String, _ correct: String) -> Bool {
         func key(_ text: String) -> [Character] {
@@ -262,7 +262,8 @@ public enum CorrectionLearner {
         }
         let a = key(heard), b = key(correct)
         guard !a.isEmpty, !b.isEmpty else { return false }
-        return distance(a, b) <= max(2, max(a.count, b.count) / 3)
+        let limit = min(heard.count, correct.count) <= 4 ? 1 : max(2, max(a.count, b.count) / 3)
+        return distance(a, b) <= limit
     }
     // Levenshtein distance.
     static func distance(_ a: [Character], _ b: [Character]) -> Int {

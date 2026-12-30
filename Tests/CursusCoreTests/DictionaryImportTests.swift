@@ -303,3 +303,9 @@ private func compare(_ before: String, _ pasted: String, _ now: String,
     #expect(compare("Deploy on Vassal", "Deploy on Vassal", "Deploy on Vercel")
         == .learned(.init(heard: "Vassal", correct: "Vercel", addsReplacement: false)))
 }
+
+@Test func shortNameCorrectionsNeedASingleEdit() {
+    #expect(compare("Ask Sam", "Ask Sam", "Ask Sue") == .rewritten)
+    #expect(compare("Ask Ben", "Ask Ben", "Ask Bob") == .rewritten)
+    #expect(compare("Ask Jon", "Ask Jon", "Ask John") == .learned(.init(heard: "Jon", correct: "John")))
+}
