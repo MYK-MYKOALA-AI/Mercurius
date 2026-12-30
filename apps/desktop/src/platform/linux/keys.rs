@@ -94,7 +94,7 @@ impl Layout {
             Some(v) => self.code(CONTROL_L).map(|control| (control, v)),
             None => self.code(SHIFT_L).zip(self.code(INSERT)),
         };
-        PasteKeys { primary: terminal, codes }
+        PasteKeys { primary: letter.is_none(), codes }
     }
 
     fn key(&self, code: u32) -> Key {
@@ -221,8 +221,12 @@ impl Keys {
     }
 
     pub fn paste(&self, target: Target) -> Result<(), String> {
-        let keys = target.paste.codes;
-        let (modifier, key) = keys.ok_or("This keyboard layout has no paste keys.")?;
+        let layout = self.0.layout.lock().unwrap();
+        let keys = layout.paste(target.paste.primary);
+        if keys.primary != target.paste.primary || keys.codes != target.paste.codes {
+            return Err("The keyboard layout changed.".into());
+        }
+        let (modifier, key) = keys.codes.ok_or("This keyboard layout has no paste keys.")?;
         let conn = &self.0.conn;
         for (kind, code) in [
             (xproto::KEY_PRESS_EVENT, modifier),

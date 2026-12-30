@@ -45,8 +45,8 @@ x11rb::atom_manager! {
 
 type PressKeys = Box<dyn FnOnce() -> Result<(), String> + Send>;
 enum Command {
-    Copy(String),
-    Paste { text: String, restore: bool, client: Option<u32>, terminal: bool, press: PressKeys },
+    Copy { text: String, primary: bool },
+    Paste { text: String, restore: bool, client: Option<u32>, primary: bool, press: PressKeys },
 }
 type Reply = Result<Delivery, String>;
 
@@ -116,19 +116,23 @@ impl Clipboard {
     }
 
     pub fn copy(&self, text: &str) -> Result<(), String> {
-        self.ask(Command::Copy(text.into())).map(|_| ())
+        self.ask(Command::Copy { text: text.into(), primary: false }).map(|_| ())
+    }
+
+    pub fn copy_for_insert(&self, text: &str) -> Result<(), String> {
+        self.ask(Command::Copy { text: text.into(), primary: true }).map(|_| ())
     }
 
     pub fn paste(
         &self,
         text: &Text,
         client: Option<u32>,
-        terminal: bool,
+        primary: bool,
         press: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Reply {
         let press = Box::new(press);
         let (text, restore) = (text.text.clone(), text.restore_clipboard);
-        self.ask(Command::Paste { text, restore, client, terminal, press })
+        self.ask(Command::Paste { text, restore, client, primary, press })
     }
 }
 
@@ -151,17 +155,16 @@ impl Owner {
             let mut before = None;
             let mut mine: Box<dyn Fn(Window) -> bool> = Box::new(|_| true);
             let reply = match command {
-                Command::Copy(text) => {
-                    let text = self.dictated(text);
-                    self.set(self.atoms.CLIPBOARD, Some(text)).map(|()| Delivery::Sent)
+                Command::Copy { text, primary } => {
+                    self.offer(text, primary).map(|()| Delivery::Sent)
                 }
-                Command::Paste { text, restore, client, terminal, press } => {
+                Command::Paste { text, restore, client, primary, press } => {
                     let mask = self.conn.setup().resource_id_mask;
                     mine = Box::new(move |by| client.is_none_or(|client| by & !mask == client));
                     let kept = if restore { self.current() } else { Ok(None) };
                     kept.and_then(|kept| {
                         before = kept;
-                        self.paste(text, terminal, press, &mine)
+                        self.paste(text, primary, press, &mine)
                     })
                 }
             };
@@ -176,6 +179,15 @@ impl Owner {
         }
     }
 
+    /// Shift+Insert may read either selection, even outside terminals.
+    fn offer(&mut self, text: String, primary: bool) -> Result<(), String> {
+        let text = self.dictated(text);
+        if primary {
+            self.set(AtomEnum::PRIMARY.into(), Some(text.clone()))?;
+        }
+        self.set(self.atoms.CLIPBOARD, Some(text))
+    }
+
     fn dictated(&self, text: String) -> Contents {
         Contents { kind: self.atoms.UTF8_STRING, bytes: text.into_bytes(), dictated: true }
     }
@@ -184,15 +196,11 @@ impl Owner {
     fn paste(
         &mut self,
         text: String,
-        terminal: bool,
+        primary: bool,
         press: PressKeys,
         mine: &dyn Fn(Window) -> bool,
     ) -> Reply {
-        let text = self.dictated(text);
-        if terminal {
-            self.set(AtomEnum::PRIMARY.into(), Some(text.clone()))?;
-        }
-        self.set(self.atoms.CLIPBOARD, Some(text))?;
+        self.offer(text, primary)?;
         // Clipboard histories ask at once; that is not the paste.
         self.pump(Duration::from_millis(10), |_| false)?;
         if let Err(why) = press() {

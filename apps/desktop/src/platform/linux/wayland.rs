@@ -141,7 +141,7 @@ impl Desktop for Wayland {
         // Shift+Insert works in terminals and editors alike, whichever clipboard they read.
         match &self.writer {
             Writer::X11(clipboard) => {
-                clipboard.copy(&text.text)?;
+                clipboard.copy_for_insert(&text.text)?;
                 Ok(match self.press() {
                     Ok(()) => Delivery::Sent,
                     Err(why) => Delivery::Copied(why),
