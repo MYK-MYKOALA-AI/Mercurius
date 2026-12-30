@@ -55,7 +55,9 @@ public enum TranscriptCleanup {
         func isDash(_ piece: Piece) -> Bool { ["\u{2014}", "\u{2013}"].contains(piece.word) }
         // A comma alone can join complete clauses or mark emphasis. Only
         // collapse an unfinished fragment ("we, we", "I want to, I want to").
-        let unfinished: Set<String> = ["i", "we", "he", "she", "they", "the", "a", "an", "my", "our", "your", "to"]
+        let unfinished: Set<String> = ["i", "we", "he", "she", "they", "the", "a", "an", "my", "our", "your", "to",
+            "and", "but", "or", "because", "if", "their", "i'm", "it's", "we're", "they're", "you're", "he's", "she's"]
+        let subjects: Set<String> = ["i", "we", "you", "he", "she", "it", "they"]
         var sentence = [Int](repeating: 0, count: pieces.count), current = 0
         for index in pieces.indices {
             sentence[index] = current
@@ -72,8 +74,13 @@ public enum TranscriptCleanup {
                       first.allSatisfy({ !pieces[$0].deleted && ordinary(pieces[$0]) }),
                       first.dropLast().allSatisfy({ pieces[$0].trail.isEmpty }),
                       ["", ","].contains(pieces[first.upperBound - 1].trail) else { continue }
-                var next = first.upperBound, marked = pieces[next - 1].trail == ","
-                    && unfinished.contains(pieces[next - 1].core.lowercased())
+                var next = first.upperBound
+                let ending = pieces[next - 1].core.lowercased().replacingOccurrences(of: "’", with: "'")
+                let after = next + length
+                let restart = length > 1 && (index == 0 || sentence[index - 1] != sentence[index])
+                    && subjects.contains(pieces[index].core.lowercased())
+                    && after < pieces.count && sentence[after] == sentence[index]
+                var marked = pieces[next - 1].trail == "," && (unfinished.contains(ending) || restart)
                 while next < pieces.count, pieces[next].isFiller || isDash(pieces[next]) {
                     if pieces[next].trail.contains(where: sentenceEnd.contains) { break }
                     marked = true; next += 1
@@ -100,7 +107,7 @@ public enum TranscriptCleanup {
             let carried = String(pieces[index].trail.filter(pause.contains))
             let core = pieces[kept].core
             guard !carried.isEmpty, !pieces[kept].trail.contains(where: sentenceEnd.contains),
-                  let last = core.last, last.isLetter || last.isNumber || last == "'" || last == "\u{2019}"
+                  let last = core.last, last.isLetter || last.isNumber || last == "%" || last == "'" || last == "\u{2019}"
             else { continue }
             if pieces[kept].trail.hasSuffix(",") { pieces[kept].word.removeLast(); pieces[kept].trail.removeLast() }
             pieces[kept].word += carried; pieces[kept].trail += carried
