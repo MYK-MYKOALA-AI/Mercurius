@@ -1,0 +1,22 @@
+Copyright lines embedded in the fonts bundled by epaint_default_fonts.
+The licence texts in this folder do not repeat them.
+
+Ubuntu-Light.ttf
+Copyright 2011 Canonical Ltd. Licensed under the Ubuntu Font Licence 1.0
+Ubuntu and Canonical are registered trademarks of Canonical Ltd.
+Terms: UFL.txt
+
+NotoEmoji-Regular.ttf
+Copyright 2013 Google Inc. All Rights Reserved.
+Noto is a trademark of Google Inc.
+Licensed under the SIL Open Font License, Version 1.1.
+Terms: OFL.txt
+
+Hack-Regular.ttf
+Copyright (c) 2018 Source Foundry Authors
+Copyright (c) 2003 by Bitstream, Inc. All Rights Reserved.
+Terms: Hack-Regular.txt
+
+emoji-icon-font.ttf and its subset egui-icons.ttf
+Copyright (c) 2014 John Slegers
+Terms: emoji-icon-font-mit-license.txt

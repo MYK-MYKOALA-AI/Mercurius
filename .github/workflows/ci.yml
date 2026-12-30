@@ -61,7 +61,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -75,3 +75,48 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Licence notices for every shipped target
+        run: |
+          cargo fetch --locked
+          for target in x86_64-unknown-linux-gnu x86_64-pc-windows-msvc x86_64-pc-windows-gnu; do
+            python scripts/package-licenses.py "$target" "notices-$target"
+            wc -l "notices-$target/rust/INDEX.txt"
+          done
+      - name: Installer and package tests
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B tests/archives.py
+          python3 -B tests/package.py
+          python3 -B tests/install.py
+      # The tests above use a stand-in for Cargo. These steps build and install
+      # with the real dependencies, using the documented commands.
+      - name: Install from source, then update from the package
+        if: runner.os == 'Linux'
+        run: |
+          (cd ../.. && python3 apps/desktop/scripts/install.py)
+          "$HOME/.local/bin/mercurius" --help | grep 'Mercurius:'
+          first=$(readlink "$HOME/.local/bin/mercurius")
+          sh scripts/package.sh
+          mkdir "$RUNNER_TEMP/package"
+          tar -xzf dist/mercurius-linux-x86_64.tar.gz -C "$RUNNER_TEMP/package"
+          (cd "$RUNNER_TEMP/package/mercurius-linux-x86_64" && python3 install.py)
+          test "$first" != "$(readlink "$HOME/.local/bin/mercurius")"
+          "$HOME/.local/bin/mercurius" --help | grep 'Mercurius:'
+      # Hosted Windows runners are administrators, which the installer refuses.
+      # Answer only that question. The rest is the documented entry point.
+      - name: Install from source
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: |
+          python - <<'PY'
+          import ctypes, runpy, subprocess, sys
+          sys.path.insert(0, "apps/desktop/scripts")
+          ctypes.windll.shell32.IsUserAnAdmin = lambda: 0
+          runpy.run_path("apps/desktop/scripts/install.py", run_name="__main__")
+          from deployment import current, locations
+          base, launcher = locations("windows")
+          assert launcher.is_file() and current(base, launcher, "windows")
+          program = next(base.glob("version-*/mercurius.exe"))
+          text = subprocess.run([program, "--help"], capture_output=True, text=True, check=True).stdout
+          assert "Mercurius:" in text, text
+          PY

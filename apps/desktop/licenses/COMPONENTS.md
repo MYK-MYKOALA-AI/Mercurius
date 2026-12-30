@@ -4,6 +4,10 @@ The top-level LICENSE covers Mercurius. The Rust dependency list and copies of
 their notices are under `licenses/rust/`. This package contains no speech models.
 Those are separate downloads with their own terms.
 
+Some Rust crates publish without their licence text. The build adds reviewed
+copies of the upstream terms and copyright lines to their folders. It stops on
+any crate or version that has not been reviewed.
+
 | Package | Application | Native libraries beside it |
 | --- | --- | --- |
 | Windows x64 | mercurius.exe | sherpa-onnx-c-api.dll, onnxruntime.dll, onnxruntime_providers_shared.dll |
