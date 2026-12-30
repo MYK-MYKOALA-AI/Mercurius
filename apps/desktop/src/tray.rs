@@ -65,7 +65,10 @@ pub fn describe(status: &Status) -> String {
     }
 }
 
-fn after_copy(_current: &Status, result: Result<(), String>) -> Status {
+fn after_copy(current: &Status, result: Result<(), String>) -> Status {
+    if matches!(current, Status::Recording { .. } | Status::Working) {
+        return current.clone();
+    }
     result.map(|()| "Copied.".to_string()).map_or_else(Status::Problem, Status::Ready)
 }
 
