@@ -71,16 +71,27 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
 }
 
 fn listen(events: &Sender<Event>, ready: &Sender<()>) {
-    let heard = runtime()
-        .and_then(|r| r.block_on(portal_shortcuts(events, ready)).map_err(|e| e.to_string()));
-    if let Err(why) = heard {
+    supervise(events, |bound| {
+        runtime().and_then(|r| {
+            r.block_on(portal_shortcuts(events, ready, bound)).map_err(|e| e.to_string())
+        })
+    });
+}
+
+fn supervise(events: &Sender<Event>, mut session: impl FnMut(&mut bool) -> Result<(), String>) {
+    let mut bound = false;
+    if let Err(why) = session(&mut bound) {
         // Shown over "Ready", which would not be true of the shortcut. If the desktop has no
         // such service at all, `limits` says what to do instead.
         _ = events.send(Event::ShortcutLost(format!("The desktop gave no shortcut: {why}")));
     }
 }
 
-async fn portal_shortcuts(events: &Sender<Event>, ready: &Sender<()>) -> ashpd::Result<()> {
+async fn portal_shortcuts(
+    events: &Sender<Event>,
+    ready: &Sender<()>,
+    bound: &mut bool,
+) -> ashpd::Result<()> {
     let portal = GlobalShortcuts::new().await?;
     let session = portal.create_session(Default::default()).await?;
     // The desktop may now ask the user, which can take as long as it likes.
@@ -93,6 +104,7 @@ async fn portal_shortcuts(events: &Sender<Event>, ready: &Sender<()>) -> ashpd::
     let mut pressed = Box::pin(portal.receive_activated().await?).fuse();
     let mut released = Box::pin(portal.receive_deactivated().await?).fuse();
     portal.bind_shortcuts(&session, &wanted, None, Default::default()).await?.response()?;
+    *bound = true;
     loop {
         let event = futures_util::select_biased! {
             key = pressed.next() => match key {
@@ -299,4 +311,17 @@ fn keep(token: &str) -> std::io::Result<()> {
     let mut file =
         OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
     file.write_all(token.as_bytes())
+}
+
+#[test]
+fn closed_shortcut_session_reports_loss_and_reconnects() {
+    let (events, inbox) = channel();
+    let mut attempts = 0;
+    supervise(&events, |bound| {
+        attempts += 1;
+        *bound = attempts == 1;
+        Ok(())
+    });
+    assert!(matches!(inbox.try_recv(), Ok(Event::ShortcutLost(_))));
+    assert_eq!(attempts, 2);
 }
