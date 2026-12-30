@@ -314,14 +314,24 @@ fn kept(selection: Selection) -> Result<Option<Saved>, String> {
         Err(paste::Error::ClipboardEmpty) => return Ok(None),
         Err(_) => return Err(KEEP.into()),
     };
-    let mime = if let Some(image) = types.iter().find(|s| s.starts_with("image/")) {
-        paste::MimeType::Specific(image)
-    } else {
-        paste::MimeType::Any
-    };
+    let mime = preferred(&types);
     let (pipe, mime) = paste::get_contents(selection, seat, mime).map_err(|_| KEEP)?;
     let bytes = read_saved(pipe, LIMIT)?;
     Ok(Some(Saved { bytes, mime }))
+}
+
+fn preferred(types: &std::collections::HashSet<String>) -> paste::MimeType<'_> {
+    if let Some(image) = types.iter().find(|s| s.starts_with("image/")) {
+        paste::MimeType::Specific(image)
+    } else {
+        paste::MimeType::Any
+    }
+}
+
+#[test]
+fn spreadsheet_keeps_text_when_an_image_is_also_offered() {
+    let types = ["image/png", "text/plain;charset=utf-8"].map(String::from).into();
+    assert_eq!(preferred(&types), paste::MimeType::Text);
 }
 
 fn read_saved(pipe: impl Read, limit: usize) -> Result<Vec<u8>, String> {

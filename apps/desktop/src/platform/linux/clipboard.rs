@@ -35,6 +35,16 @@ const LARGEST_KEPT: usize = 32 * 1024 * 1024;
 
 const KEEP: &str = "Clipboard left untouched. Use Copy last dictation to replace it.";
 
+fn restore_after_read(restore: bool, _client: Option<u32>) -> bool {
+    restore
+}
+
+#[test]
+fn bridge_reads_cannot_confirm_a_paste() {
+    assert!(!restore_after_read(true, None));
+    assert!(restore_after_read(true, Some(42)));
+}
+
 fn can_restore(bytes: usize, request_size: usize) -> bool {
     bytes <= LARGEST_KEPT && bytes <= request_size.saturating_sub(64)
 }
@@ -44,6 +54,15 @@ fn never_take_an_x_selection_too_large_to_serve_again() {
     assert!(can_restore(960, 1024));
     assert!(!can_restore(961, 1024));
     assert!(!can_restore(LARGEST_KEPT + 1, usize::MAX));
+}
+
+fn formats(text: Atom, image: Atom) -> [Atom; 2] {
+    [image, text]
+}
+
+#[test]
+fn spreadsheet_offers_text_before_image() {
+    assert_eq!(formats(7, 8)[0], 7);
 }
 
 x11rb::atom_manager! {
@@ -168,6 +187,7 @@ impl Owner {
                 Command::Paste { text, restore, client, primary, press } => {
                     let mask = self.conn.setup().resource_id_mask;
                     mine = Box::new(move |by| client.is_none_or(|client| by & !mask == client));
+                    let restore = restore_after_read(restore, client);
                     let saved = if restore { self.save(primary, &mut before) } else { Ok(()) };
                     saved.and_then(|()| self.paste(text, primary, press, &mine))
                 }
@@ -367,7 +387,7 @@ impl Owner {
             return Ok(None);
         }
         let kinds = self.convert(selection, self.atoms.TARGETS)?.ok_or(KEEP)?;
-        for kind in [self.atoms.PNG, self.atoms.UTF8_STRING] {
+        for kind in formats(self.atoms.UTF8_STRING, self.atoms.PNG) {
             if kinds.as_chunks::<4>().0.contains(&kind.to_ne_bytes()) {
                 let bytes = self.convert(selection, kind)?.ok_or(KEEP)?;
                 return Ok(Some(Contents { kind, bytes, dictated: false }));
