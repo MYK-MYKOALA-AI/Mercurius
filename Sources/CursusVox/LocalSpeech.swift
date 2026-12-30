@@ -171,9 +171,8 @@ struct LocalSpeechReadiness {
             let result = try await engine.transcribe(wav: wav, key: key, keyterms: vocabulary?.terms ?? keyterms())
             return (result.text, result.costUSD)
         } catch {
-            // Same backup as live dictation: Scribe, when its key is saved, after a 404 or 5xx.
-            guard config.engine == .cloud, CloudSpeech.tryNextModel(after: error),
-                  let scribeKey = backupScribeKey ?? CloudCredentials.loadElevenLabs() else { return nil }
+            guard scribeBackupEnabled, config.engine == .cloud, CloudSpeech.tryNextModel(after: error),
+                  let scribeKey = backupScribeKey ?? CloudCredentials.validated(scribeCredentialRead()) else { return nil }
             let direct = ScribeSpeech(protocolClasses: protocolClasses); direct.usage = usage; direct.usageAdmission = usageAdmission
             direct.usageOperation = .retry; direct.usageRecordingID = group; direct.model = scribeModel
             guard let text = try? await direct.transcribe(wav: wav, key: scribeKey, keyterms: vocabulary?.terms ?? []), !text.isEmpty else { return nil }
@@ -213,18 +212,21 @@ struct LocalSpeechReadiness {
             discover()
         }
     }
-    // An ElevenLabs key saved for direct Scribe also backs up OpenRouter speech. Read once,
-    // off the main actor and without a prompt; nil when none is saved.
+    // Permission to use direct Scribe is separate from permission to back up OpenRouter.
+    var scribeBackupEnabled = false {
+        didSet { readBackupScribeKey() }
+    }
     private var backupScribeKey: String?
     private var backupScribeRead: Task<Void, Never>?
     // Re-read on every cloud selection, so a key saved or replaced later is picked up.
     private func readBackupScribeKey() {
         backupScribeRead?.cancel(); backupScribeRead = nil
-        guard !stopped, !elevenLabsDirect else { backupScribeKey = nil; return }
+        backupScribeKey = nil
+        guard scribeBackupEnabled, !stopped, backend == .cloud, !elevenLabsDirect else { return }
         let read = scribeCredentialRead
         backupScribeRead = Task { [weak self] in
             let key = await Task.detached { CloudCredentials.validated(read()) }.value
-            guard let self, !Task.isCancelled, !stopped else { return }
+            guard let self, !Task.isCancelled, !stopped, scribeBackupEnabled else { return }
             backupScribeKey = key; backupScribeRead = nil
         }
     }
@@ -674,9 +676,9 @@ struct LocalSpeechReadiness {
         do {
             result = try await cloud.transcribe(batch, key: key, keyterms: activeKeyterms, oneStep: cleanupContext.oneStep, model: effectiveSpeechModel)
         } catch {
-            // Every OpenRouter model refused quickly: ElevenLabs Scribe, when its key is saved,
+            // Every OpenRouter model refused quickly: ElevenLabs Scribe, when enabled,
             // gets the same audio while on-device speech still fits the deadline.
-            guard let scribeKey = backupScribeKey, valid(id), Self.scribeBacksUp(error, oneStep: cleanupContext.oneStep,
+            guard scribeBackupEnabled, let scribeKey = backupScribeKey, valid(id), Self.scribeBacksUp(error, oneStep: cleanupContext.oneStep,
                   elapsed: ProcessInfo.processInfo.systemUptime - began) else { throw error }
             scribe.timeout = CloudSpeech.requestTimeout - (ProcessInfo.processInfo.systemUptime - began)
             defer { scribe.timeout = CloudSpeech.requestTimeout }

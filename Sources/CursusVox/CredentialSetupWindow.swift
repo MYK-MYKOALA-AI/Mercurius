@@ -7,6 +7,8 @@ import CursusCore
     let panel = FeatureWindow(title: "Provider keys")
     let provider = NSPopUpButton()
     let key = NSSecureTextField()
+    let backup = NSButton(checkboxWithTitle: "Allow ElevenLabs backup for OpenRouter", target: nil, action: nil)
+    var backupChanged: ((Bool) -> Void)?
     private(set) var status: NSTextField!
     private(set) var saveButton: ActionButton!
     private(set) var closeButton: ActionButton!
@@ -36,7 +38,11 @@ import CursusCore
         saveButton.setAccessibilityLabel("Save provider key to Keychain")
         panel.stack.addArrangedSubview(saveButton)
         status = panel.text("No key has been entered or inspected.")
-        closeButton = ActionButton(title: "Cancel") { [weak self] in self?.panel.window.close() }
+        backup.target = self
+        backup.action = #selector(changeBackup)
+        panel.stack.addArrangedSubview(backup)
+        panel.text("If OpenRouter speech fails, Mercurius can send your recording and dictionary hints to ElevenLabs, which charges your credits.")
+        closeButton = ActionButton(title: "Close") { [weak self] in self?.panel.window.close() }
         closeButton.keyEquivalent = "\u{1b}"
         panel.stack.addArrangedSubview(closeButton)
         panel.closed = { [weak self] in self?.clearInput(); self?.setup.receive(.closed) }
@@ -55,6 +61,7 @@ import CursusCore
         panel.window.endEditing(for: key)
         key.stringValue = ""
     }
+    @objc private func changeBackup() { backupChanged?(backup.state == .on) }
     @objc func providerChanged() {
         setup.receive(.edited)
         clearInput()

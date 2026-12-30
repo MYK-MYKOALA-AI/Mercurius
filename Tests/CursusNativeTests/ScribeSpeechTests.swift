@@ -185,3 +185,38 @@ private final class ScribeModelFixture: URLProtocol, @unchecked Sendable {
     var local = global; local.engine = .local
     #expect(Application.recordingSpeechModel(local, scribe: "scribe_v3", cloud: CloudSpeech.model) == "apple-speech")
 }
+
+private final class BackupConsentFixture: URLProtocol, @unchecked Sendable {
+    nonisolated(unsafe) static var backups = 0
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let backup = request.url?.host == "api.elevenlabs.io"
+        if backup { Self.backups += 1 }
+        let response = HTTPURLResponse(url: request.url!, statusCode: backup ? 200 : 503,
+                                       httpVersion: "HTTP/1.1", headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(#"{"text":"recovered"}"#.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor @Test func retryRequiresCurrentScribeBackupConsent() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let outbox = AudioOutbox(directory: directory)
+    let speech = LocalSpeech(credentialRead: { "synthetic-primary" }, scribeCredentialRead: { "synthetic-backup" })
+    defer { speech.shutdown(); try? FileManager.default.removeItem(at: directory) }
+    speech.select(.cloud)
+    for _ in 0..<100 where !speech.cloudCredentialReady { try await Task.sleep(for: .milliseconds(10)) }
+    try #require(speech.cloudCredentialReady)
+    let item = try #require(outbox.save(Data(repeating: 0, count: 364),
+        configuration: RecoveryConfiguration(engine: .cloud, speechModel: CloudSpeech.model)))
+    for allowed in [false, true, false] {
+        BackupConsentFixture.backups = 0
+        speech.scribeBackupEnabled = allowed
+        let result = await speech.retry(item, oneStep: false, outbox: outbox, protocolClasses: [BackupConsentFixture.self])
+        #expect(BackupConsentFixture.backups == (allowed ? 1 : 0))
+        #expect((result != nil) == allowed)
+    }
+}

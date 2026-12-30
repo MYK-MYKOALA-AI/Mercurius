@@ -577,6 +577,7 @@ import ServiceManagement
         }
         keys.controlOptionChords = policy.binding == .controlOption
         // Grok is the default engine and the choice persists.
+        speech.scribeBackupEnabled = defaults.bool(forKey: "allowElevenLabsBackup")
         speech.elevenLabsDirect = defaults.bool(forKey: "elevenLabsDirect")
         speech.scribeModel = ScribeSpeech.model(defaults.string(forKey: "scribeModel"))
         speech.cloudCleanupOnDevice = defaults.bool(forKey: "onDeviceCleanup")
@@ -949,7 +950,15 @@ import ServiceManagement
         languageWindow.show()
     }
     private func showProviderKeys() {
-        if credentialWindow == nil { credentialWindow = CredentialSetupWindow() }
+        if credentialWindow == nil {
+            let form = CredentialSetupWindow()
+            form.backup.state = speech.scribeBackupEnabled ? .on : .off
+            form.backupChanged = { [weak self] enabled in
+                self?.defaults.set(enabled, forKey: "allowElevenLabsBackup")
+                self?.speech.scribeBackupEnabled = enabled
+            }
+            credentialWindow = form
+        }
         credentialWindow?.show()
     }
     private func wireOnboarding() {

@@ -369,3 +369,32 @@ private final class CredentialWriteProbe: @unchecked Sendable {
         for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
     }
 }
+
+@MainActor @Test func savingBothKeysDoesNotEnableScribeBackup() async throws {
+    let backup = ReadProbe()
+    let speech = LocalSpeech(credentialRead: { "synthetic-primary" }, scribeCredentialRead: { backup.read() })
+    defer { speech.shutdown() }
+    speech.select(.cloud)
+    for _ in 0..<100 where !speech.cloudCredentialReady || backup.observations.0 == 0 {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(speech.cloudCredentialReady)
+    #expect(backup.observations.0 == 0)
+}
+
+@MainActor @Test func backupSwitchIsSeparateFromKeyStorage() async throws {
+    _ = NSApplication.shared
+    let probe = ReadProbe()
+    let speech = LocalSpeech(credentialRead: { "synthetic-primary" }, scribeCredentialRead: { probe.read() })
+    let form = CredentialSetupWindow(store: { _,_ in errSecNotAvailable })
+    defer { form.panel.window.close(); speech.shutdown() }
+    form.backupChanged = { speech.scribeBackupEnabled = $0 }
+    speech.select(.cloud)
+    #expect(form.backup.state == .off)
+    form.backup.performClick(nil)
+    #expect(speech.scribeBackupEnabled)
+    for _ in 0..<100 where probe.observations.0 == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(probe.observations.0 == 1)
+    form.backup.performClick(nil)
+    #expect(!speech.scribeBackupEnabled)
+}
