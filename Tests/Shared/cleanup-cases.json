@@ -1,6 +1,11 @@
 {
   "cases" : [
     {
+      "heard" : "Um… dois.",
+      "typed" : "Um… dois.",
+      "vocabulary" : "portuguese"
+    },
+    {
       "heard" : "Um, dois, três.",
       "typed" : "Um, dois, três.",
       "vocabulary" : "portuguese"

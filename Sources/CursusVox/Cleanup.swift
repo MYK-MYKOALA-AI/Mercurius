@@ -330,12 +330,7 @@ struct CleanupOutcome: Equatable, Sendable {
                                 : TranscriptCleanup.judge(raw: raw, output: reply.text, vocabulary: vocabulary, removeOnly: true)
             switch verdict {
             case .accepted:
-                // The input has already passed through local rules. Any "um"
-                // still present can be a real word in the dictation language.
-                func umCount(_ text: String) -> Int {
-                    text.lowercased().split(whereSeparator: { !$0.isLetter }).count { $0 == "um" }
-                }
-                guard umCount(reply.text) >= umCount(rules) else {
+                guard TranscriptCleanup.preservesUm(in: rules, output: reply.text, language: context.language) else {
                     attempt.outcome = .rejected
                     return result(reason: "dropped words")
                 }
