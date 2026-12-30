@@ -84,7 +84,7 @@ mod imp {
     use super::*;
     use windows::{
         Win32::{
-            Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+            Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError},
             System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
         },
         core::{PCWSTR, w},
@@ -98,12 +98,16 @@ mod imp {
 
     fn running(name: PCWSTR) -> bool {
         // SAFETY: the name is a null-terminated string for this call.
-        unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) }.is_ok()
+        let probe = unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, name) };
+        let Ok(handle) = probe else { return false };
+        // SAFETY: close just this probe, never the running app's handle.
+        _ = unsafe { CloseHandle(handle) };
+        true
     }
 
     #[test]
     fn settings_probe_does_not_keep_the_app_running() {
-        use windows::{Win32::Foundation::CloseHandle, core::HSTRING};
+        use windows::core::HSTRING;
 
         let name = HSTRING::from(format!("Local\\MercuriusTest{}", std::process::id()));
         let marker = PCWSTR(name.as_ptr());
@@ -117,11 +121,14 @@ mod imp {
     pub fn serve(_: Sender<Event>) -> Result<(), String> {
         // SAFETY: plain calls with a constant name. The handle stays open on purpose, for
         // as long as this copy runs.
-        let taken = unsafe {
-            CreateMutexW(None, true, NAME).map_err(|e| e.message())?;
-            GetLastError() == ERROR_ALREADY_EXISTS
-        };
-        if taken { Err("Mercurius is already running.".into()) } else { Ok(()) }
+        unsafe {
+            let handle = CreateMutexW(None, true, NAME).map_err(|e| e.message())?;
+            if GetLastError() == ERROR_ALREADY_EXISTS {
+                _ = CloseHandle(handle);
+                return Err("Mercurius is already running.".into());
+            }
+        }
+        Ok(())
     }
 
     pub fn send(_: &str) -> Result<(), String> {
