@@ -329,8 +329,8 @@ struct PillVisibility: Equatable, CustomStringConvertible {
         capsule.layer?.borderColor = style.theme.color.withAlphaComponent(0.43).cgColor
         result.textColor = style.theme.foreground
         stateLabel.textColor = style.theme.tentative
-        wave.motionReduced = motionReduced
         stillMotion = style.motion == .still
+        wave.motionReduced = motionReduced
         wave.theme = style.theme
         cloud.color = style.theme.color
         koa.motionAmount = style.motion.amount

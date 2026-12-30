@@ -9,11 +9,11 @@ import ObjectiveC
 // there is simply no preview.
 @MainActor final class LivePreview {
     enum Unavailable: Equatable {
-        case permission, localRecognizer, recognition
+        case permission, localRecognizer(language: String), recognition
         var message: String {
             switch self {
             case .permission: "Live words need Speech Recognition access. Open Mercurius setup."
-            case .localRecognizer: "Live words need an installed on-device English recognizer. Final transcription can still work."
+            case let .localRecognizer(language): "Live words need on-device speech for \(language). Final transcription can still work."
             case .recognition: "Live words stopped. Check Speech Recognition in Mercurius setup after recording."
             }
         }
@@ -136,7 +136,10 @@ import ObjectiveC
         guard id == session, !Task.isCancelled else { return }
         let recognizer = SpeechLanguageStore.recognitionOrder.compactMap { SFSpeechRecognizer(locale: Locale(identifier: $0)) }
             .first { $0.isAvailable && $0.supportsOnDeviceRecognition }
-        guard let recognizer else { return finish(id, unavailable: .localRecognizer) }
+        guard let recognizer else {
+            let language = SpeechLanguageStore.choice.active.map(SpeechLanguageStore.name) ?? "your language"
+            return finish(id, unavailable: .localRecognizer(language: language))
+        }
         localeIdentifier = recognizer.locale.identifier
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.requiresOnDeviceRecognition = true

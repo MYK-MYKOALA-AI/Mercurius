@@ -67,7 +67,9 @@ final class TapInput {
         let shortcut = chord ? code : nil
         let space = type != .flagsChanged && code == 49
         let toggle = space && (spaceConsumed || (controlOption ? event.flags.contains([.maskControl, .maskAlternate]) : fn))
-        let needsReply = chord || toggle || (type == .keyDown && code == 53)
+        // Idle Escape still revokes pending pastes, but only an active
+        // dictation can claim the key. Never wait for an impossible claim.
+        let needsReply = chord || toggle || (type == .keyDown && code == 53 && relay.dictationActive)
         let consumed = relay.submit(needsReply: needsReply) { [handle] claim in handle(key, shortcut, fn, claim) }
         if space { spaceConsumed = type == .keyDown && consumed }
         if consumed && chord { held = code }
@@ -80,6 +82,9 @@ final class TapInput {
     private var loop: TapLoop?
     var receive: ((KeyEvent, () -> Bool) -> Void)?
     var chord: ((Int64, () -> Bool) -> Bool)?
+    var dictationActive = false {
+        didSet { loop?.input.relay.dictationActive = dictationActive }
+    }
     var controlOptionChords = false {
         didSet { loop?.input.relay.controlOptionChords = controlOptionChords }
     }
@@ -117,6 +122,7 @@ final class TapInput {
             lost()
         }
         relay.controlOptionChords = controlOptionChords
+        relay.dictationActive = dictationActive
         let input = TapInput(relay: relay) { [weak self] key, shortcut, fn, claim in
             guard let self else { return }
             if let shortcut, fn || controlOptionChords, chord?(shortcut, claim) == true {

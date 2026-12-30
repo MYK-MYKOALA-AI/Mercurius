@@ -177,6 +177,7 @@ extension TapSafetyTests {
                 guard let self else { return }
                 if case .escape = key { revokedPastes += 1 }   // App.swift revokes before the policy sees Esc.
                 policy.key(key, context: Context(destination: nil), claim: claim)
+                input.relay.dictationActive = policy.isActive
             }
         }
         // Returns whether the key was kept from the app in front.
@@ -231,7 +232,24 @@ extension TapSafetyTests {
         try await rig.send(.keyDown, 53, fn: false, busy: busy)
         #expect(rig.revokedPastes == 1)
         try await rig.holdFn()
-        try await rig.send(.keyDown, 53, fn: true, busy: busy)
+        let kept = try await rig.send(.keyDown, 53, fn: true, busy: busy)
+        #expect(kept == (busy == 0))
         #expect(!rig.policy.isActive && rig.revokedPastes == 2)
     }
 }
+
+@MainActor @Test func idleEscapeIsDeliveredWithoutOfferingAClaim() async throws {
+    let relay = TapRelay(timeout: .seconds(1)) {}
+    let received = EscapeCount()
+    let consumed = try await Task.detached {
+        let input = TapInput(relay: relay) { event, _, _, claim in
+            if case .escape = event { received.count += 1; _ = claim() }
+        }
+        let event = try #require(CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true))
+        return input.consume(.keyDown, event)
+    }.value
+    await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    #expect(!consumed)
+    #expect(received.count == 1)
+}
+@MainActor private final class EscapeCount { var count = 0 }

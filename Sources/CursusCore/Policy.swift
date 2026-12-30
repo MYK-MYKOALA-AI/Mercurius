@@ -227,7 +227,7 @@ import Foundation
             invalidate(clear: false, error: false, reason: "Stopped before capture began")
         case .recordingHeld where s.mode == .held && clock.now - s.startupAt < Self.minimumHeld:
             // Like a stop before capture: the tap is dropped, the last recovery kept.
-            invalidate(clear: false, error: false, reason: "Too short; hold Fn while you talk")
+            invalidate(clear: false, error: false, reason: "Too short. Hold \(binding.displayName) while you talk.")
         case .recordingHeld, .recordingToggle:
             session?.stopAt = clock.now
             state = .finalizing

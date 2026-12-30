@@ -8,6 +8,11 @@ import Synchronization
 final class TapRelay: Sendable {
     private let stopped = Atomic(false)
     private let controlOption = Atomic(false)
+    private let recording = Atomic(false)
+    var dictationActive: Bool {
+        get { recording.load(ordering: .acquiring) }
+        set { recording.store(newValue, ordering: .releasing) }
+    }
     private let unavailable: @MainActor @Sendable () -> Void
     private let timeout: DispatchTimeInterval
 

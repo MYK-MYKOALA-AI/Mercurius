@@ -700,6 +700,7 @@ import ServiceManagement
             // A pending manual paste can outlive the recording.
             if case .escape = event { invalidateDelivery() }
             policy.key(event, context: context, claim: claim)
+            keys.dictationActive = policy.isActive
             checkDeliveryAuthority()
             schedulePump()
         }
@@ -1164,6 +1165,7 @@ import ServiceManagement
     }
     private func pump() {
         guard !pumping, !quitting else { return }
+        defer { keys.dictationActive = policy.isActive }
         pumping = true
         var batch = policy.drainActions()
         while !batch.isEmpty {
