@@ -51,6 +51,11 @@ public struct Vocabulary: Equatable, Sendable {
         return result
     }
 
+    // A shared, conservative list of common English words. Joining an ordinary
+    // phrase requires an explicit replacement, even if its spelling is a term.
+    private static let ordinaryWords = Set(String(decoding: PackageResources.OrdinaryWords_txt, as: UTF8.self)
+        .split(whereSeparator: \.isWhitespace).map(String.init))
+
     // Derives automatic split-word replacements for CamelCase/compound dictionary terms
     // ("CursusVox" -> "cursus vox", "FastAPI" -> "fast api", "PostHog" -> "post hog") so user-added terms
     // work even when the speech engine splits them into separate words or lowercases them.
@@ -76,7 +81,8 @@ public struct Vocabulary: Equatable, Sendable {
                 current.append(c)
             }
             if !current.isEmpty { parts.append(current.lowercased()) }
-            if (2...4).contains(parts.count), parts.allSatisfy({ $0.count >= 2 }) {
+            if (2...4).contains(parts.count), parts.allSatisfy({ $0.count >= 2 }),
+               !parts.allSatisfy(ordinaryWords.contains) {
                 out[parts.joined(separator: " ")] = term
             }
         }

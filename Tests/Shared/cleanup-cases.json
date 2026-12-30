@@ -1,6 +1,41 @@
 {
   "cases" : [
     {
+      "heard" : "I wrote one note.",
+      "typed" : "I wrote one note.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Run a big query.",
+      "typed" : "Run a big query.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "What is the next step?",
+      "typed" : "What is the next step?",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Open post hog and fast api.",
+      "typed" : "Open PostHog and FastAPI.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "We need a new project plan.",
+      "typed" : "We need a new project plan.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Open onenote.",
+      "typed" : "Open OneNote.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "I wrote one note.",
+      "typed" : "I wrote OneNote.",
+      "vocabulary" : "explicit"
+    },
+    {
       "heard" : "super base",
       "typed" : "super base",
       "vocabulary" : "plain"
@@ -6167,12 +6202,12 @@
     },
     {
       "heard" : "blue river",
-      "typed" : "BlueRiver",
+      "typed" : "blue river",
       "vocabulary" : "personal"
     },
     {
       "heard" : "Please ask blue river.",
-      "typed" : "Please ask BlueRiver.",
+      "typed" : "Please ask blue river.",
       "vocabulary" : "personal"
     },
     {
@@ -6212,7 +6247,7 @@
     },
     {
       "heard" : "blueriver or blue river",
-      "typed" : "BlueRiver or BlueRiver",
+      "typed" : "BlueRiver or blue river",
       "vocabulary" : "personal"
     },
     {
@@ -6232,7 +6267,7 @@
     },
     {
       "heard" : "the blue river",
-      "typed" : "the BlueRiver",
+      "typed" : "the blue river",
       "vocabulary" : "personal"
     },
     {
@@ -8522,6 +8557,14 @@
     }
   ],
   "vocabularies" : {
+    "compounds" : {
+      "replacements" : {},
+      "terms" : ["OneNote", "BigQuery", "NextStep", "PostHog", "FastAPI", "NewProjectPlan"]
+    },
+    "explicit" : {
+      "replacements" : {"one note" : "OneNote"},
+      "terms" : ["OneNote"]
+    },
     "personal" : {
       "replacements" : {
         "base" : "BASE",

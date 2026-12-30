@@ -2,14 +2,12 @@ import Testing
 @testable import CursusCore
 
 struct LocalDictionarySpellingTests {
-    @Test func acceptedCompoundHandlesSplitAndJoinedLocalResultsWithoutNewProviderRules() {
+    @Test func ordinaryPhraseStaysSplitButJoinedTermKeepsItsSpelling() {
         let terms = ["BlueRiver", "Kestrel"]
         let vocab = Vocabulary.effective(terms: terms, replacements: [:])
         #expect(vocab.terms == terms && vocab.cleanupTerms == terms)
-        #expect(vocab.replacements.count == 1)
-        #expect(vocab.replacements.first?.from == "blue river")
-        #expect(vocab.replacements.first?.to == "BlueRiver")
-        #expect(TranscriptCleanup.rules("Please ask blue river.", vocabulary: vocab) == "Please ask BlueRiver.")
+        #expect(vocab.replacements.isEmpty)
+        #expect(TranscriptCleanup.rules("Please ask blue river.", vocabulary: vocab) == "Please ask blue river.")
         #expect(TranscriptCleanup.rules("Please ask blueriver.", vocabulary: vocab) == "Please ask BlueRiver.")
         #expect(TranscriptCleanup.rules("Please ask blue rover.", vocabulary: vocab) == "Please ask blue rover.")
         #expect(vocab.apply("blueriver   BLUERIVER, blueriver!") == "BlueRiver   BlueRiver, BlueRiver!")

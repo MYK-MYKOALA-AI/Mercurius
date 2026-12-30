@@ -94,6 +94,10 @@ impl Vocabulary {
 
 /// "FastAPI" is often heard as "fast api", so the split words are a replacement too.
 fn split_words(terms: &[&str]) -> BTreeMap<String, String> {
+    // Same embedded words as Swift. Ordinary phrases require an explicit replacement.
+    let ordinary: HashSet<_> = include_str!("../../../Sources/CursusCore/OrdinaryWords.txt")
+        .split_whitespace()
+        .collect();
     let mut out = BTreeMap::new();
     for term in terms.iter().filter(|t| !t.contains(' ')) {
         let chars: Vec<char> = term.chars().collect();
@@ -108,7 +112,10 @@ fn split_words(terms: &[&str]) -> BTreeMap<String, String> {
             }
             parts.last_mut().unwrap().extend(c.to_lowercase());
         }
-        if (2..=4).contains(&parts.len()) && parts.iter().all(|p| p.chars().count() >= 2) {
+        if (2..=4).contains(&parts.len())
+            && parts.iter().all(|p| p.chars().count() >= 2)
+            && !parts.iter().all(|p| ordinary.contains(p.as_str()))
+        {
             out.insert(parts.join(" "), term.to_string());
         }
     }
