@@ -19,6 +19,7 @@ pub trait Desktop: Send + Sync {
     fn focus(&self) -> Option<usize> {
         None
     }
+    fn stopped(&self) {}
     fn set_shortcut(&self, shortcut: Shortcut);
     /// Keep Escape from the app in front while there is something to cancel.
     fn catch_escape(&self, on: bool);

@@ -25,7 +25,7 @@ use std::{
         mpsc::{Receiver, Sender, channel},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use wl_clipboard_rs::{
     copy::{self, ClipboardType, MimeType, Options, Source},
@@ -42,7 +42,7 @@ const HANDS_FREE: &str = "hands-free";
 
 pub fn connect(events: Sender<Event>) -> Result<Connection, String> {
     let (ready, heard) = channel();
-    let held = Arc::new(AtomicU8::new(0));
+    let held = Arc::new(ShortcutState::default());
     let keys = Arc::clone(&held);
     thread::Builder::new()
         .name("shortcut".into())
@@ -73,11 +73,24 @@ fn runtime() -> Result<tokio::runtime::Runtime, String> {
     tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())
 }
 
-fn listen(events: &Sender<Event>, ready: &Sender<()>, held: &AtomicU8) {
+#[derive(Default)]
+struct ShortcutState {
+    down: AtomicU8,
+    released: Mutex<Option<Instant>>,
+}
+
+impl ShortcutState {
+    fn release(&self, bit: u8) {
+        *self.released.lock().unwrap() = Some(Instant::now());
+        self.down.fetch_and(!bit, Ordering::Release);
+    }
+}
+
+fn listen(events: &Sender<Event>, ready: &Sender<()>, held: &ShortcutState) {
     supervise(events, |bound| {
         runtime().and_then(|r| {
             let result = r.block_on(portal_shortcuts(events, ready, bound, held));
-            held.store(0, Ordering::Release);
+            held.release(u8::MAX);
             // Do not repeatedly ask for permission after an explicit refusal.
             match result {
                 Err(ashpd::Error::Response(_)) => Ok(()),
@@ -115,7 +128,7 @@ async fn portal_shortcuts(
     events: &Sender<Event>,
     ready: &Sender<()>,
     bound: &mut bool,
-    held: &AtomicU8,
+    held: &ShortcutState,
 ) -> ashpd::Result<()> {
     let bus = ashpd::zbus::Connection::session().await?;
     let portal = GlobalShortcuts::with_connection(bus.clone()).await?;
@@ -129,7 +142,7 @@ async fn portal_shortcuts(
     let mut owners = Box::pin(service.receive_owner_changed().await?).fuse();
     let session = portal.create_session(Default::default()).await?;
     // The desktop may now ask the user, which can take as long as it likes.
-    _ = ready.send(());
+    let reconnecting = ready.send(()).is_err();
     let wanted = [
         NewShortcut::new(HOLD, "Hold to dictate").preferred_trigger("CTRL+ALT+space"),
         NewShortcut::new(HANDS_FREE, "Start or finish hands-free dictation")
@@ -140,17 +153,20 @@ async fn portal_shortcuts(
     let mut released = Box::pin(portal.receive_deactivated().await?).fuse();
     portal.bind_shortcuts(&session, &wanted, None, Default::default()).await?.response()?;
     *bound = true;
+    if reconnecting {
+        _ = events.send(Event::ShortcutRestored);
+    }
     loop {
         let event = futures_util::select_biased! {
             _ = owners.next() => return Ok(()),
             _ = closed.next() => return Ok(()),
             key = pressed.next() => match key {
                 Some(key) if key.shortcut_id() == HOLD => {
-                    held.fetch_or(1, Ordering::Release);
+                    held.down.fetch_or(1, Ordering::Release);
                     Event::Held(true)
                 }
                 Some(key) if key.shortcut_id() == HANDS_FREE => {
-                    held.fetch_or(2, Ordering::Release);
+                    held.down.fetch_or(2, Ordering::Release);
                     Event::Toggle
                 }
                 Some(_) => continue,
@@ -158,11 +174,11 @@ async fn portal_shortcuts(
             },
             key = released.next() => match key {
                 Some(key) if key.shortcut_id() == HOLD => {
-                    held.fetch_and(!1, Ordering::Release);
+                    held.release(1);
                     Event::Held(false)
                 }
                 Some(key) if key.shortcut_id() == HANDS_FREE => {
-                    held.fetch_and(!2, Ordering::Release);
+                    held.release(2);
                     continue;
                 }
                 Some(_) => continue,
@@ -176,8 +192,8 @@ async fn portal_shortcuts(
     }
 }
 
-fn release_delay(_elapsed: Duration) -> Duration {
-    Duration::from_millis(100)
+fn release_delay(elapsed: Duration) -> Duration {
+    Duration::from_millis(100).saturating_sub(elapsed)
 }
 
 #[test]
@@ -195,7 +211,7 @@ enum Typist {
     Portal(Portal),
 }
 struct Wayland {
-    held: Arc<AtomicU8>,
+    held: Arc<ShortcutState>,
     writer: Writer,
     typist: Typist,
     restoring: Mutex<Option<JoinHandle<()>>>,
@@ -205,6 +221,9 @@ impl Desktop for Wayland {
     /// Chosen in the desktop's own settings.
     fn set_shortcut(&self, _: Shortcut) {}
     fn catch_escape(&self, _: bool) {}
+    fn stopped(&self) {
+        *self.held.released.lock().unwrap() = Some(Instant::now());
+    }
 
     fn deliver(&self, text: &Text, cancelled: &dyn Fn() -> bool) -> Result<Delivery, String> {
         // The compositor reports shortcut release, not the individual modifiers.
@@ -213,16 +232,22 @@ impl Desktop for Wayland {
         }
         self.wait_until_restored();
         for _ in 0..50 {
-            if self.held.load(Ordering::Acquire) == 0 || cancelled() {
+            if self.held.down.load(Ordering::Acquire) == 0 || cancelled() {
                 break;
             }
             thread::sleep(Duration::from_millis(20));
         }
-        thread::sleep(release_delay(Duration::ZERO));
+        let released = *self.held.released.lock().unwrap();
+        if let Some(at) = released {
+            let delay = release_delay(at.elapsed());
+            if !delay.is_zero() {
+                thread::sleep(delay);
+            }
+        }
         if cancelled() {
             return Ok(Delivery::Copied("Cancelled.".into()));
         }
-        if self.held.load(Ordering::Acquire) != 0 {
+        if self.held.down.load(Ordering::Acquire) != 0 {
             self.copy(&text.text)?;
             return Ok(Delivery::Copied("The shortcut is still down.".into()));
         }

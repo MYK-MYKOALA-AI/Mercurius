@@ -221,6 +221,7 @@ impl<S: Fn(Status)> Machine<S> {
                 _ = self.microphone.send(audio::Command::Start(id, microphone));
             }
             Action::Finish(id) => {
+                self.desktop.stopped();
                 // The user may choose a destination while speaking, including hands-free.
                 if let Some(window) = self.desktop.focus() {
                     self.targets.insert(id, window);
