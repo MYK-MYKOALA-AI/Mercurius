@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import CursusCore
 @testable import CursusVox
 
 private actor ReadGate {
@@ -139,4 +140,56 @@ private actor ReadGate {
     view.cacheDisplay(in: view.bounds, to: rep)
     try #require(rep.representation(using: .png, properties: [:]))
         .write(to: URL(fileURLWithPath: dir).appendingPathComponent(stage + "-" + name + ".png"))
+}
+
+private final class SnippetDefaults: UserDefaults, @unchecked Sendable {
+    var rejectWrite = false
+    override func set(_ value: Any?, forKey key: String) {
+        if !rejectWrite { super.set(value, forKey: key) }
+    }
+}
+
+@MainActor @Test(arguments: [false, true]) func refusedSnippetChangesLeaveTheSavedBookVisible(deleting: Bool) throws {
+    _ = NSApplication.shared
+    let name = "SnippetTests." + UUID().uuidString
+    let defaults = try #require(SnippetDefaults(suiteName: name))
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+    defer { defaults.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: root) }
+    let clipboard = ClipboardStore(root: root.appendingPathComponent("clips"), vault: root.appendingPathComponent("vault"))
+    let store = LocalSettings(key: "testSnippets", initial: SnippetBook(), defaults: defaults)
+    try store.value.save(Snippet(cue: "my reply", text: "Thanks for the update."), dictionary: [])
+    try #require(store.save())
+    let original = store.value
+    let window = WritingToolsWindow(clipboard: clipboard, history: { [] }, dictionary: { [] }, model: { nil },
+        usage: UsageStore(url: root.appendingPathComponent("usage.json")), canRecord: { false },
+        defaults: defaults, snippets: store)
+    window.manageSnippets(present: false)
+    let panel = try #require(window.snippetWindow)
+    let views = panel.stack.arrangedSubviews
+    let cue = try #require(views.compactMap { $0 as? NSTextField }.first { $0.isEditable })
+    let editors = views.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }
+    let body = try #require(editors.first)
+    let title = deleting ? "Delete “my reply”" : "Save snippet"
+    let button = try #require(views.compactMap { $0 as? NSButton }.first { $0.title == title })
+    if !deleting {
+        cue.stringValue = "garden club reminder"
+        body.string = "The meeting starts at six."
+    }
+    defaults.rejectWrite = true
+    button.performClick(nil)
+    panel.window.contentView?.layoutSubtreeIfNeeded()
+    try renderWritingFixture(panel.window, name: deleting ? "delete" : "save")
+    #expect(store.value == original)
+    let shownFields = panel.stack.arrangedSubviews.compactMap { $0 as? NSTextField }
+    let shownCue = try #require(shownFields.first { $0.isEditable })
+    #expect(shownCue.frame.width >= panel.stack.bounds.width - 1)
+    let messages = panel.stack.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue }
+    #expect(messages.contains { $0.contains("Could not") })
+    #expect(messages.contains { $0.contains("Thanks for the update.") })
+    if !deleting { #expect(body.string == "The meeting starts at six.") }
+    defaults.rejectWrite = false
+    button.performClick(nil)
+    let reloaded = LocalSettings(key: "testSnippets", initial: SnippetBook(), defaults: defaults)
+    #expect(reloaded.value == store.value)
+    #expect(store.value.entries.count == (deleting ? 0 : 2))
 }

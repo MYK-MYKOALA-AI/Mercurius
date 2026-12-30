@@ -12,7 +12,7 @@ import CursusCore
     private let selection = NativeWritingSelection()
     private var originalSelection: NativeWritingSelection.Snapshot?
     private let snippets: LocalSettings<SnippetBook>
-    private var snippetWindow: FeatureWindow?
+    private(set) var snippetWindow: FeatureWindow?
     private let clipboard: ClipboardStore
     private let history: () -> [HistoryEntry]
     private let dictionary: () -> [String]
@@ -317,10 +317,10 @@ import CursusCore
             note.stringValue = "\(count) local matches\(count == 100 ? " · first 100 shown" : ""). Deleted and expired text is unavailable."
         }
     }
-    private func manageSnippets() {
+    func manageSnippets(present: Bool = true) {
         let window = snippetWindow ?? FeatureWindow(title: "Snippets"); snippetWindow = window; window.clear()
         window.text("Saved locally. Say a cue on its own while dictating and it expands to this text; in Writing tools, use snippet followed by the cue. A cue used inside a longer sentence is left alone, and a cue that is also a dictionary word stays with the dictionary.")
-        if let problem = snippets.problem { window.text(problem); window.show(); return }
+        if let problem = snippets.problem { window.text(problem); if present { window.show() }; return }
         let cue = NSTextField(string: ""); cue.placeholderString = "Spoken cue"; cue.setAccessibilityLabel("Snippet cue")
         window.stack.addArrangedSubview(cue)
         let content = NSTextView(); content.isRichText = false; content.font = .systemFont(ofSize: 14); content.setAccessibilityLabel("Snippet expansion")
@@ -335,9 +335,11 @@ import CursusCore
             do {
                 var book = snippets.value
                 try book.save(Snippet(id: editingID ?? UUID(), cue: cue.stringValue, text: content.string), dictionary: dictionary())
-                snippets.value = book
-                guard snippets.save() else { status.stringValue = snippets.problem ?? "Could not save"; return }
-                manageSnippets()
+                guard snippets.commit(book) else {
+                    status.stringValue = "Could not save the snippet. Your changes are still here. Try again."
+                    return
+                }
+                manageSnippets(present: present)
             } catch { status.stringValue = "Use a unique cue, different from dictionary terms, and nonempty text up to 64 KiB. At most 200 snippets." }
         }
         for snippet in snippets.value.entries {
@@ -347,10 +349,17 @@ import CursusCore
                 status.stringValue = "Editing “\(snippet.cue)”. Save to keep changes."
             }
             window.button("Delete “\(snippet.cue)”") { [weak self] in
-                guard let self else { return }; snippets.value.remove(snippet.id); _ = snippets.save(); manageSnippets()
+                guard let self else { return }
+                var book = snippets.value
+                book.remove(snippet.id)
+                guard snippets.commit(book) else {
+                    status.stringValue = "Could not delete the snippet. It is still saved. Try again."
+                    return
+                }
+                manageSnippets(present: present)
             }
         }
-        window.show()
+        if present { window.show() }
     }
     var commandCaptureActive: Bool { commandCapture.busy }
     private func recordCommand() {
