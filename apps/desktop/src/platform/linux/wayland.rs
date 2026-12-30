@@ -95,7 +95,9 @@ fn supervise(events: &Sender<Event>, mut session: impl FnMut(&mut bool) -> Resul
         if !bound && result.is_ok() {
             return;
         }
-        if bound || !reconnecting {
+        // Initial absence is already reported through Connection::limits. Only a
+        // previously bound session can interrupt dictation.
+        if bound {
             let why = result.err().unwrap_or_else(|| "The shortcut service stopped.".into());
             if events.send(Event::ShortcutLost(why)).is_err() {
                 return;
