@@ -152,10 +152,16 @@ impl Policy {
                 }
             }
             Event::CaptureFailed(id, why) => {
-                if self.capture.is_some_and(|c| c.id == id) {
-                    self.capture = None;
+                if let Some(capture) = self.capture.filter(|c| c.id == id) {
                     self.blocked = self.held;
-                    return vec![Action::Drop(id), Action::Show(Status::Problem(why))];
+                    let mut actions = if capture.started {
+                        self.finish()
+                    } else {
+                        self.capture = None;
+                        vec![Action::Drop(id)]
+                    };
+                    actions.push(Action::Show(Status::Problem(why)));
+                    return actions;
                 }
             }
             Event::Heard(id, heard) if self.waiting.contains(&id) => match heard {

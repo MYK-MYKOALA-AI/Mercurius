@@ -147,6 +147,8 @@ fn record(
                 *until.lock().unwrap() = Some(info.timestamp().capture + length);
             },
             move |error| {
+                // CPAL reports DeviceChanged only after a successful reroute. WASAPI
+                // invalidation and device loss are terminal, so finish the buffered take.
                 use ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
                 if !matches!(error.kind(), DeviceChanged | RealtimeDenied | Xrun) {
                     let why = format!("The microphone stopped: {error}");
