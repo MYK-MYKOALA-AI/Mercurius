@@ -1,6 +1,61 @@
 {
   "cases" : [
     {
+      "heard" : "Um, dois, três.",
+      "typed" : "Um, dois, três.",
+      "vocabulary" : "portuguese"
+    },
+    {
+      "heard" : "Um, bitte.",
+      "typed" : "Um, bitte.",
+      "vocabulary" : "german"
+    },
+    {
+      "heard" : "I um forgot",
+      "typed" : "I forgot",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "and um continue",
+      "typed" : "and continue",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "it um stopped",
+      "typed" : "it stopped",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "my um bag",
+      "typed" : "my bag",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "yeah um sure",
+      "typed" : "yeah sure",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "with um milk",
+      "typed" : "with milk",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "what um happened",
+      "typed" : "what happened",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "I'm um ready",
+      "typed" : "I'm ready",
+      "vocabulary" : "automatic"
+    },
+    {
+      "heard" : "we’re um late",
+      "typed" : "we’re late",
+      "vocabulary" : "automatic"
+    },
+    {
       "heard" : "um teste",
       "typed" : "teste",
       "vocabulary" : "plain"
@@ -47,7 +102,7 @@
     },
     {
       "heard" : "Quero, um, café.",
-      "typed" : "Quero, café.",
+      "typed" : "Quero, um, café.",
       "vocabulary" : "portuguese"
     },
     {
