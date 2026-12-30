@@ -50,12 +50,21 @@ extension MainRunLoop {
 
 @MainActor @Test(arguments: [true, false])
 func clipboardDeliveryReadsFocusTwice(manual: Bool) async throws {
+    try await exercisePaste(manual: manual, missing: 0)
+}
+
+@MainActor @Test(arguments: [1, 2])
+func retryMissingCopyFocusBeforePaste(missing: Int) async throws {
+    try await exercisePaste(manual: false, missing: missing)
+}
+
+@MainActor private func exercisePaste(manual: Bool, missing: Int) async throws {
     let target = Destination(process: "fixture", window: "window", element: "editor", classification: .normal,
                              enabled: true, editable: true, route: .qualifiedClipboard)
     var reads = 0
     func read() -> Context {
         reads += 1
-        return Context(destination: target)
+        return Context(destination: reads <= missing ? nil : target)
     }
     let policy = Policy(clock: MonotonicClock())
     let context = Context(destination: target)
@@ -86,11 +95,16 @@ func clipboardDeliveryReadsFocusTwice(manual: Bool) async throws {
     #expect(fresh.clipboardCounter == nil)
     fresh.clipboardCounter = 11
     let action = policy.commit(paste, context: fresh) { _ in .pasteSent }
+    if missing == 2 {
+        #expect(action == nil)
+        #expect(reads == 2)
+        return
+    }
     guard case let .pasteKey(_, admitted) = action else { Issue.record("Expected paste"); return }
     #expect(NativeContext.matchesPasteTarget(admitted, read: read))
     let count = reads
     print("MEASURE focus snapshots", manual, count)
-    #expect(count == 2)
+    #expect(count == 2 + missing)
 }
 
 @Test func finalPasteReadStillRejectsMissingChangedAndSecureDestinations() {

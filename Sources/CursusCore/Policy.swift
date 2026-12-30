@@ -459,7 +459,7 @@ import Foundation
         observe(value)
         expireRecovery()
         guard var job = jobs.removeValue(forKey: token) else { return nil }
-        if job.intent == .autoCopy || job.intent == .manualCopy {
+        if (job.intent == .autoCopy || job.intent == .manualCopy), !value.secure, value.destination?.qualified == true {
             job.initialFocus = Context(destination: value.destination)
         }
         let automatic = job.intent == .autoCopy || job.intent == .autoInsert
