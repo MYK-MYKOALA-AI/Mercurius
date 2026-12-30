@@ -47,16 +47,18 @@ impl Settings {
     }
 
     pub fn save(&self) -> Result<(), String> {
-        let path = path();
-        let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
-        let write = || {
-            let parent = path.parent().unwrap_or(&path);
-            fs::create_dir_all(parent)?;
-            let draft = tempfile::NamedTempFile::new_in(parent)?;
-            fs::write(draft.path(), text)?;
-            draft.persist(&path).map(|_| ()).map_err(|e| e.error)
-        };
-        write().map_err(|e| format!("Settings can't be saved: {e}"))
+        self.save_to(&path()).map_err(|e| format!("Settings can't be saved: {e}"))
+    }
+
+    fn save_to(&self, path: &std::path::Path) -> io::Result<()> {
+        use std::io::Write;
+
+        let text = toml::to_string_pretty(self).map_err(io::Error::other)?;
+        let parent = path.parent().unwrap_or(path);
+        fs::create_dir_all(parent)?;
+        let mut draft = tempfile::NamedTempFile::new_in(parent)?;
+        draft.write_all(text.as_bytes())?;
+        draft.persist(path).map(|_| ()).map_err(|e| e.error)
     }
 
     /// Signal a download without writing a potentially stale copy of the settings.
@@ -84,10 +86,12 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("settings.toml");
         notify(&file).unwrap();
-        let edit = "microphone = 'USB'";
-        fs::write(&file, edit).unwrap();
+        let edit = Settings { microphone: "USB".into(), ..Settings::default() };
+        edit.save_to(&file).unwrap();
         notify(&file).unwrap();
-        assert_eq!(fs::read_to_string(file).unwrap(), edit);
+        let written = fs::read_to_string(file).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&written).unwrap(), edit);
+        assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 
     #[test]
