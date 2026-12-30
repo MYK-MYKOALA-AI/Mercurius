@@ -60,12 +60,13 @@ import Speech
 }
 
 @MainActor final class LanguageWindow {
-    private let panel = FeatureWindow(title: "Speech languages")
+    let panel = FeatureWindow(title: "Speech languages")
     private var pending = SpeechLanguageChoice()
     private var boxes: [String: NSButton] = [:]
     private let active = NSPopUpButton()
     private let status = NSTextField(wrappingLabelWithString: "")
     private var working = false
+    private var latestBuild = UUID()
     var changed: (() -> Void)?
 
     func show() {
@@ -74,12 +75,16 @@ import Speech
         guard !working else { return }
         Task { await build() }
     }
-    private func build() async {
+    func build(locales: () async -> [String] = { await SpeechTranscriber.supportedLocales.map(\.identifier) },
+               selection: () -> SpeechLanguageChoice = { SpeechLanguageStore.choice }) async {
+        guard !working else { return }
+        let buildID = UUID(); latestBuild = buildID
         panel.clear(); boxes = [:]
         panel.text("Which languages do you speak? Only the ones you tick are installed. They run on this Mac, and you can change them any time.")
-        let supported = await SpeechTranscriber.supportedLocales.map(\.identifier)
+        let supported = await locales()
+        guard buildID == latestBuild, !Task.isCancelled, !working else { return }
         guard !supported.isEmpty else { panel.text("On-device speech isn't available on this Mac."); return }
-        pending = SpeechLanguageStore.choice
+        pending = selection()
         if pending.chosen.isEmpty, let suggested = SpeechLanguageChoice.suggested(preferred: SpeechLanguageStore.preferred, supported: supported) {
             pending.toggle(suggested)
         }
