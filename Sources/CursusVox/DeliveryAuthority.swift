@@ -5,8 +5,12 @@ struct DeliveryAuthority: Sendable {
     let recoveryGeneration: UInt64
     let destination: Destination?
     func observe(_ context: Context, permit: EffectPermit) {
-        let matches = destination?.matchesDelivery(context.destination) ?? (context.destination == nil)
-        if context.secure || !matches { permit.revoke() }
+        if context.secure { permit.revoke(); return }
+        // A timed-out routine read is inconclusive. Submission still requires
+        // its own fresh, matching destination, including its selection.
+        guard var observed = context.destination else { return }
+        if observed.selection == nil { observed.selection = destination?.selection }
+        if destination?.matchesDelivery(observed) != true { permit.revoke() }
     }
     func valid(controller: UInt64, recovery: UInt64?, secure: Bool) -> Bool {
         // Stop can retain an older transcript. New controller activity must
