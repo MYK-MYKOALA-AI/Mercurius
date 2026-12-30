@@ -195,7 +195,11 @@ fn paste(window: HWND, text: &str, guard: PasteGuard) -> Reply {
         PROMISE.with_borrow_mut(|p| p.asked = false);
         put(window, &[(TEXT, Vec::new())], true)?;
     }
-    guard.press(super::foreground(), press_paste)?;
+    if let Err(why) = guard.press(super::foreground(), press_paste) {
+        // A promise alone would disappear if the app closed before a manual paste.
+        put(window, &[(TEXT, text)], true)?;
+        return Ok(Delivery::Copied(why));
+    }
     if pump(PASTE, || PROMISE.with_borrow(|p| p.asked)) {
         return Ok(Delivery::Pasted);
     }

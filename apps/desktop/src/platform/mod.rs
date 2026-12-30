@@ -49,9 +49,11 @@ fn next_command<T>(
     mut wait: impl FnMut() -> Option<()>,
 ) -> Option<T> {
     loop {
-        wait()?;
-        if let Ok(command) = commands.try_recv() {
-            return Some(command);
+        // A previous paste may have consumed the wake while restoring the clipboard.
+        match commands.try_recv() {
+            Ok(command) => return Some(command),
+            Err(std::sync::mpsc::TryRecvError::Empty) => wait()?,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
         }
     }
 }
@@ -79,7 +81,12 @@ impl PasteGuard {
         current: Option<usize>,
         press: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        let _ = current;
+        if self.window.is_none() || current != self.window {
+            return Err("The original window no longer has focus.".into());
+        }
+        if (self.cancelled)() {
+            return Err("Paste cancelled.".into());
+        }
         press()
     }
 }

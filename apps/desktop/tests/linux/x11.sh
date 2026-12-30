@@ -93,6 +93,12 @@ check "another Ctrl+Alt shortcut is left alone" "another shortcut" "$(tail -1 "$
 focus "Test editor"; xdotool key a key space key b; sleep 0.3
 check "ordinary Space still types" "^a b$" "$(cat "$work/editor.txt")"
 
+clear_editor; focus "Test terminal"
+"$app" start; sleep 0.4; say "$speech"; focus "Test editor"; "$app" stop; sleep 0.3; quiet
+check "switching windows leaves the new editor alone" "^$" "$(cat "$work/editor.txt")"
+check "the words are available for manual paste" "$words" "$(xclip -o -selection clipboard)"
+check "the app reports the fallback" "Copied; press Ctrl" "$(tail -1 "$log")"
+
 clear_editor; dictate "$long"
 check "a long dictation arrives whole" "${LONG_WORDS:-lovely child.*blessed soul}" "$(tr '\n' ' ' <"$work/editor.txt")"
 
