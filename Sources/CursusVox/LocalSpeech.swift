@@ -7,6 +7,20 @@ enum SpeechBackend: String { case apple, cloud }
 
 // Engines to try, in order, for one recording. Choosing Apple never uploads.
 enum RecognitionPlan {
+    @MainActor static func run(selected: SpeechBackend, cloudKey: Bool,
+        appleReady: () async -> Bool, attempt: (SpeechBackend) async throws -> String) async throws -> String {
+        var lastError: Error = AudioFailure.device
+        for engine in engines(selected: selected, cloudKey: cloudKey, appleReady: true) {
+            try Task.checkCancellation()
+            if engine == .apple {
+                guard await appleReady() else { break }
+                try Task.checkCancellation()
+            }
+            do { return try await attempt(engine) }
+            catch { lastError = error }
+        }
+        throw lastError
+    }
     static func engines(selected: SpeechBackend, cloudKey: Bool, appleReady: Bool) -> [SpeechBackend] {
         switch selected {
         case .apple: return appleReady ? [.apple] : []
@@ -688,44 +702,43 @@ extension NativeAudio: SpeechInput {}
     // Tries each planned engine in order. A cloud failure (network, status,
     // timeout, missing key) falls back to installed on-device speech.
     private func recognize(_ batch: AudioBatch, id: UInt64, selected: SpeechBackend) async throws -> String {
-        let (availability, _) = selected == .apple && analyzer != nil
-            ? (Availability(frameworkAvailable: true, localeSupported: true, assetsInstalled: true,
-                            microphone: .authorized, speech: .authorized), nil)
-            : await Self.systemInspection()
-        let appleReady = availability.assetsInstalled && speechStatus() == .authorized
         // Capture can start during a cold passive read. Wait only for that
         // existing read, bounded by its watchdog and the finalization deadline.
         while selected == .cloud && !speechCredentialReady && awaitingSpeechCredential {
             try await Task.sleep(for: .milliseconds(20))
             guard valid(id) else { throw CancellationError() }
         }
-        var lastError: Error = AudioFailure.device
         let cloudReady = speechCredentialReady
         var fallback: String? = selected == .cloud && !cloudReady ? "Speech provider not set up" : nil
         lastCloudFailure = fallback; cloudBackupNote = nil; scribeBackupFailure = nil
         let began = ProcessInfo.processInfo.systemUptime
-        for engine in RecognitionPlan.engines(selected: selected, cloudKey: cloudReady, appleReady: appleReady) {
+        var inspected: SpeechTranscriber?
+        return try await RecognitionPlan.run(selected: selected, cloudKey: cloudReady, appleReady: {
+            guard valid(id), speechStatus() == .authorized else { return false }
+            if analyzer != nil { return true }
+            let (availability, module) = await Self.systemInspection()
+            inspected = module
+            return valid(id) && availability.ready && module != nil
+        }) { engine in
             guard valid(id) else { throw CancellationError() }
             do {
                 let text = engine == .cloud ? try await recognizeCloud(batch, id: id)
-                                            : try await recognizeAppleOnDemand(batch, id: id)
+                                            : try await recognizeAppleOnDemand(batch, id: id, inspected: inspected)
                 lastEngine = engine
                 lastSpeechMillis = Int((ProcessInfo.processInfo.systemUptime - began) * 1000)
                 lastFallbackReason = fallback ?? cloudBackupNote
                 return text
             } catch {
-                lastError = error
                 if engine == .cloud {
                     fallback = Self.describe(error) + (scribeBackupFailure.map { "; ElevenLabs Scribe backup also failed: \($0)" } ?? "")
                     lastCloudFailure = fallback
                 }
+                throw error
             }
         }
-        throw lastError
     }
-    private func recognizeAppleOnDemand(_ source: AudioBatch, id: UInt64) async throws -> String {
+    private func recognizeAppleOnDemand(_ source: AudioBatch, id: UInt64, inspected: SpeechTranscriber?) async throws -> String {
         if analyzer == nil {
-            let (_, inspected) = await Self.systemInspection()
             guard valid(id), let module = inspected,
                   let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
                   valid(id) else { throw CancellationError() }

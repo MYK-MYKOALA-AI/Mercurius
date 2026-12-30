@@ -44,3 +44,22 @@ import CursusCore
     #expect(assets.status == .needsAttention)
     #expect(assets.message == missingAssets.explanation)
 }
+
+@MainActor @Test func cloudSuccessSkipsSpeechDiscoveryAndFailureStillFallsBack() async throws {
+    for succeeds in [true, false] {
+        var inspections = 0
+        var attempts: [SpeechBackend] = []
+        let text = try await RecognitionPlan.run(selected: .cloud, cloudKey: true, appleReady: {
+            inspections += 1
+            return true
+        }) { engine in
+            attempts.append(engine)
+            if engine == .cloud && !succeeds { throw AudioFailure.conversion }
+            return engine.rawValue
+        }
+        print("MEASURE cloud success", succeeds, "Apple inspections", inspections)
+        #expect(inspections == (succeeds ? 0 : 1))
+        #expect(attempts == (succeeds ? [.cloud] : [.cloud, .apple]))
+        #expect(text == (succeeds ? "cloud" : "apple"))
+    }
+}
