@@ -223,13 +223,8 @@ public enum TranscriptCleanup {
         return .accepted
     }
 
-    // Smart mode: the model may reword
-    // to keep what the speaker meant, merging a correction into the sentence. It is still
-    // refused when it does something no cleanup does:
-    //   - answers or obeys the text (a question no longer a question, "Sure, here's…"),
-    //   - comes back longer than what was said, or (over eight words) keeps under a quarter of it,
-    //   - brings in more than two words the speaker never said (dictionary terms and small
-    //     function words don't count), any number they didn't say, or a new "not"/"never".
+    // Smart may merge a correction into the sentence. Words outside the
+    // correction still have to align, just as when take-backs are off.
     public static func judgeSmart(raw spoken: String, output: String, vocabulary: Vocabulary) -> Verdict {
         let said = vocabulary.apply(spoken), trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         if isTechnical(said) {
@@ -244,10 +239,13 @@ public enum TranscriptCleanup {
         if said.contains("?"), !trimmed.contains("?") { return .rejected("question answered") }
         if hasProtectedNegation(spokenTokens, vocabulary: vocabulary)
             || out.contains(where: { isNegation($0) && $0 != "no" }) {
-            let strict = judge(raw: spoken, output: output, vocabulary: vocabulary)
-            if strict == .accepted { return strict }
-            guard !trimmed.isEmpty else { return strict }
-            return preservesWords(spokenTokens, output: out, terms: vocabulary.cleanupTerms, identities: vocabulary.terms, takeBacks: vocabulary.takeBacks) ? .accepted : strict
+            if vocabulary.takeBacks.isEmpty || trimmed.isEmpty {
+                let strict = judge(raw: spoken, output: output, vocabulary: vocabulary)
+                if strict == .accepted || trimmed.isEmpty { return strict }
+            }
+            return preservesWords(spokenTokens, output: out, terms: vocabulary.cleanupTerms,
+                                  identities: vocabulary.terms, takeBacks: vocabulary.takeBacks)
+                ? .accepted : .rejected("dropped words")
         }
         if trimmed.isEmpty {
             let removable = vocabulary.takeBacks.isEmpty
@@ -289,80 +287,49 @@ public enum TranscriptCleanup {
                     && preservesWords(Array(unchanged.dropFirst()), output: out, terms: vocabulary.cleanupTerms, identities: vocabulary.terms))
             return aligned ? .accepted : .rejected("dropped words")
         }
-        // With take-backs on, Smart may delete real words;
-        // sound-alike Dictionary swaps of real words are allowed. The model judges from context.
-        let content = raw.filter { !fillers.contains($0) }
-        if out.count > raw.count + 2 { return .rejected("added words") }
-        if corrected {
-            if content.count > 8, out.count * 4 < content.count { return .rejected("dropped words") }
-        } else if out.count * 10 < content.count * 6 { return .rejected("dropped words") }
-        // A Dictionary name may come in only in place of words that sound like it ("Grog" → "Grok",
-        // "curse this vox" → "CursusVox"); being in the Dictionary is not leave to add it.
-        // A Dictionary name not spoken as such must replace its own misheard words: each inserted name
-        // claims 1-3 neighbouring spoken words that are gone from the output and spelt close to it.
-        // Occurrences are counted, so "Grog … Grog" → "Grog … Grok" works and one "Grog" never pays for two names.
-        var left: [String: Int] = [:]
-        for word in out { left[core(word).lowercased(), default: 0] += 1 }
-        var dropped: [String?] = raw.map { word in
-            let key = core(word).lowercased()
-            if let n = left[key], n > 0 { left[key] = n - 1; return nil }
-            return key
+        return preservesWords(spokenTokens, output: out, terms: vocabulary.cleanupTerms,
+                              identities: vocabulary.terms, takeBacks: vocabulary.takeBacks)
+            ? .accepted : .rejected("dropped words")
+    }
+
+    // A weak cue can replace just the preceding word with the next one.
+    // A repeated clause opener after "no" also marks a restart ("Ask ...,
+    // no, ask ..."). Neither case can cross a sentence or erase negation.
+    private static func correctionEnds(_ raw: [Token], words: [String], start: Int, names: Set<Int>) -> [Int] {
+        guard start + 2 < raw.count, !isNegation(words[start]), !correctionCues.contains(words[start]),
+              !functionWords.contains(words[start]), !fillers.contains(words[start]) else { return [] }
+        let cue = start + 1
+        var ends: [Int] = []
+        if raw[cue].commaBefore, !raw[cue].sentenceBefore, !raw[cue].sentenceAfter,
+           correctionCues.contains(words[cue]) {
+            var next = cue + 1
+            if words[cue] == "actually", words[next] == "no", !raw[next].sentenceAfter { next += 1 }
+            let old = words[start], new = words[next]
+            let numeric = old.contains(where: \.isNumber)
+            let dated = dates.contains(old)
+            let paired = numeric || dated || names.contains(start)
+            let renamed = raw[start].capitalised && raw[next].capitalised
+            if !functionWords.contains(new), !isNegation(new), !fillers.contains(new),
+               numeric == new.contains(where: \.isNumber), dated == dates.contains(new),
+               names.contains(start) == names.contains(next),
+               paired || (raw[cue].commaAfter && next == cue + 1 && (renamed || words[cue] == "no")) {
+                ends.append(next)
+            }
         }
-        let names = Set(vocabulary.cleanupTerms.flatMap { tokens($0).map { core($0.word).lowercased() } })
-        let knownIdentities = Set(vocabulary.terms.map { tokens($0).map { core($0.word).lowercased() }.joined(separator: " ") })
-        let protectedNames = exactIdentityPositions(in: raw, identities: knownIdentities)
-        // A name said once may appear once (any capitals); every further copy needs its own misheard words.
-        var spokenTimes: [String: Int] = [:]
-        // Whole words only: ".grok" or "grok/x" is a different token from the name, not a capital change.
-        for word in raw { spokenTimes[word.lowercased(), default: 0] += 1 }
-        for word in out {
-            let key = word.lowercased()
-            guard names.contains(key) else { continue }
-            if let n = spokenTimes[key], n > 0 { spokenTimes[key] = n - 1; continue }
-            guard let span = soundAlikeSpan(key, dropped: dropped) else { return .rejected("added words") }
-            for index in span { dropped[index] = nil }
-        }
-        let known = Set(raw + functionWords)
-        // Dictionary names are vetted above; a spoken one may also come back with its own capitals ("grok" → "Grok").
-        let new = out.filter { !known.contains($0) && !names.contains($0.lowercased()) }
-        if new.contains(where: { $0.contains(where: \.isNumber) }) { return .rejected("added words") }
-        // A "not" never appears from nowhere, and one goes only when the speaker said "no" to take something back.
-        let rawNegations = raw.filter(isNegation).count, outNegations = out.filter(isNegation).count
-        if outNegations > rawNegations { return .rejected("added words") }
-        if outNegations < rawNegations - raw.filter({ $0 == "no" }).count { return .rejected("dropped words") }
-        if new.count > (corrected ? 2 : 0) { return .rejected("added words") }
-        // Correction permission never allows participants or amounts to trade places.
-        let ordinary = functionWords.union(fillers).union(correctionCues).filter { !isNegation($0) }
-        var position = 0
-        for word in out {
-            let name = names.contains(word.lowercased())
-            if ordinary.contains(word), !name { continue }
-            var next = raw[position...].firstIndex(of: word).map { $0 + 1 }
-            if name, word.count >= 3 {
-                // Select with the ordered alignment, so an abandoned occurrence cannot claim this one.
-                for start in position..<raw.count {
-                    if let next, start >= next { break }
-                    guard sameInitialSound(word, raw[start]) else { continue }
-                    for end in (start + 1)...min(start + 3, raw.count) {
-                        let span = Array(raw[start..<end])
-                        guard !(start..<end).contains(where: { protectedNames.contains($0) })
-                            || span.map({ $0.lowercased() }) == [word.lowercased()] else { continue }
-                        guard dictionarySpanMayReplace(span, with: [word], known: knownIdentities) else { continue }
-                        let saidName = span.joined().lowercased()
-                        if editDistance(saidName, word.lowercased()) * 2 <= word.count {
-                            next = min(next ?? end, end)
-                        }
-                    }
+        if raw[start].sentenceBefore {
+            for index in (start + 1)...min(start + TakeBack.maxDropped, raw.count - 2) {
+                if raw[index].sentenceBefore || isNegation(words[index]) {
+                    if !raw[index].sentenceBefore, words[index] == "no", raw[index].commaBefore,
+                       raw[index].commaAfter, words[index + 1] == words[start] { ends.append(index + 1) }
+                    break
                 }
             }
-            if let next { position = next; continue }
-            if !raw.contains(word), new.contains(word) { continue }
-            return .rejected("dropped words")
         }
-        return .accepted
+        return ends
     }
-    // OFF preserves word order. Each step keeps a word, removes a contextual
-    // filler or repeated twin, or replaces one whole Dictionary sound-alike.
+
+    // Each step keeps a word, removes a contextual filler, repeat or local
+    // correction, or replaces one whole Dictionary sound-alike.
     private static func preservesWords(_ raw: [Token], output: [String], terms: [String], identities: [String] = [], takeBacks: [String] = []) -> Bool {
         let soft = softPhrases + ["wait", "instead", "sorry", "rather", "meant"].map { [$0] }
         let names = terms.map { (term: $0, words: tokens($0).map(\.word)) }
@@ -380,6 +347,7 @@ public enum TranscriptCleanup {
                 removable(start..<$0, in: raw, soft: soft, repeats: false)
             }
         }
+        let phraseEndings = Set(takeBacks.compactMap { TakeBack.words($0).last })
         var reachable = Array(repeating: Array(repeating: false, count: output.count + 1), count: raw.count + 1)
         reachable[0][0] = true
         func matches(_ sequence: [String], at start: Int) -> Bool {
@@ -404,11 +372,25 @@ public enum TranscriptCleanup {
                     }
                 }
             }
-            let takeBackEnds: [Int]
+            var takeBackEnds: [Int] = []
             if !takeBacks.isEmpty, start + 1 < raw.count {
+                takeBackEnds = correctionEnds(raw, words: words, start: start, names: protectedNames)
                 let limit = min(start + TakeBack.maxSentence + TakeBack.maxPhraseWords + 4, raw.count - 1)
-                takeBackEnds = ((start + 1)...limit).filter { TakeBack.isTakeBack(start..<$0, in: raw, phrases: takeBacks) }
-            } else { takeBackEnds = [] }
+                for end in (start + 1)...limit where phraseEndings.contains(words[end - 1])
+                    && TakeBack.isTakeBack(start..<end, in: raw, phrases: takeBacks) {
+                    // When the speaker corrects a date or amount, the rest of
+                    // the clause is not part of the value being replaced.
+                    if dates.contains(words[end]), words[(start + 1)..<end].contains(where: dates.contains) { continue }
+                    if words[end].contains(where: \.isNumber),
+                       words[(start + 1)..<end].contains(where: { $0.contains(where: \.isNumber) }) { continue }
+                    takeBackEnds.append(end)
+                    // "…book a meeting. No wait. How about we book it…"
+                    if raw[end].sentenceBefore, end + 3 < raw.count,
+                       words[end..<(end + 2)].elementsEqual(["how", "about"]),
+                       ["i", "we", "you", "they", "he", "she"].contains(words[end + 2]),
+                       words[end + 3] == words[start] { takeBackEnds.append(end + 3) }
+                }
+            }
             var repeats: [(end: Int, twins: [[String]])] = []
             if let first = repeatStarts[start] {
                 for end in (first + 1)...min(first + 4, repeatTokens.count) where isRepeat(first..<end, in: repeatTokens) {
@@ -424,6 +406,12 @@ public enum TranscriptCleanup {
             for position in 0...output.count where reachable[start][position] {
                 if matches([words[start]], at: position) { reachable[start + 1][position + 1] = true }
                 for end in fillerEnds[start] + takeBackEnds { reachable[end][position] = true }
+                // A corrected day may need its preposition ("tomorrow, actually no, Thursday").
+                if position < output.count, output[position] == "on" {
+                    for end in takeBackEnds where weekdays.contains(words[end]) && matches([words[end]], at: position + 1) {
+                        reachable[end + 1][position + 2] = true
+                    }
+                }
                 // At least one twin must survive in the output.
                 for repeated in repeats where repeated.twins.contains(where: {
                     matches($0, at: position) || matches($0, at: position - $0.count)
@@ -437,12 +425,12 @@ public enum TranscriptCleanup {
         }
         return reachable[raw.count][output.count]
     }
+    private static let weekdays: Set<String> = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    private static let dates = weekdays.union(["today", "tomorrow", "yesterday", "tonight", "january", "february",
+        "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"])
     private static func hasProtectedNegation(_ raw: [Token], vocabulary: Vocabulary) -> Bool {
-        let values: Set<String> = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
-            "today", "tomorrow", "yesterday", "tonight", "january", "february", "march", "april", "may", "june",
-            "july", "august", "september", "october", "november", "december"]
         let names = Set(vocabulary.cleanupTerms.map { $0.lowercased() })
-        func value(_ word: String) -> Bool { word.contains(where: \.isNumber) || values.contains(word.lowercased()) || names.contains(word.lowercased()) }
+        func value(_ word: String) -> Bool { word.contains(where: \.isNumber) || dates.contains(word.lowercased()) || names.contains(word.lowercased()) }
         let openers = correctionCues.union(functionWords).union(fillers).union(["well", "oh", "okay", "please"])
         let strongPhrases = vocabulary.takeBacks.map(TakeBack.words).filter { $0.count > 1 }
         var markedNos = Set<Int>()
@@ -565,6 +553,7 @@ public enum TranscriptCleanup {
     // A word as spoken, with the punctuation either side of it in the transcript.
     struct Token: Equatable {
         let word: String
+        let capitalised: Bool   // retained before case folding for possible name corrections
         let commaBefore: Bool    // a comma or dash right before it
         let commaAfter: Bool     // a comma or dash right after it
         let sentenceBefore: Bool // the start of a sentence (or of the text)
@@ -579,7 +568,7 @@ public enum TranscriptCleanup {
         let leading = Set("(\"\u{201c}")
         let trailing = Set(".,;:!?)\"\u{201d}\u{2026}")
         let dashes = Set("\u{2014}\u{2013}-")
-        struct Chunk { var word: String; var before: String; var after: String }
+        struct Chunk { var word: String; var before: String; var after: String; var capitalised: Bool }
         var chunks: [Chunk] = []
         var pending = ""   // punctuation seen since the last word (lone dashes, quotes)
         for raw in normal.split(whereSeparator: \.isWhitespace).map(String.init) {
@@ -602,13 +591,14 @@ public enum TranscriptCleanup {
             // exactly as written. Surrounding punctuation still marks pauses ("Send $5.").
             // Only a lowercase or Capitalised word may change case; "iOS", "fooBar",
             // "NASA" must come back exactly as spelled.
+            let capitalised = word.first?.isUppercase == true
             let caseFree = word.dropFirst().allSatisfy { !$0.isUppercase }
             let apostrophes = word.replacingOccurrences(of: "\u{2019}", with: "'")
             word = !plain ? Substring(raw) : caseFree ? Substring(apostrophes.lowercased()) : Substring(apostrophes)
             // Punctuation between two words counts as a pause on both sides of it.
             if !chunks.isEmpty { chunks[chunks.count - 1].after += pending } else { before = pending + before }
             pending = ""
-            chunks.append(Chunk(word: String(word), before: before, after: after))
+            chunks.append(Chunk(word: String(word), before: before, after: after, capitalised: capitalised))
         }
         if !chunks.isEmpty { chunks[chunks.count - 1].after += pending }
         func comma(_ gap: String) -> Bool { gap.contains(where: { ",\u{2014}\u{2013}-".contains($0) }) }
@@ -616,7 +606,7 @@ public enum TranscriptCleanup {
         return chunks.enumerated().map { position, chunk in
             let before = position == 0 ? chunk.before : chunks[position - 1].after + chunk.before
             let after = position + 1 < chunks.count ? chunk.after + chunks[position + 1].before : chunk.after
-            return Token(word: chunk.word, commaBefore: comma(before), commaAfter: comma(after),
+            return Token(word: chunk.word, capitalised: chunk.capitalised, commaBefore: comma(before), commaAfter: comma(after),
                          sentenceBefore: position == 0 || stop(before),
                          sentenceAfter: position + 1 == chunks.count || stop(after))
         }
