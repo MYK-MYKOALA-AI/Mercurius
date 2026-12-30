@@ -18,22 +18,18 @@ private let draft = ClipDraft(title: "Ship it", properties: [.init(name: "source
     let store = ClipboardStore(root: root)
     let clip = store.add(clip: draft, source: "Safari")
     let capture = store.add(capture: "All the words", title: "Notes", source: "Notes", url: nil)
-    let spoken = store.add(dictation: "secret dictation words", at: Date())
-    #expect(store.items.map(\.id) == [spoken, capture, clip])
+    #expect(store.items.map(\.id) == [capture, clip])
     #expect(store.item(clip)?.source == "a.example")
     #expect(await store.text(clip) == draft.markdown)
     #expect(await store.text(capture) == "All the words")
-    #expect(await store.text(spoken) == "secret dictation words")
 
-    // 0700 folder, 0600 files, and dictation text never written anywhere.
+    // 0700 folder, 0600 files, and no extra files.
     await store.settled()
     #expect(mode(root.path) == 0o700)
     let files = try FileManager.default.contentsOfDirectory(atPath: root.path)
     #expect(files.count == 3)   // index plus one per clip and capture
     for name in files {
         #expect(mode(root.appendingPathComponent(name).path) == 0o600, "\(name)")
-        let data = try Data(contentsOf: root.appendingPathComponent(name))
-        #expect(!String(decoding: data, as: UTF8.self).contains("secret dictation"), "\(name)")
     }
     // A new launch finds clips and captures, never dictations.
     let reopened = ClipboardStore(root: root)
@@ -150,53 +146,6 @@ private let draft = ClipDraft(title: "Ship it", properties: [.init(name: "source
     #expect(await store.saveToClips(UUID()) { _, _ in .success(note) } == .nothing)
 }
 
-// Dictation text follows Home's 10-minute rule exactly and is never pinned or kept longer.
-@MainActor @Test func dictationsKeepTheTenMinuteRule() async {
-    let root = tempRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    #expect(ClipboardStore.dictationLifetime == 10 * 60)
-    let start = Date()
-    let store = ClipboardStore(root: root, now: start)
-    let id = store.add(dictation: "hello", at: start)
-    #expect(await store.text(id, now: start.addingTimeInterval(599)) == "hello")
-    // Past ten minutes the text is gone even before the next purge, and pinning doesn't save it.
-    store.setPinned(id, true)
-    #expect(await store.text(id, now: start.addingTimeInterval(600)) == nil)
-    store.purge(now: start.addingTimeInterval(600))
-    #expect(store.item(id) == nil)
-    let other = store.add(dictation: "bye", at: start)
-    store.dropDictations()
-    #expect(store.item(other) == nil && store.count == 0)
-}
-
-// At ten minutes a dictation leaves the Clipboard page as well as the store,
-// even while Home is closed: no row, label or button keeps its words.
-extension MainRunLoop {
-@MainActor @Test func purgedDictationsLeaveTheClipboardPage() async throws {
-    let root = tempRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    _ = NSApplication.shared
-    let start = Date()
-    let store = ClipboardStore(root: root, now: start)
-    let home = HomePanel()
-    home.clipboardItems = { store.items }
-    home.clipboardProblem = { nil }
-    store.changed = { home.loadClipboard() }   // as the app wires it
-    store.add(dictation: "the secret plan for Friday", at: start)
-    home.select(.clipboard)
-    let view = try #require(home.popover.contentViewController?.view)
-    func words(_ view: NSView) -> [String] {
-        var found = [(view as? NSTextField)?.stringValue, view.accessibilityLabel()].compactMap { $0 }
-        for sub in view.subviews { found += words(sub) }
-        return found
-    }
-    #expect(!home.isShown)
-    #expect(words(view).contains { $0.contains("secret plan") })
-    store.purge(now: start.addingTimeInterval(ClipboardStore.dictationLifetime))
-    #expect(!words(view).contains { $0.contains("secret plan") })
-}
-}
-
 @MainActor @Test func storeIsCappedOldestUnpinnedFirst() async {
     let root = tempRoot()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -303,34 +252,6 @@ extension MainRunLoop {
     #expect(await store.text(id) == nil)
     // And a file outside the vault is never read as a note, whatever its entry says.
     #expect(ClipsVault.readNote(secret, in: vault) == nil)
-}
-
-// Every kept item can be reached: past a page of rows, "Show more" adds the next.
-extension MainRunLoop {
-@MainActor @Test func everyKeptItemCanBeReachedOnTheClipboardPage() async throws {
-    let root = tempRoot()
-    defer { try? FileManager.default.removeItem(at: root) }
-    _ = NSApplication.shared
-    let store = ClipboardStore(root: root)
-    let start = Date()
-    let oldest = store.add(capture: "first", title: "The oldest capture", source: nil, url: nil, now: start)
-    for index in 1...HomePanel.clipboardPage {
-        store.add(capture: "n", title: "Capture \(index)", source: nil, url: nil, now: start.addingTimeInterval(Double(index)))
-    }
-    #expect(store.item(oldest) != nil && store.count == HomePanel.clipboardPage + 1)
-    let home = HomePanel()
-    home.clipboardItems = { store.items }
-    home.clipboardProblem = { nil }
-    home.select(.clipboard); home.loadClipboard()
-    let view = try #require(home.popover.contentViewController?.view)
-    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-    func rowShown(_ title: String) -> Bool { all(view).contains { $0.accessibilityLabel() == "Text: " + title } }
-    #expect(rowShown("Capture 1") && !rowShown("The oldest capture"))
-    let more = try #require(all(view).compactMap { $0 as? NSButton }.first { $0.title.hasPrefix("Show 1 more") })
-    more.performClick(nil)
-    #expect(rowShown("The oldest capture"))
-    #expect(!all(view).contains { ($0 as? NSButton)?.title.hasPrefix("Show ") == true })
-}
 }
 
 // Runs its work once, from any thread (a disk-queue hook).
@@ -472,37 +393,6 @@ private final class Once: @unchecked Sendable {
     #expect(names == ["Ship it.md", "Window.md"])
 }
 
-// A storage problem appears on the Clipboard page even when no row changed.
-extension MainRunLoop {
-@MainActor @Test func storageProblemsShowWhenNoRowChanges() async throws {
-    let manager = FileManager.default
-    let parent = tempRoot(), outside = tempRoot()
-    defer { try? manager.removeItem(at: parent); try? manager.removeItem(at: outside) }
-    try manager.createDirectory(at: parent, withIntermediateDirectories: true)
-    try manager.createDirectory(at: outside, withIntermediateDirectories: true)
-    let root = parent.appendingPathComponent("Clipboard")
-    try manager.createSymbolicLink(at: root, withDestinationURL: outside)
-    _ = NSApplication.shared
-    let home = HomePanel()
-    let store = ClipboardStore(root: root)
-    home.clipboardItems = { store.items }
-    home.clipboardProblem = { store.problem }
-    store.changed = { home.loadClipboard() }   // as the app wires it
-    home.select(.clipboard); home.loadClipboard()
-    let view = try #require(home.popover.contentViewController?.view)
-    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-    func shown(_ text: String) -> Bool { all(view).contains { ($0 as? NSTextField)?.stringValue == text && !$0.isHidden } }
-    await store.settled()
-    #expect(store.items.isEmpty)
-    let problem = try #require(store.problem)
-    #expect(shown(problem))
-    // Gone once the folder works again (a row message doesn't hide it meanwhile).
-    home.clipboardMessage("Copied", ok: true)
-    #expect(shown(problem))
-    home.clipboardProblem = { nil }; home.loadClipboard()
-    #expect(!shown(problem))
-}
-}
 
 // The old Clips page's recent loose clips join the clipboard once, as unsaved
 // clips that can be reviewed, pinned and saved, and still go 48 hours after they were made.

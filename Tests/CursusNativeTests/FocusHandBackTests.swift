@@ -10,6 +10,7 @@ import Testing
     let untitled = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 40, height: 40),
                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
     defer { feature.window.orderOut(nil); untitled.orderOut(nil) }
+    feature.window.alphaValue = 0; untitled.alphaValue = 0
     untitled.orderFrontRegardless()
     // Only untitled panels (the pill, confetti) on screen: closing Home still hands focus back.
     #expect(Application.mayHandBackFocus(stillOurs: true, windows: [feature.window, untitled]))

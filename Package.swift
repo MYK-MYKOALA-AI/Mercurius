@@ -9,7 +9,7 @@ let package = Package(
         .executable(name: "CursusVox", targets: ["CursusVox"])
     ],
     targets: [
-        .target(name: "CursusCore"),
+        .target(name: "CursusCore", resources: [.embedInCode("OrdinaryWords.txt")]),
         .target(name: "CursusPlatform", linkerSettings: [.linkedFramework("ApplicationServices")]),
         .executableTarget(name: "CursusVox", dependencies: ["CursusCore", "CursusPlatform"]),
         .testTarget(name: "CursusCoreTests", dependencies: ["CursusCore"]),

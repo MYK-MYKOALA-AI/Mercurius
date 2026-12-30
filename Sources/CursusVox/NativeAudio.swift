@@ -1,11 +1,13 @@
 import AVFoundation
 import Foundation
 import Speech
+import CursusCore
 
 // This lock protects the byte ledger across the audio callback and main actor.
 // Leases account PCM capacity before allocation, including conversion scratch.
 final class AudioBudget: @unchecked Sendable {
-    static let limit = 8 * 1024 * 1024
+    // Whole source, SDK-held live buffers, conversion or WAV, plus scratch.
+    static let limit = 5 * Policy.audioLimit + 2 * 1024 * 1024
     private let lock = NSLock()
     private var used = 0
     private var peak = 0
@@ -41,6 +43,7 @@ struct AudioBatch: Sendable {
     let lease: AudioLease
     let budget: AudioBudget
     var durationLimitReached = false
+    var checkpoint: RecordingSpool? = nil
     var frames: Int { Int(input.buffer.frameLength) }
 }
 
@@ -52,6 +55,9 @@ final class AudioAccumulator: @unchecked Sendable {
     private let budget: AudioBudget
     private let lease: AudioLease
     private let pcm: AVAudioPCMBuffer
+    private let spool: RecordingSpool
+    private var buffered: AVAudioFrameCount = 0
+    private static let maximum = AVAudioFrameCount(RecordingTime.limit * 16_000)
     private let converter: AVAudioConverter
     private let sourceFormat: AVAudioFormat
     private let format: AVAudioFormat
@@ -65,15 +71,16 @@ final class AudioAccumulator: @unchecked Sendable {
     private var tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?
     func setTap(_ value: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?) { lock.withLock { tap = value } }
 
-    init(source: AVAudioFormat, budget: AudioBudget) throws {
+    init(source: AVAudioFormat, budget: AudioBudget, spool: RecordingSpool = RecordingSpool()) throws {
+        self.spool = spool
         guard source.sampleRate > 0, source.channelCount > 0,
               let format = AVAudioFormat(commonFormat: .pcmFormatInt16,
                   sampleRate: 16_000, channels: 1, interleaved: true),
               let converter = AVAudioConverter(from: source, to: format) else {
             throw AudioFailure.format
         }
-        let lease = try budget.reserve(960_000 * 2)
-        guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 960_000) else {
+        let lease = try budget.reserve(RecordingSpool.blockBytes)
+        guard let pcm = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(RecordingSpool.blockFrames)) else {
             throw AudioFailure.limit
         }
         self.budget = budget
@@ -135,13 +142,25 @@ final class AudioAccumulator: @unchecked Sendable {
         throw AudioFailure.conversion
     }
     private func retainOutput(_ output: AVAudioPCMBuffer) throws {
-        let remaining = pcm.frameCapacity - length
+        let remaining = Self.maximum - length
         let retained = min(output.frameLength, remaining)
         guard let source = output.int16ChannelData?[0], let target = pcm.int16ChannelData?[0] else {
             throw AudioFailure.format
         }
-        memcpy(target.advanced(by: Int(length)), source, Int(retained) * 2)
-        length += retained
+        var copied: AVAudioFrameCount = 0
+        while copied < retained {
+            let count = min(pcm.frameCapacity - buffered, retained - copied)
+            memcpy(target.advanced(by: Int(buffered)), source.advanced(by: Int(copied)), Int(count) * 2)
+            buffered += count
+            length += count
+            copied += count
+            if buffered == pcm.frameCapacity {
+                let bytes = Int(buffered) * 2
+                let held = try budget.reserve(bytes)
+                spool.append(Data(bytes: target, count: bytes), lease: held, offset: Int(length - buffered) * 2)
+                buffered = 0
+            }
+        }
         // The preview gets its own exact-size copy: the converter's buffer may be reused.
         if retained > 0, let tap, let lease = try? budget.reserve(Int(retained) * 2),
            let copy = AVAudioPCMBuffer(pcmFormat: output.format, frameCapacity: retained),
@@ -154,18 +173,56 @@ final class AudioAccumulator: @unchecked Sendable {
             accepting = false
         }
     }
-    func seal() throws -> AudioBatch {
-        try lock.withLock {
+    func installTap(using current: AVAudioFormat, install: (AVAudioFormat) -> Void) throws {
+        // The engine notification can arrive after start. Pass the exact
+        // checked format to AVFoundation without querying the input again.
+        guard current.sampleRate.isFinite, current.sampleRate > 0, current.channelCount > 0,
+              current == sourceFormat, error == nil else { throw AudioFailure.device }
+        install(current)
+    }
+    func inputChanged() {
+        lock.withLock {
+            guard accepting else { return }
             accepting = false
-            if let failure { throw failure }
-            if !durationLimited { try convert(nil, ending: true) }
-            guard length > 0 else { throw AudioFailure.empty }
-            pcm.frameLength = length
-            return AudioBatch(input: AnalyzerInput(buffer: pcm), lease: lease, budget: budget,
-                              durationLimitReached: durationLimited)
+            failure = .device
         }
     }
-    func cancel() { lock.withLock { accepting = false; latestLevel = 0; tap = nil } }
+    func seal() throws -> AudioBatch {
+        var sealed = false
+        defer { if !sealed { spool.releaseForRecovery() } }
+        return try lock.withLock {
+            accepting = false
+            // A changed input was never fed to the original converter. Its
+            // buffered tail and the samples already converted are still valid.
+            if let failure, failure != .device { throw failure }
+            if !durationLimited { try convert(nil, ending: true) }
+            guard length > 0 else { throw AudioFailure.empty }
+            let complete: AVAudioPCMBuffer
+            let owner: AudioLease
+            if length == buffered {
+                complete = pcm
+                owner = lease
+            } else {
+                owner = try budget.reserve(Int(length) * 2)
+                guard let joined = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: length),
+                      let to = joined.int16ChannelData?[0], let tail = pcm.int16ChannelData?[0] else {
+                    throw AudioFailure.limit
+                }
+                let prefix = Int(length - buffered)
+                try spool.restore(into: to, bytes: prefix * 2)
+                memcpy(to.advanced(by: prefix), tail, Int(buffered) * 2)
+                complete = joined
+            }
+            complete.frameLength = length
+            sealed = true
+            return AudioBatch(input: AnalyzerInput(buffer: complete), lease: owner, budget: budget,
+                              durationLimitReached: durationLimited, checkpoint: spool.checkpoint())
+        }
+    }
+    func cancel() {
+        lock.withLock { accepting = false; failure = .empty; latestLevel = 0; tap = nil }
+        spool.discard()
+    }
     private static func rms(_ buffer: AVAudioPCMBuffer) -> Float {
         guard let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 else { return 0 }
         var sum: Float = 0
@@ -211,13 +268,14 @@ enum AudioTap {
 }
 
 @MainActor final class NativeAudio {
+    private let outboxDirectory: URL?
+    init(outboxDirectory: URL? = nil) { self.outboxDirectory = outboxDirectory }
     private var engine: AVAudioEngine?
     private var accumulator: AudioAccumulator?
     private var configurationObserver: NSObjectProtocol?
-    private var deviceChanged = false
     private var tapInstalled = false
     let budget = AudioBudget()
-    var failure: AudioFailure? { deviceChanged ? .device : accumulator?.error }
+    var failure: AudioFailure? { accumulator?.error }
     var durationLimitReached: Bool { accumulator?.durationLimitReached == true }
     var level: Float { tapInstalled ? accumulator?.level ?? 0 : 0 }
 
@@ -226,38 +284,39 @@ enum AudioTap {
         let engine = AVAudioEngine()
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw AudioFailure.device }
-        let accumulator = try AudioAccumulator(source: format, budget: budget)
+        let accumulator = try AudioAccumulator(source: format, budget: budget,
+                                               spool: RecordingSpool(outboxDirectory: outboxDirectory))
         self.engine = engine
         self.accumulator = accumulator
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.deviceChanged = true }
-        }
+        ) { [weak accumulator] _ in accumulator?.inputChanged() }
     }
     func start() throws {
-        guard let engine, let accumulator, !tapInstalled, !deviceChanged else {
+        guard let engine, let accumulator, !tapInstalled else {
             throw AudioFailure.device
         }
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024,
-                                    format: engine.inputNode.outputFormat(forBus: 0),
-                                    block: AudioTap.callback(for: accumulator))
+        let input = engine.inputNode
+        try accumulator.installTap(using: input.outputFormat(forBus: 0)) { format in
+            input.installTap(onBus: 0, bufferSize: 1024, format: format, block: AudioTap.callback(for: accumulator))
+        }
         tapInstalled = true
         engine.prepare()
         do { try engine.start() }
         catch { close(); throw AudioFailure.device }
     }
     func setPreviewTap(_ tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?) { accumulator?.setTap(tap) }
-    func finish() throws -> AudioBatch {
+    func finish(allowInterruptedInput: Bool = false) throws -> AudioBatch {
         guard let accumulator else { throw AudioFailure.device }
-        accumulator.setTap(nil)
+        // seal() can flush a final resampler chunk. Keep the live consumer
+        // attached until the full recording includes that tail.
+        defer { accumulator.setTap(nil) }
         stopEngine()
-        if deviceChanged { close(); throw AudioFailure.device }
-        do {
-            let batch = try accumulator.seal()
-            self.accumulator = nil
-            return batch
-        } catch { close(); throw error }
+        if !allowInterruptedInput, accumulator.error == .device { close(); throw AudioFailure.device }
+        // seal transfers the checkpoint to the batch or unlocks it on error.
+        // A later close must not treat either case as an explicit cancellation.
+        self.accumulator = nil
+        return try accumulator.seal()
     }
     private func stopEngine() {
         engine?.stop()
@@ -271,7 +330,6 @@ enum AudioTap {
         accumulator?.cancel()
         stopEngine()
         accumulator = nil
-        deviceChanged = false
     }
 
     // One complete bounded batch is converted to the provider-discovered format.
@@ -331,7 +389,14 @@ enum AudioTap {
               let samples = buffer.int16ChannelData?[0] else { throw AudioFailure.format }
         let byteCount = Int(buffer.frameLength) * 2
         let lease = try batch.budget.reserve(byteCount + 44)
-        var data = Data(capacity: byteCount + 44)
+        var data = wavHeader(byteCount: byteCount)
+        data.reserveCapacity(byteCount + 44)
+        data.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self), count: byteCount)
+        return (data, lease)
+    }
+
+    nonisolated static func wavHeader(byteCount: Int) -> Data {
+        var data = Data(capacity: 44)
         func word<T: FixedWidthInteger>(_ value: T) {
             var little = value.littleEndian
             withUnsafeBytes(of: &little) { data.append(contentsOf: $0) }
@@ -341,7 +406,6 @@ enum AudioTap {
         word(UInt16(1)); word(UInt16(1)); word(UInt32(16_000)); word(UInt32(32_000))
         word(UInt16(2)); word(UInt16(16))
         data.append(contentsOf: Array("data".utf8)); word(UInt32(byteCount))
-        data.append(UnsafeRawPointer(samples).assumingMemoryBound(to: UInt8.self), count: byteCount)
-        return (data, lease)
+        return data
     }
 }

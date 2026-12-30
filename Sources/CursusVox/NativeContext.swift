@@ -133,46 +133,34 @@ actor NativeContext {
         return copies(after) > copies(before)
     }
 
-    // The text cursor of the last observed field, in AX screen coordinates (top-left origin), so the
-    // popup can sit beside it. nil for password fields, without AX trust, or when nothing is known.
-    func caretRect() -> CGRect? {
-        guard let field = focusedField, AXIsProcessTrusted(), !IsSecureEventInputEnabled() else { return nil }
-        let deadline = ObservationDeadline()
-        guard attribute(field, kAXSubroleAttribute, deadline) as? String != kAXSecureTextFieldSubrole as String else { return nil }
-        func bounds(_ location: Int, _ length: Int) -> CGRect? {
-            var range = CFRange(location: location, length: length)
-            guard let parameter = AXValueCreate(.cfRange, &range), prepare(field, deadline) else { return nil }
-            var raw: CFTypeRef?
-            guard AXUIElementCopyParameterizedAttributeValue(field, kAXBoundsForRangeParameterizedAttribute as CFString,
-                    parameter, &raw) == .success, let raw, CFGetTypeID(raw) == AXValueGetTypeID() else { return nil }
-            var rect = CGRect.zero
-            guard AXValueGetValue(raw as! AXValue, .cgRect, &rect), rect.height > 0 else { return nil }
-            return rect
+    func formattedForInsertion(_ text: String, target: Destination) -> String {
+        guard !closed, target.qualified, target.process == processKey,
+              let field = focusedField, let window = focusedWindow,
+              identity(field) == target.element, identity(window) == target.window,
+              let selection = target.selection, selection.length == 0 else { return text }
+        let deadline = ObservationDeadline(budget: 0.05)
+        let port = AXTextPort(field: field, window: window, deadline: deadline)
+        guard port.isFocused, let range = port.selectedRange, range.location == selection.location, range.length == 0,
+              let role = attribute(field, kAXRoleAttribute, deadline) as? String,
+              role != kAXSecureTextFieldSubrole as String else { return text }
+        let (status, subrole) = readAttribute(field, kAXSubroleAttribute, deadline)
+        switch status {
+        case .success:
+            guard let subrole = subrole as? String, subrole != kAXSecureTextFieldSubrole as String else { return text }
+        case .noValue, .attributeUnsupported: break
+        default: return text
         }
-        if let raw = attribute(field, kAXSelectedTextRangeAttribute, deadline), CFGetTypeID(raw) == AXValueGetTypeID() {
-            var range = CFRange()
-            if AXValueGetValue(raw as! AXValue, .cfRange, &range), range.location >= 0 {
-                // Some editors give no box for an empty selection; the character before the caret then marks the line.
-                if let rect = bounds(range.location, range.length) ?? (range.location > 0 ? bounds(range.location - 1, 1) : nil) {
-                    return rect
-                }
-            }
-        }
-        // No caret box: a small field's own frame still says where typing happens. A large text view doesn't.
-        var origin = CGPoint.zero, size = CGSize.zero
-        guard let position = attribute(field, kAXPositionAttribute, deadline), CFGetTypeID(position) == AXValueGetTypeID(),
-              let extent = attribute(field, kAXSizeAttribute, deadline), CFGetTypeID(extent) == AXValueGetTypeID(),
-              AXValueGetValue(position as! AXValue, .cgPoint, &origin), AXValueGetValue(extent as! AXValue, .cgSize, &size),
-              size.height > 0, size.height <= 120 else { return nil }
-        return CGRect(origin: origin, size: size)
+        guard let count = attribute(field, kAXNumberOfCharactersAttribute, deadline) as? Int,
+              count >= range.location, !IsSecureEventInputEnabled() else { return text }
+        let left = min(8, range.location)
+        let right = min(2, count - range.location)
+        guard let before = left == 0 ? "" : port.string(in: CFRange(location: range.location - left, length: left)),
+              let after = right == 0 ? "" : port.string(in: CFRange(location: range.location, length: right)),
+              port.isFocused, !IsSecureEventInputEnabled() else { return text }
+        return TranscriptCleanup.atCaret(text, before: before, after: after)
     }
 
-    // Off: the transcript stays on the clipboard after an automatic paste.
     func setRestoreEnabled(_ value: Bool) { restoreEnabled = value }
-    // Paste last copies explicitly, then pastes; save the clipboard for that copy too.
-    private var restoreNextCopy = false
-    func armRestoreForNextCopy() { restoreNextCopy = true }
-    func disarmRestoreForNextCopy() { restoreNextCopy = false }
     private var closed = false
     private let notificationNames = [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification]
 
@@ -212,8 +200,11 @@ actor NativeContext {
     }
     private func destinationSnapshot(_ deadline: ObservationDeadline) -> Context {
         var result = Context(destination: nil, secureEventInput: IsSecureEventInputEnabled())
-        guard !result.secureEventInput, AXIsProcessTrusted(),
-              let app = NSWorkspace.shared.frontmostApplication,
+        guard !result.secureEventInput, let app = NSWorkspace.shared.frontmostApplication else { return result }
+        if CaptureAdmission.isCredentialApplication(name: app.localizedName, bundleID: app.bundleIdentifier) {
+            return Context(destination: nil, secureEventInput: true)
+        }
+        guard app.bundleIdentifier != "com.apple.systempreferences", AXIsProcessTrusted(),
               CursusProcessSameUser(app.processIdentifier) else { return result }
         let key = "\(app.processIdentifier):\(app.launchDate?.timeIntervalSince1970 ?? -1)"
         let axApp = AXUIElementCreateApplication(app.processIdentifier)
@@ -264,6 +255,7 @@ actor NativeContext {
               !IsSecureEventInputEnabled() else {
             return Context(destination: nil, secureEventInput: IsSecureEventInputEnabled())
         }
+        result.destination?.acceptsLineBreaks = !CleanupContext.terminals.contains(app.bundleIdentifier ?? "")
         focusedField = field; focusedWindow = window
         return result
     }
@@ -341,19 +333,22 @@ actor NativeContext {
         identities.removeAll(); focusedField = nil; focusedWindow = nil; ownedClipboardCounter = nil
         restoreSnapshot = nil; pasteBaseline = nil
     }
+    nonisolated static func matchesPasteTarget(_ target: Destination, read: () -> Context) -> Bool {
+        let fresh = read()
+        guard !fresh.secure, let now = fresh.destination else { return false }
+        return target.matchesDelivery(now) && now.qualified && target.route == .qualifiedClipboard
+    }
     func perform(_ effect: Effect, permit: EffectPermit) async -> EffectResult {
         guard !closed, permit.valid else { return .failed("Delivery admission canceled or expired") }
         switch effect {
-        case let .clipboardWrite(_, text, expectedCounter):
+        case let .clipboardWrite(_, text, expectedCounter, restoreForPaste):
             // Automatic copies (expected counter present) save the whole clipboard
             // first, on this worker, so it can be put back after the paste. If the
             // snapshot fails, refuse the automatic write; recovery keeps the text
             // available for an explicit Copy without destroying the prior board.
             var snapshot: ClipboardSnapshot?
             var writeCounter = expectedCounter
-            let armed = restoreNextCopy
-            restoreNextCopy = false
-            let needsSnapshot = (expectedCounter != nil || armed) && restoreEnabled
+            let needsSnapshot = (expectedCounter != nil || restoreForPaste) && restoreEnabled
             if needsSnapshot {
                 guard permit.valid, !IsSecureEventInputEnabled() else {
                     return .failed("Copy canceled or secure input enabled")
@@ -402,10 +397,8 @@ actor NativeContext {
             guard let key = await MainActor.run(body: { NativePasteShortcut.currentKey() }) else {
                 return .failed("Paste keyboard layout unavailable")
             }
-            let fresh = snapshot()
             let appLevel = target.element == NativeTargets.appLevelElement
-            guard !closed, permit.valid, !fresh.secure, let now = fresh.destination, now == target,
-                  now.qualified, target.route == .qualifiedClipboard,
+            guard !closed, Self.matchesPasteTarget(target, read: snapshot), permit.valid,
                   let owned = ownedClipboardCounter, CGPreflightPostEventAccess() else {
                 return .failed("Paste destination or clipboard ownership changed")
             }
@@ -428,6 +421,7 @@ actor NativeContext {
                 // way a physical Cmd-V does; Electron apps ignore per-process posts.
                 guard permit.valid, !IsSecureEventInputEnabled(), CGPreflightPostEventAccess(),
                       let foreground = NSWorkspace.shared.frontmostApplication,
+                      !CaptureAdmission.isCredentialApplication(name: foreground.localizedName, bundleID: foreground.bundleIdentifier),
                       "\(foreground.processIdentifier):\(foreground.launchDate?.timeIntervalSince1970 ?? -1)" == process,
                       CursusProcessSameUser(foreground.processIdentifier),
                       let source = CGEventSource(stateID: .privateState),
@@ -529,54 +523,5 @@ final class CaptureGate: @unchecked Sendable {
                 activeToken = 0
             }
         }
-    }
-}
-
-// A writing-tool selection is captured only on an explicit gesture. Applying it must
-// find the same process, window, field, range and original text again.
-actor NativeWritingSelection {
-    struct Snapshot: @unchecked Sendable {
-        let pid: pid_t
-        let launch: Date
-        let field: AXUIElement
-        let window: AXUIElement
-        let range: CFRange
-        let text: String
-    }
-    private nonisolated let executor = AXExecutor()
-    nonisolated var unownedExecutor: UnownedSerialExecutor { executor.asUnownedSerialExecutor() }
-
-    func capture() -> Snapshot? {
-        guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(),
-              let front = NSWorkspace.shared.frontmostApplication,
-              front.bundleIdentifier != Bundle.main.bundleIdentifier,
-              let launch = front.launchDate, CursusProcessSameUser(front.processIdentifier),
-              NativeTargets.classifyAppLevel(bundleID: front.bundleIdentifier, name: front.localizedName) == .normal,
-              !CaptureAdmission.isCredentialApplication(name: front.localizedName, bundleID: front.bundleIdentifier) else { return nil }
-        let app = AXUIElementCreateApplication(front.processIdentifier)
-        AXUIElementSetMessagingTimeout(app, 0.05)
-        guard let field: AXUIElement = ScreenText.value(app, "AXFocusedUIElement"),
-              let window: AXUIElement = ScreenText.value(app, "AXFocusedWindow") else { return nil }
-        AXUIElementSetMessagingTimeout(field, 0.05)
-        guard NativeTargets.classify(bundleID: front.bundleIdentifier, name: front.localizedName,
-            role: ScreenText.role(field), subrole: ScreenText.value(field, "AXSubrole")) == .normal,
-              CaptureAdmission.readableFocus(role: ScreenText.role(field), subrole: ScreenText.value(field, "AXSubrole")) else { return nil }
-        let port = AXTextPort(field: field, window: window, deadline: ObservationDeadline())
-        guard let range = port.selectedRange, range.length > 0, range.length <= Policy.textLimit,
-              let text = port.string(in: range), !text.isEmpty, text.utf8.count <= Policy.textLimit, port.isFocused else { return nil }
-        return Snapshot(pid: front.processIdentifier, launch: launch, field: field, window: window, range: range, text: text)
-    }
-    func apply(_ text: String, to selection: Snapshot, permit: EffectPermit) -> EffectResult {
-        guard !Task.isCancelled, permit.valid else { return .failed("Replacement cancelled or expired") }
-        guard NSRunningApplication(processIdentifier: selection.pid)?.launchDate == selection.launch,
-              let current = capture(), current.pid == selection.pid,
-              CFEqual(current.window, selection.window), CFEqual(current.field, selection.field),
-              WritingPreviewState.sameSelection(original: selection.text, current: current.text,
-                  expected: SelectionAnchor(location: selection.range.location, length: selection.range.length),
-                  observed: SelectionAnchor(location: current.range.location, length: current.range.length)) else { return .failed("The original selection changed. Select it again before replacing.") }
-        let port = AXTextPort(field: selection.field, window: selection.window, deadline: ObservationDeadline())
-        return NativeInsertion.insert(text, into: port,
-            expectedSelection: SelectionAnchor(location: selection.range.location, length: selection.range.length),
-            admitMutation: { !Task.isCancelled && permit.claim() })
     }
 }

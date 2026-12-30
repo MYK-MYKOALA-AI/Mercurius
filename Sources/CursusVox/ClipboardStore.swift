@@ -2,11 +2,9 @@ import Foundation
 import os
 import CursusCore
 
-// The main clipboard: what CursusVox made, newest first. Page clips (saved or not) and fn+T
-// captures are kept on disk, private to this user (folder 0700, files 0600); an unsaved one
-// goes 48 hours after it was made unless pinned. A saved clip's text lives in its note, so
-// only its entry is kept here. Dictations are never written to disk and go after 10 minutes,
-// the same rule as Home's history. Nothing here is ever logged.
+// Clip drafts and captures live in private files. Pinned and saved clips survive
+// the 48-hour purge. DictationHistory owns all spoken text, including its expiry.
+// The merged list shares the Item shape, never the clipboard disk index.
 // The list lives on the main actor; every read and write of a file happens in order on one
 // background queue (`ClipboardDisk`), so a slow disk never holds up the UI or the timers.
 @MainActor final class ClipboardStore {
@@ -26,12 +24,11 @@ import CursusCore
     struct Content: Codable, Equatable, Sendable { var draft: ClipDraft?; var text: String? }
 
     static let lifetime: TimeInterval = 48 * 3600
-    static let dictationLifetime = RepeatedTerms.textLifetime
     static let cap = 500
     static let textLimit = 2 * 1024 * 1024
     // The index's fields are kept short (and free of control characters), so 500 entries stay
     // far below the size the index is read back at (ClipboardDisk.indexLimit).
-    static let titleLimit = 300, lineLimit = 500, sourceLimit = 300, urlLimit = 2048
+    static let titleLimit = 300, sourceLimit = 300, urlLimit = 2048
     static func field(_ text: String, _ limit: Int) -> String {
         let short = ClipDraft.prefix(text, bytes: limit * 4)   // bounded work on a huge paste
         let plain = String(String.UnicodeScalarView(short.unicodeScalars.map {
@@ -40,15 +37,13 @@ import CursusCore
         return ClipDraft.prefix(String(plain.prefix(limit)), bytes: limit * 4)
     }
     private static func field(_ text: String?, _ limit: Int) -> String? { text.map { field($0, limit) } }
-    static let defaultRoot = FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Mercurius/Clipboard", isDirectory: true)
+    static let defaultRoot = AppIdentity.current.supportFolder()
+        .appendingPathComponent("Clipboard", isDirectory: true)
 
     let root: URL
     let vault: URL   // where saved notes are read from (never outside it)
     let cap: Int
     private(set) var items: [Item] = []
-    private var spoken: [UUID: String] = [:]   // dictation text, memory only
-    // Why clips and captures aren't being kept on disk (shown on the Clipboard page); nil when fine.
     private(set) var problem: String?
     var changed: (() -> Void)?
     // Items with an action still running (a save writing its note, a copy reading its file).
@@ -119,17 +114,6 @@ import CursusCore
         insert(item, content: Content(text: kept))
         return item.id
     }
-    @discardableResult func add(dictation text: String, at: Date) -> UUID {
-        let first = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? text
-        let item = Item(id: UUID(), kind: .dictation, title: Self.field(first, Self.lineLimit), source: nil, url: nil, at: at, bytes: text.utf8.count)
-        spoken[item.id] = text
-        items.insert(item, at: 0)
-        // Dictations never reach the index, so it is only rewritten when the cap dropped a kept item.
-        let kept = items.count { $0.kind != .dictation }
-        enforceCap()
-        if items.count(where: { $0.kind != .dictation }) != kept { save() } else { changed?() }
-        return item.id
-    }
     private func insert(_ item: Item, content: Content) {
         items.insert(item, at: 0); touch(item.id)
         disk.write(content, for: item.id)
@@ -162,16 +146,14 @@ import CursusCore
     private func readable(_ item: Item, now: Date) -> Bool {
         let age = now.timeIntervalSince(item.at)
         guard age >= 0 else { return false }
-        return item.kind == .dictation ? age < Self.dictationLifetime
-            : item.pinned || item.saved != nil || age < Self.lifetime
+        return item.kind != .dictation && (item.pinned || item.saved != nil || age < Self.lifetime)
     }
-    // What Copy puts on the clipboard: a clip's Markdown, a capture's or dictation's text.
+    // What Copy puts on the clipboard: a clip's Markdown, a capture’s text.
     func text(_ id: UUID, now: Date = Date()) async -> String? {
         guard let item = item(id), readable(item, now: now) else { return nil }
         let started = Date()
         switch item.kind {
-        // Never handed out past the 10-minute rule, even between purges.
-        case .dictation: return now.timeIntervalSince(item.at) < Self.dictationLifetime ? spoken[id] : nil
+        case .dictation: return nil
         case .capture:
             let result = await disk.run { $0.content(id)?.text }
             guard let current = self.item(id), readable(current, now: now.addingTimeInterval(Date().timeIntervalSince(started))) else { return nil }
@@ -365,23 +347,13 @@ import CursusCore
         dismissed = Array((dismissed.filter { !keys.contains($0) } + keys).suffix(Self.dismissedLimit))
         defaults?.set(dismissed, forKey: Self.dismissedKey)
     }
-    // Unsaved, unpinned clips and captures go after 48 hours; dictations after 10 minutes.
     func purge(now: Date = Date()) {
-        let expired = items.filter { item in
-            switch item.kind {
-            case .dictation: return now.timeIntervalSince(item.at) >= Self.dictationLifetime
-            case .clip, .capture: return !item.pinned && item.saved == nil && now.timeIntervalSince(item.at) >= Self.lifetime
-            }
-        }
+        let expired = items.filter { !$0.pinned && $0.saved == nil && now.timeIntervalSince($0.at) >= Self.lifetime }
         guard !expired.isEmpty else { return }
         for item in expired { forget(item.id) }
-        items.removeAll { item in expired.contains { $0.id == item.id } }
-        if expired.contains(where: { $0.kind != .dictation }) { save() } else { changed?() }
-    }
-    // Dictations only exist in memory; quitting drops them at once.
-    func dropDictations() {
-        for item in items where item.kind == .dictation { spoken[item.id] = nil }
-        items.removeAll { $0.kind == .dictation }
+        let ids = Set(expired.map(\.id))
+        items.removeAll { ids.contains($0.id) }
+        save()
     }
 
     // MARK: disk
@@ -452,7 +424,7 @@ import CursusCore
         disk.writeIndex(items.filter { $0.kind != .dictation })
     }
     private func forget(_ id: UUID) {
-        spoken[id] = nil; revisions[id] = nil
+        revisions[id] = nil
         disk.remove(id)
     }
     private func diskProblem(_ problem: String?) {

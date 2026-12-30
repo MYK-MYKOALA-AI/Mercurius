@@ -1,4 +1,5 @@
 import AppKit
+import CursusCore
 import AVFoundation
 import ApplicationServices
 import Speech
@@ -14,6 +15,14 @@ import Speech
     static var speech: Bool { SFSpeechRecognizer.authorizationStatus() == .authorized }
     static var accessibility: Bool { AXIsProcessTrusted() }
     static var inputMonitoring: Bool { CGPreflightListenEventAccess() }
+    static func granted(_ permission: PermissionSetup.Permission) -> Bool {
+        switch permission {
+        case .microphone: microphone
+        case .speech: speech
+        case .accessibility: accessibility
+        case .inputMonitoring: inputMonitoring
+        }
+    }
     static var globeKeyFree: Bool {
         globeKeyIsFree(CFPreferencesCopyAppValue("AppleFnUsageType" as CFString,
                                                   "com.apple.HIToolbox" as CFString) as? Int)

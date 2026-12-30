@@ -187,6 +187,13 @@ struct ClipDraft: Codable, Equatable, Sendable {
         guard let url, let host = URL(string: url)?.host, !host.isEmpty else { return nil }
         return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
     }
+    static let visibleOnlyLabel = "Visible part only"
+    var visibleOnly: Bool { value("capture-extent") == Self.visibleOnlyLabel }
+    mutating func markVisibleOnly() {
+        properties.removeAll { $0.name == "capture-extent" }
+        properties.append(.init(name: "capture-extent", kind: .text, value: Self.visibleOnlyLabel))
+    }
+
     var truncationNotice: String? {
         originalBytes.map { "Long page: kept the first \(Self.size(body.utf8.count)) of \(Self.size($0))." }
     }

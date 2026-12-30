@@ -15,6 +15,8 @@ public struct Vocabulary: Equatable, Sendable {
     // Phrases that take back the words before them (TakeBack). Empty: corrections are kept as spoken.
     public let takeBacks: [String]
     public let recognitionOnly: Set<String>
+    // Local typography is not a new provider hint or a Gemini replacement pair.
+    private var spellings: [String: String] = [:]
     public var cleanupTerms: [String] { terms.filter { !recognitionOnly.contains($0.lowercased()) } }
 
     public init(terms: [String], replacements: [String: String] = [:], takeBacks: [String] = [], recognitionOnly: [String] = []) {
@@ -31,17 +33,33 @@ public struct Vocabulary: Equatable, Sendable {
         self.replacements = replacements
             .map { (from: $0.key.trimmingCharacters(in: .whitespaces), to: $0.value) }
             .filter { !$0.from.isEmpty }
-            .sorted { $0.from.count > $1.from.count }
+            .sorted {
+                if $0.from.count != $1.from.count { return $0.from.count > $1.from.count }
+                return $0.from == $1.from ? $0.to < $1.to : $0.from < $1.from
+            }
     }
 
     public static func effective(terms: [String], replacements: [String: String], takeBacks: [String] = [], recognitionOnly: [String] = []) -> Vocabulary {
         let hints = Set(recognitionOnly.map { $0.lowercased() })
         var rules = autoReplacements(for: terms.filter { !hints.contains($0.lowercased()) })
         for (from, to) in replacements { rules[from] = to }
-        return Vocabulary(terms: terms, replacements: rules, takeBacks: takeBacks, recognitionOnly: recognitionOnly)
+        var result = Vocabulary(terms: terms, replacements: rules, takeBacks: takeBacks, recognitionOnly: recognitionOnly)
+        // Mixed-case brands only. Initial capitals and acronyms may be ordinary words ("May", "US").
+        let explicit = Set(replacements.keys.map { $0.lowercased() })
+        for term in result.cleanupTerms where term.dropFirst().contains(where: \.isUppercase)
+            && term.contains(where: \.isLowercase) && term.allSatisfy({ $0.isLetter || $0.isNumber })
+            && !explicit.contains(term.lowercased()) {
+            result.spellings[term.lowercased()] = term
+        }
+        return result
     }
 
-    // Derives automatic split-word and exact-casing replacements for CamelCase/compound dictionary terms
+    // A shared, conservative list of common English words. Joining an ordinary
+    // phrase requires an explicit replacement, even if its spelling is a term.
+    static let ordinaryWords = Set(String(decoding: PackageResources.OrdinaryWords_txt, as: UTF8.self)
+        .split(separator: "\n").dropFirst().flatMap { $0.split(separator: " ").map(String.init) })
+
+    // Derives automatic split-word replacements for CamelCase/compound dictionary terms
     // ("CursusVox" -> "cursus vox", "FastAPI" -> "fast api", "PostHog" -> "post hog") so user-added terms
     // work even when the speech engine splits them into separate words or lowercases them.
     public static func autoReplacements(for terms: [String]) -> [String: String] {
@@ -66,7 +84,8 @@ public struct Vocabulary: Equatable, Sendable {
                 current.append(c)
             }
             if !current.isEmpty { parts.append(current.lowercased()) }
-            if (2...4).contains(parts.count), parts.allSatisfy({ $0.count >= 2 }) {
+            if (2...4).contains(parts.count), parts.allSatisfy({ $0.count >= 2 }),
+               !parts.allSatisfy(ordinaryWords.contains) {
                 out[parts.joined(separator: " ")] = term
             }
         }
@@ -106,9 +125,29 @@ public struct Vocabulary: Equatable, Sendable {
         return spans
     }
 
+    // Visit each plain word once rather than running a regex per dictionary term.
+    // Avoid changing code, paths, quotations and flags even when a spelling matches.
+    private func localSpelling(_ text: String) -> (text: String, changes: [String]) {
+        guard !spellings.isEmpty, !TranscriptCleanup.isTechnical(text) else { return (text, []) }
+        var result = "", cursor = text.startIndex, changes: [String] = []
+        var seen = Set<String>()
+        for var word in text.split(whereSeparator: \.isWhitespace) {
+            while let last = word.last, ",.!?:;".contains(last) { word.removeLast() }
+            let key = word.lowercased()
+            guard let spelling = spellings[key], spelling != word else { continue }
+            result += text[cursor..<word.startIndex]
+            result += spelling
+            cursor = word.endIndex
+            if seen.insert(key).inserted { changes.append(String(word) + " → " + spelling) }
+        }
+        guard !changes.isEmpty else { return (text, []) }
+        return (result + text[cursor...], changes)
+    }
+
     // Whole-word, case-insensitive replacement of each misheard phrase, never
     // inside a protected span.
     public func apply(_ text: String) -> String {
+        let text = localSpelling(text).text
         let spans = Self.protectedSpans(text)
         guard !spans.isEmpty else {
             return replacements.reduce(text) { result, rule in Self.apply(rule, to: result) }
@@ -137,7 +176,7 @@ public struct Vocabulary: Equatable, Sendable {
     }
 
     public func appliedCorrections(in text: String) -> [String] {
-        var current = text; var applied: [String] = []
+        var (current, applied) = localSpelling(text)
         for rule in replacements {
             let next = Vocabulary(terms: [], replacements: [rule.from: rule.to]).apply(current)
             if next != current { applied.append(rule.from + " → " + rule.to); current = next }
@@ -147,6 +186,6 @@ public struct Vocabulary: Equatable, Sendable {
     public static func == (lhs: Vocabulary, rhs: Vocabulary) -> Bool {
         lhs.terms == rhs.terms && lhs.replacements.map(\.from) == rhs.replacements.map(\.from)
             && lhs.replacements.map(\.to) == rhs.replacements.map(\.to) && lhs.takeBacks == rhs.takeBacks
-            && lhs.recognitionOnly == rhs.recognitionOnly
+            && lhs.recognitionOnly == rhs.recognitionOnly && lhs.spellings == rhs.spellings
     }
 }

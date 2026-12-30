@@ -30,3 +30,26 @@ import CursusCore
         }
     }
 }
+
+@Test func credentialAppsNeverReceivePasteOrCorrectionReads() {
+    for (bundle, name) in [("com.apple.Passwords", "Passwords"), ("com.bitwarden.desktop", "Vault"),
+                           ("com.example.fixture", "1Password")] {
+        let field = NativeTargets.classify(bundleID: bundle, name: name, role: "AXTextArea", subrole: nil)
+        let blind = NativeTargets.classifyAppLevel(bundleID: bundle, name: name)
+        #expect(NativeTargets.route(classification: field) == .unavailable)
+        #expect(NativeTargets.route(classification: blind) == .unavailable)
+        #expect(!CorrectionWatch.allowsLearning(bundleID: bundle, name: name))
+        let cached = Destination(process: "fixture", window: "one", element: "field", classification: .normal,
+                                 enabled: true, editable: true, route: .qualifiedClipboard)
+        var current = cached
+        current.classification = field
+        current.route = NativeTargets.route(classification: field)
+        #expect(!NativeContext.matchesPasteTarget(cached, read: { Context(destination: current) }))
+    }
+    let browser = "com.apple.Safari"
+    let ordinary = NativeTargets.classify(bundleID: browser, role: "AXTextField", subrole: nil)
+    #expect(NativeTargets.route(classification: ordinary) == .qualifiedClipboard)
+    #expect(CorrectionWatch.allowsLearning(bundleID: browser, name: "Safari"))
+    let secure = NativeTargets.classify(bundleID: browser, role: "AXTextField", subrole: "AXSecureTextField")
+    #expect(secure == .secure)
+}

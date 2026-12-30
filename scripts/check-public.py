@@ -17,6 +17,7 @@ RULES = {
     'provider-key': rb'\bsk-(?:or-v1-|proj-|ant-)?[A-Za-z0-9_-]{24,}',
     'elevenlabs-key': rb'\bsk_[a-fA-F0-9]{32,}',
     'google-document-url': rb'https?://docs\.google\.com/(?:document|spreadsheets|presentation)/(?:u/[0-9]+/)?d/(?!synthetic-)[A-Za-z0-9_-]{20,}',
+    'gitlab-token': rb'\bglpat-[\w-]{20,}',
     'github-token': rb'\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})',
     'aws-key': rb'\bAKIA[A-Z0-9]{16}\b',
     'slack-token': rb'\bxox[baprs]-[A-Za-z0-9-]{15,}',
@@ -120,7 +121,7 @@ def inspect(root, relative, terms=()):
         return [('private-directory', 0)]
     if (len(path.parts) == 1 and relative not in TOP) or (len(path.parts) > 1 and path.parts[0] not in ROOTS):
         return [('not-in-public-allowlist', 0)]
-    if path.name.startswith('.env') or re.search(r'\.(?:p12|p8|pem|key|keychain(?:-db)?|sqlite\w*|db|wav|jsonl|pyc|blend\d*)$', path.name, re.I):
+    if path.name.startswith('.env') or re.search(r'\.(?:p12|p8|pem|key|pfx|jks|keychain(?:-db)?|sqlite\w*|db|wav|jsonl|pyc|blend\d*)$', path.name, re.I):
         return [('private-or-generated-file', 0)]
     for parent in [root / path, *(root / path).parents]:
         if parent == root:

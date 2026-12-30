@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 	<key>NSAppleEventsUsageDescription</key>
-	<string>Capturing a Google Doc, Sheet or Slides file asks your browser for the document's address and content.</string>
+	<string>Mercurius uses your browser to clip the current page and, with your permission, export a Google document.</string>
 <key>CFBundleDevelopmentRegion</key><string>en_AU</string>
 <key>CFBundleExecutable</key><string>CursusVox</string>
 <key>CFBundleIdentifier</key><string>au.com.mykoala.mercurius</string>
@@ -15,7 +15,7 @@
 <key>LSMinimumSystemVersion</key><string>26.0</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSDownloadsFolderUsageDescription</key><string>When you capture a Google Doc with fn+W or fn+T, your browser saves the document to Downloads; Mercurius reads that one file and deletes it.</string>
-<key>NSMicrophoneUsageDescription</key><string>Mercurius records only after you start dictation. On-device speech keeps audio on this Mac. Cloud speech sends audio to OpenRouter, or directly to ElevenLabs when you choose Scribe.</string>
-<key>NSSpeechRecognitionUsageDescription</key><string>Mercurius uses Apple speech on this Mac for local dictation after you start recording. It downloads only the languages you choose and never switches to cloud speech on its own.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>When you allow a Google document export, Mercurius reads the matching file from Downloads and moves that export to the Trash.</string>
+<key>NSMicrophoneUsageDescription</key><string>Mercurius uses the microphone when you start dictation or test the input level. Dictation audio stays on this Mac.</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>Mercurius turns speech into text on this Mac, including when you retry a saved recording. You can download speech languages during setup or in Settings.</string>
 </dict></plist>
