@@ -52,9 +52,7 @@ pub const ALL: [Model; 2] = [
         id: "moonshine-tiny",
         name: "Moonshine Tiny",
         about: "English only, for older computers. By Useful Sensors, MIT.",
-        kind: Kind::Moonshine(
-            "d5fe6ec4334fef36255b2a4010412cad4c007e33103fec62fb5d17cad88086f2",
-        ),
+        kind: Kind::Moonshine("d5fe6ec4334fef36255b2a4010412cad4c007e33103fec62fb5d17cad88086f2"),
         archive: "sherpa-onnx-moonshine-tiny-en-int8",
         megabytes: 108,
         files: &[
