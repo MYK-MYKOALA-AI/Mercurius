@@ -299,10 +299,37 @@ public enum TranscriptCleanup {
             ? .accepted : .rejected("dropped words")
     }
 
+    private static let numberWords: Set<String> = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+        "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety", "hundred", "thousand",
+        "million", "billion"
+    ]
+    private static func number(_ word: String) -> Bool {
+        numberWords.contains(word) || word.contains(where: \.isNumber)
+    }
+    private static let colours: Set<String> = [
+        "blue", "green", "yellow", "red", "orange", "black", "white", "grey", "gray", "pink", "purple", "brown"
+    ]
+
     // A weak cue can replace just the preceding word with the next one.
     // A repeated clause opener after "no" also marks a restart ("Ask ...,
     // no, ask ..."). Neither case can cross a sentence or erase negation.
     private static func correctionEnds(_ raw: [Token], words: [String], start: Int, names: Set<Int>) -> [Int] {
+        // Require matching frames, not just two short runs near a pause.
+        // "the office, sorry, the cafe" or "twelve chairs, sorry, ten chairs".
+        if start + 4 < raw.count, raw[start + 2].commaBefore, raw[start + 2].commaAfter,
+           correctionCues.contains(words[start + 2]),
+           !raw[start...(start + 3)].contains(where: \.sentenceAfter),
+           !words[start...(start + 1)].contains(where: isNegation),
+           !words[(start + 3)...(start + 4)].contains(where: isNegation) {
+            let old = words[start], new = words[start + 3]
+            let noun = words[start + 1], replacement = words[start + 4]
+            let article = ["the", "a", "an"].contains(old) && old == new
+                && !number(noun) && !number(replacement) && !names.contains(start + 1)
+            let amount = number(old) && number(new) && noun == replacement
+            if article || amount { return [start + 3] }
+        }
         guard start + 2 < raw.count, !isNegation(words[start]), !correctionCues.contains(words[start]),
               !functionWords.contains(words[start]), !fillers.contains(words[start]) else { return [] }
         let cue = start + 1
@@ -312,12 +339,12 @@ public enum TranscriptCleanup {
             var next = cue + 1
             if words[cue] == "actually", words[next] == "no", !raw[next].sentenceAfter { next += 1 }
             let old = words[start], new = words[next]
-            let numeric = old.contains(where: \.isNumber)
+            let numeric = number(old)
             let dated = dates.contains(old)
-            let paired = numeric || dated || names.contains(start)
+            let paired = numeric || dated || names.contains(start) || (colours.contains(old) && colours.contains(new))
             let renamed = raw[start].capitalised && raw[next].capitalised
             if !functionWords.contains(new), !isNegation(new), !fillers.contains(new),
-               numeric == new.contains(where: \.isNumber), dated == dates.contains(new),
+               numeric == number(new), dated == dates.contains(new),
                names.contains(start) == names.contains(next),
                paired || (raw[cue].commaAfter && next == cue + 1 && (renamed || words[cue] == "no")) {
                 ends.append(next)
@@ -388,8 +415,7 @@ public enum TranscriptCleanup {
                     // When the speaker corrects a date or amount, the rest of
                     // the clause is not part of the value being replaced.
                     if dates.contains(words[end]), words[(start + 1)..<end].contains(where: dates.contains) { continue }
-                    if words[end].contains(where: \.isNumber),
-                       words[(start + 1)..<end].contains(where: { $0.contains(where: \.isNumber) }) { continue }
+                    if number(words[end]), words[(start + 1)..<end].contains(where: number) { continue }
                     takeBackEnds.append(end)
                     // "…book a meeting. No wait. How about we book it…"
                     if raw[end].sentenceBefore, end + 3 < raw.count,
@@ -437,7 +463,7 @@ public enum TranscriptCleanup {
         "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"])
     private static func hasProtectedNegation(_ raw: [Token], vocabulary: Vocabulary) -> Bool {
         let names = Set(vocabulary.cleanupTerms.map { $0.lowercased() })
-        func value(_ word: String) -> Bool { word.contains(where: \.isNumber) || dates.contains(word.lowercased()) || names.contains(word.lowercased()) }
+        func value(_ word: String) -> Bool { number(word) || dates.contains(word.lowercased()) || names.contains(word.lowercased()) }
         let openers = correctionCues.union(functionWords).union(fillers).union(["well", "oh", "okay", "please"])
         let strongPhrases = vocabulary.takeBacks.map(TakeBack.words).filter { $0.count > 1 }
         var markedNos = Set<Int>()

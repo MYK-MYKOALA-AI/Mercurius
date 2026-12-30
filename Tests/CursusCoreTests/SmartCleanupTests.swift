@@ -363,3 +363,25 @@ private let dictionary = Vocabulary(terms: ["Vercel", "Maelah"])
         #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) == .accepted, "\(output)")
     }
 }
+
+@Test func smartMatchesShortCorrectionsWithoutDroppingNearbyFacts() {
+    let enabled = Vocabulary(terms: [], takeBacks: TakeBack.defaults)
+    for (raw, output) in [
+        ("Let's meet at the office, sorry, the cafe at ten.", "Let's meet at the cafe at ten."),
+        ("The budget is five hundred, no, six hundred dollars.", "The budget is six hundred dollars."),
+        ("Book it for two, sorry, three people.", "Book it for three people."),
+        ("Order twelve chairs, sorry, ten chairs for the hall.", "Order ten chairs for the hall."),
+        ("We should use blue, actually, green for the button.", "We should use green for the button.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) == .accepted, "\(raw)")
+    }
+    for (raw, output) in [
+        ("Pay Jordan 500 dollars and pay Alice 100 dollars. Sorry, I forgot to attach the receipt.",
+         "Pay Jordan 100 dollars and forgot to attach the receipt."),
+        ("Reply yes, no, or maybe.", "Reply maybe."),
+        ("Tell Mia the code is 4417, sorry, this is urgent.", "Tell Mia this is urgent."),
+        ("Pay five hundred, sorry, send the invoice.", "Pay send the invoice.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) != .accepted, "\(raw)")
+    }
+}
