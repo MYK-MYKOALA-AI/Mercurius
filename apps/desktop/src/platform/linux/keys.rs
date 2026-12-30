@@ -249,6 +249,9 @@ impl Keys {
         }
         let (modifier, key) = keys.codes.ok_or("This keyboard layout has no paste keys.")?;
         let conn = &self.0.conn;
+        if self.0.xtest.is_none() {
+            return Err("The desktop cannot identify paste keystrokes.".into());
+        }
         let mut echoes = self.0.echoes.lock().unwrap();
         for (kind, code) in [
             (xproto::KEY_PRESS_EVENT, modifier),
@@ -360,7 +363,14 @@ impl Echoes {
     }
 
     fn consume(&mut self, synthetic: bool, sequence: u64, code: u32, down: bool) -> bool {
-        let _ = (synthetic, sequence, code, down);
+        if !synthetic {
+            return false;
+        }
+        let expected = (sequence, code, down);
+        if let Some(index) = self.pending.iter().position(|entry| *entry == expected) {
+            self.pending.remove(index);
+            return true;
+        }
         false
     }
 }
