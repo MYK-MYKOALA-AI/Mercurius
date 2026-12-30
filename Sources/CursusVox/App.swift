@@ -1087,7 +1087,9 @@ import ServiceManagement
             guard let self else { return }
             observationTask = nil
             guard !quitting, !Task.isCancelled, observationRevision == revision else { return }
-            if context.destination != lastDestination || context.secure { invalidateDelivery() }
+            if let deliveryPermit {
+                deliveryAuthority?.observe(context, permit: deliveryPermit)
+            }
             if context.secure || context.destination?.element != lastDestination?.element ||
                 context.destination?.process != lastDestination?.process || context.destination?.window != lastDestination?.window {
                 pill?.invalidatePlacement()
@@ -1262,7 +1264,7 @@ import ServiceManagement
                 ProcessInfo.processInfo.systemUptime + 1))
             deliveryPermit = permit
             deliveryAuthority = DeliveryAuthority(controllerGeneration: policy.generation,
-                                                   recoveryGeneration: token.generation)
+                                                   recoveryGeneration: token.generation, destination: context.destination)
             lastFocusTookNoText = context.destination.map(NativeTargets.takesNoText) ?? false
             ledger.delivering(token.generation, context: context,
                               app: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
@@ -2418,7 +2420,7 @@ import ServiceManagement
             guard let self else { return }
             defer { menuRequest.release() }
             guard !quitting, deliveryTask == nil, pendingDeliveries.isEmpty,
-                  let target, currentContext().destination == target,
+                  let target, target.matchesDelivery(currentContext().destination),
                   policy.request(.copy, context: currentContext()) != nil else {
                 await destination.disarmRestoreForNextCopy(); return
             }

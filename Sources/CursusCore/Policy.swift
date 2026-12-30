@@ -479,7 +479,7 @@ import Foundation
                 effect = .clipboardWrite(token, r.text, expectedCounter: nil)
             }
         case .autoInsert, .manualPaste:
-            if !automatic, let expected = job.expectedDestination, value.destination != expected {
+            if !automatic, let expected = job.expectedDestination, !expected.matchesDelivery(value.destination) {
                 status("Recovery destination changed; choose Paste again"); return (job, nil)
             }
             let eligible = automatic ? automaticEligible(value) : value.destination?.qualified == true

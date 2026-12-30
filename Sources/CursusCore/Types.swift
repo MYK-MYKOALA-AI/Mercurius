@@ -87,6 +87,15 @@ public struct Destination: Equatable, Sendable {
     public var qualified: Bool {
         classification == .normal && enabled && editable && route != .unavailable
     }
+    // Cmd-V follows the caret. A different selection could overwrite text,
+    // and direct AX edits still require their exact selection anchor.
+    public func matchesDelivery(_ current: Destination?) -> Bool {
+        guard var current else { return false }
+        if route == .qualifiedClipboard, selection?.length == 0, current.selection?.length == 0 {
+            current.selection = selection
+        }
+        return self == current
+    }
     public func sameIdentity(as other: Destination) -> Bool {
         process == other.process && window == other.window && element == other.element
     }

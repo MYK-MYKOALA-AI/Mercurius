@@ -414,7 +414,7 @@ actor NativeContext {
             }
             let fresh = snapshot()
             let appLevel = target.element == NativeTargets.appLevelElement
-            guard !closed, permit.valid, !fresh.secure, let now = fresh.destination, now == target,
+            guard !closed, permit.valid, !fresh.secure, let now = fresh.destination, target.matchesDelivery(now),
                   now.qualified, target.route == .qualifiedClipboard,
                   let owned = ownedClipboardCounter, CGPreflightPostEventAccess() else {
                 return .failed("Paste destination or clipboard ownership changed")

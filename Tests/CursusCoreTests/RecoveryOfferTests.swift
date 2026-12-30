@@ -217,3 +217,19 @@ private actor RecoveryFailureGate {
     saved.writingStyle = "strict"
     #expect(!RecoveryConfiguration.retryConfiguration(stored: saved, current: current, useCurrent: true).cleanupEnabled)
 }
+
+@MainActor @Test func recoveryPasteFollowsCaretMovementInTheChosenField() throws {
+    let policy = Policy(clock: RecoveryClock())
+    let target = Destination(process: "current", window: "window", element: "editor",
+        classification: .normal, enabled: true, editable: true, route: .qualifiedClipboard,
+        selection: SelectionAnchor(location: 1, length: 0))
+    let original = Context(destination: target)
+    #expect(policy.offerRecovery("fixture", expectedGeneration: 0))
+    let copy = try #require(policy.request(.copy, context: original))
+    _ = policy.commit(copy, context: original) { _ in .copied(attributableCounter: 11) }
+    let paste = try #require(policy.request(.paste, context: original, expectedDestination: target))
+    var moved = target
+    moved.selection = SelectionAnchor(location: 8, length: 0)
+    let result = policy.commit(paste, context: Context(destination: moved, clipboardCounter: 11)) { _ in .pasteSent }
+    #expect(result == .pasteKey(paste, moved))
+}
