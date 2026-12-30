@@ -105,7 +105,7 @@ check "hands-free chooses the window at stop" "$words" "$(cat "$work/editor.txt"
 # Hold Shift so delivery waits while focus moves after the stop.
 clear_editor; focus "Test terminal"
 "$app" start; sleep 0.4; say "$speech"; xdotool keydown Shift_L; "$app" stop
-wait_for "transcription" grep -q "^Typing" "$log"
+wait_for "transcription" sh -c 'tail -1 "$1" | grep -q "^Typing"' sh "$log"
 sleep 0.3; focus "Test editor"; xdotool keyup Shift_L; sleep 0.3; quiet
 check "moving after stop leaves the new editor alone" "^$" "$(cat "$work/editor.txt")"
 check "the words are available for manual paste" "$words" "$(xclip -o -selection clipboard)"

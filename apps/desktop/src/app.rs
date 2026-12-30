@@ -170,13 +170,14 @@ impl<S: Fn(Status)> Machine<S> {
     fn act(&mut self, action: Action) {
         match action {
             Action::StartCapture(id) => {
-                if let Some(window) = self.desktop.focus() {
-                    self.targets.insert(id, window);
-                }
                 let microphone = self.settings.microphone.clone();
                 _ = self.microphone.send(audio::Command::Start(id, microphone));
             }
             Action::Finish(id) => {
+                // The user may choose a destination while speaking, including hands-free.
+                if let Some(window) = self.desktop.focus() {
+                    self.targets.insert(id, window);
+                }
                 self.released.insert(id, Instant::now());
                 _ = self.microphone.send(audio::Command::Finish(id));
             }

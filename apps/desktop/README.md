@@ -36,7 +36,9 @@ app uses the network.
 | Linux, GNOME 48 or KDE Plasma on Wayland | Ctrl + Alt + Space, asked for once | Yes, after you allow it once. On GNOME the text stays on the clipboard | Against a stand-in only |
 | Windows 10 and 11 | Ctrl + Alt | Yes. The old clipboard comes back once the app has taken the text | In Wine only |
 
-On Windows it can't type into apps that run as administrator.
+On Windows and X11, choose a window before you finish talking. If focus changes after
+you stop, the words stay on the clipboard for manual paste. Wayland does not let the app
+check the destination window. On Windows it can't type into apps that run as administrator.
 
 On Sway, in `~/.config/sway/config`:
 
