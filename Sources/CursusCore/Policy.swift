@@ -372,12 +372,21 @@ import Foundation
         }
     }
     private func finalizationTimedOut(_ s: Session) {
-        actions.append(.saveTimedOutAudio(s.id))
-        guard let recognized = s.recognized else {
-            invalidate(clear: false, error: true, reason: "Finalization timed out")
-            return
+        if let recognized = s.recognized {
+            let text = TranscriptCleanup.rules(recognized.raw, vocabulary: recognized.vocabulary)
+            if text.utf8.count <= Self.textLimit, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                receiveFinal(s.id, text)
+                return
+            }
         }
-        receiveFinal(s.id, TranscriptCleanup.rules(recognized.raw, vocabulary: recognized.vocabulary))
+        actions.append(.saveTimedOutAudio(s.id))
+        invalidate(clear: false, error: true, reason: "Finalization timed out")
+    }
+    public func reportTimedOutAudio(_ id: UInt64, saved: Bool, problem: String?) {
+        // Invalidation advances the generation once. Never overwrite a newer session's status.
+        guard state == .recoverableError, generation == id &+ 1 else { return }
+        status(saved ? "Finalization timed out. The recording is kept for 10 minutes. Retry it from the panel."
+                     : problem ?? "Finalization timed out. The recording could not be saved for retry.")
     }
     private func receiveFinal(_ id: UInt64, _ text: String) {
         session?.recognized = nil

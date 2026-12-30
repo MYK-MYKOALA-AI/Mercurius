@@ -1205,7 +1205,9 @@ import ServiceManagement
                 case let .captureStarted(id):
                     if policy.activeGeneration == id { speech.capture(id) }
                 case let .finalizeRequested(id, _): speech.finalize(id)
-                case let .saveTimedOutAudio(id): speech.saveTimedOutAudio(id)
+                case let .saveTimedOutAudio(id):
+                    let saved = speech.saveTimedOutAudio(id)
+                    policy.reportTimedOutAudio(id, saved: saved, problem: AudioOutbox.shared.problem)
                 case let .closeAdapters(id): speech.close(id)
                 case let .outcome(generation, outcome):
                     historyOutcomes[generation, default: []].removeAll { $0 == outcome || (outcome == .pasteConfirmed && $0 == .pasteSentUnconfirmed) }
