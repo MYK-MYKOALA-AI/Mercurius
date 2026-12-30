@@ -1,5 +1,6 @@
 import AppKit
 import Testing
+import Vision
 @testable import CursusVox
 
 @Suite struct ScreenOCRTests {
@@ -25,16 +26,44 @@ import Testing
     @Test func linesBecomeCleanText() {
         #expect(ScreenOCR.markdown(lines: ["  Hello ", "", "world"]) == "Hello\nworld")
     }
-    @Test func textInAnImageIsRecognised() throws {
+    @Test func languageDetectionKeepsSupportedPreferencesAndEnglish() throws {
+        let request = ScreenOCR.recognitionRequest(preferred: ["zz-ZZ", "de_AT", "de-DE", "en_AU"])
+        let supported = try request.supportedRecognitionLanguages()
+        #expect(request.automaticallyDetectsLanguage)
+        #expect(request.recognitionLanguages.allSatisfy { supported.contains($0) })
+        #expect(request.recognitionLanguages.contains { $0.hasPrefix("en") })
+        if supported.contains(where: { $0.hasPrefix("de") }) {
+            #expect(request.recognitionLanguages.first?.hasPrefix("de") == true)
+            #expect(request.recognitionLanguages.filter { $0.hasPrefix("de") }.count == 1)
+        }
+    }
+
+    @Test(arguments: [("en", "Invoice total 4250 dollars", "Invoice"),
+                      ("de", "Grüne Häuser 4250", "Häuser"),
+                      ("ja", "日本語の資料 4250", "日本語")])
+    func textInAnImageIsRecognised(language: String, source: String, expected: String) throws {
+        let supported = try ScreenOCR.recognitionRequest(preferred: [language]).supportedRecognitionLanguages()
+        guard supported.contains(where: { $0.hasPrefix(language) }) else { return }
         let size = NSSize(width: 900, height: 200)
         let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 900, pixelsHigh: 200, bitsPerSample: 8, samplesPerPixel: 4,
                                                    hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
         NSColor.white.setFill(); NSRect(origin: .zero, size: size).fill()
-        ("Invoice total 4250 dollars" as NSString).draw(at: NSPoint(x: 30, y: 80), withAttributes: [.font: NSFont.systemFont(ofSize: 48), .foregroundColor: NSColor.black])
+        (source as NSString).draw(at: NSPoint(x: 30, y: 120), withAttributes: [.font: NSFont.systemFont(ofSize: 48), .foregroundColor: NSColor.black])
         NSGraphicsContext.restoreGraphicsState()
-        let text = ScreenOCR.markdown(lines: ScreenOCR.recognise(try #require(bitmap.cgImage)))
-        #expect(text.contains("Invoice")); #expect(text.contains("4250"))
+        let image = try #require(bitmap.cgImage)
+        let text = ScreenOCR.markdown(lines: ScreenOCR.recognise(image, preferred: [language]))
+        #expect(text.contains(expected)); #expect(text.contains("4250"))
+        if let dir = ProcessInfo.processInfo.environment["CURSUS_RENDER_UI"],
+           let stage = ProcessInfo.processInfo.environment["CURSUS_RENDER_STAGE"] {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+            ("OCR → " + text as NSString).draw(at: NSPoint(x: 30, y: 30),
+                withAttributes: [.font: NSFont.systemFont(ofSize: 32), .foregroundColor: NSColor.darkGray])
+            NSGraphicsContext.restoreGraphicsState()
+            try #require(bitmap.representation(using: .png, properties: [:]))
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent(stage + "-" + language + ".png"))
+        }
     }
 }
