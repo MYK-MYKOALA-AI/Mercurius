@@ -67,30 +67,98 @@ final class DictationStream: AsyncSequence, @unchecked Sendable {
     func cancel() async
 }
 
-// Never promote a volatile hypothesis or use the truncated display string.
+extension LocalRecognizer {
+    // A task group would still wait for a stalled SDK child after cancellation.
+    // Close the reply channel instead. The batch path retires the old analyzer.
+    func liveResult(within limit: Duration) async -> String? {
+        let (stream, reply) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let result = Task {
+            defer { reply.finish() }
+            guard !Task.isCancelled, let text = try? await finish() else { return }
+            reply.yield(text)
+        }
+        let timeout = Task {
+            do { try await Task.sleep(for: limit) } catch { return }
+            reply.finish()
+        }
+        defer { timeout.cancel(); result.cancel() }
+        for await text in stream { return text }
+        return nil
+    }
+}
+
+// Results can replace only part of a tentative phrase. Keep both uncovered
+// ends, but never guess which words belong to a fragment of the old phrase.
 struct DictationTranscript {
+    private struct Piece {
+        let start: CMTime
+        let end: CMTime
+        let words: String?
+    }
+    private static let pendingLimit = 1024
     private var text = ""
-    private var pending: CMTimeRange?
-    mutating func receive(_ segment: String, range: CMTimeRange, final: Bool) throws {
-        guard range.isValid, range.start.isNumeric, range.end.isNumeric else { throw AudioFailure.conversion }
-        // Apple may finalize an unchanged volatile result without publishing
-        // it again. A later, unrelated final must not hide a missing phrase.
-        if !final {
-            pending = pending.map { CMTimeRangeGetUnion($0, otherRange: range) } ?? range
+    private var pending: [Piece] = []
+    private var through = CMTime.zero
+    private var usable = true
+
+    mutating func receive(_ words: String, range: CMTimeRange, final: Bool,
+                          finalizedThrough time: CMTime, report: (String, Bool) -> Void) {
+        // An unusable run can still show live words until the user releases.
+        guard usable, range.isValid, range.start.isNumeric, range.end.isNumeric,
+              range.start >= through, range.end > range.start else {
+            usable = false
+            report(words, final)
             return
         }
-        if let pending {
-            guard range.start <= pending.start, range.end >= pending.end else { throw AudioFailure.conversion }
-            self.pending = nil
+        var updated: [Piece] = []
+        for old in pending {
+            if old.end <= range.start || old.start >= range.end {
+                updated.append(old)
+                continue
+            }
+            if old.start < range.start {
+                updated.append(Piece(start: old.start, end: range.start, words: nil))
+            }
+            if old.end > range.end {
+                updated.append(Piece(start: range.end, end: old.end, words: nil))
+            }
         }
-        let separator = text.isEmpty || segment.isEmpty ? "" : " "
-        guard segment.utf8.count + separator.utf8.count <= Policy.textLimit - text.utf8.count else {
-            throw AudioFailure.limit
+        updated.append(Piece(start: range.start, end: range.end, words: words))
+        updated.sort { $0.start < $1.start }
+
+        // Apple documents that a prior, unchanged result wholly before
+        // resultsFinalizationTime is final even if it is never reissued.
+        if time.isNumeric || time == .positiveInfinity { through = max(through, time) }
+        if final { through = max(through, range.end) }
+        pending.removeAll(keepingCapacity: true)
+        var bytes = text.utf8.count
+        for piece in updated {
+            if let segment = piece.words { bytes += segment.utf8.count }
+            if bytes > Policy.textLimit || pending.count >= Self.pendingLimit {
+                usable = false
+                pending.removeAll()
+                break
+            }
+            guard piece.end <= through else {
+                pending.append(piece)
+                continue
+            }
+            guard let segment = piece.words else {
+                // A skipped interval is now behind the finalization boundary.
+                usable = false
+                continue
+            }
+            let separator = text.isEmpty || segment.isEmpty ? "" : " "
+            bytes += separator.utf8.count
+            if bytes > Policy.textLimit { usable = false; break }
+            text += separator + segment
+            if piece.end <= range.start { report(segment, true) }
         }
-        text += separator + segment
+        report(words, final)
     }
+
     func complete() throws -> String {
-        guard pending == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard usable, pending.isEmpty, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AudioFailure.empty
         }
         return text
@@ -126,8 +194,8 @@ struct DictationTranscript {
             for try await result in module.results {
                 try Task.checkCancellation()
                 let words = String(result.text.characters)
-                try transcript.receive(words, range: result.range, final: result.isFinal)
-                report(words, result.isFinal)
+                transcript.receive(words, range: result.range, final: result.isFinal,
+                                   finalizedThrough: result.resultsFinalizationTime, report: report)
             }
             guard self?.finishing == true else { throw AudioFailure.conversion }
             return try transcript.complete()

@@ -137,6 +137,7 @@ extension NativeAudio: SpeechInput {}
     private var analyzer: (any LocalRecognizer)?
     private var liveInput: DictationStream?
     private var liveStarted = false
+    var liveFinishLimit: Duration = .seconds(3)
     private let cloud = CloudSpeech()
     private var selectedCloudKey: String?
     private var credentialTask: Task<Void, Never>?
@@ -791,7 +792,7 @@ extension NativeAudio: SpeechInput {}
         usage?(attempt)
         defer { if attempt.outcome == .interrupted { attempt.outcome = Task.isCancelled ? .cancelled : .failed }; usage?(attempt) }
         if let input = liveInput, liveStarted, input.covers(source.frames),
-           let text = try? await analyzer.finish(), valid(id), input.drained(source.frames),
+           let text = await analyzer.liveResult(within: liveFinishLimit), valid(id), input.drained(source.frames),
            !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             attempt.outcome = .succeeded
             return text

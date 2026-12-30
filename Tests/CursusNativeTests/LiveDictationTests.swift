@@ -15,7 +15,21 @@ import Testing
     }
 }
 
+private struct Phrase {
+    let words: String
+    let range: CMTimeRange
+    let through: CMTime
+    init(_ words: String, _ start: Int64, _ end: Int64, _ through: Int64) {
+        self.words = words
+        range = CMTimeRange(start: CMTime(value: start, timescale: 1),
+                            duration: CMTime(value: end - start, timescale: 1))
+        self.through = CMTime(value: through, timescale: 1)
+    }
+}
+
 @MainActor private final class StandInRecognizer: LocalRecognizer {
+    var phrases: [Phrase] = []
+    var transcript = DictationTranscript()
     var prepared = false
     var batches: [Int] = []
     var starts = 0
@@ -37,7 +51,14 @@ import Testing
         reader = Task {
             for await input in audio {
                 consumed += Int(input.buffer.frameLength)
-                report("tentative", false)
+                if phrases.isEmpty {
+                    report("tentative", false)
+                } else if consumed == Int(input.buffer.frameLength) {
+                    for phrase in phrases {
+                        transcript.receive(phrase.words, range: phrase.range, final: phrase.through >= phrase.range.end,
+                                           finalizedThrough: phrase.through, report: report)
+                    }
+                }
                 if incomplete { break }
             }
         }
@@ -48,6 +69,7 @@ import Testing
             await withCheckedContinuation { suspended = $0 }
         }
         if failFinish { throw AudioFailure.conversion }
+        if !phrases.isEmpty { return try transcript.complete() }
         return incomplete ? "shortened" : "complete live transcript"
     }
     func transcribe(_ batch: AudioBatch) async throws -> String {
@@ -217,11 +239,12 @@ func cancelledLiveInputNeverRunsTheBatch(_ reason: String) async throws {
     var transcript = DictationTranscript()
     let range = CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
     let opening = String(repeating: "opening ", count: 400) + "middle"
-    try transcript.receive("early guess", range: range, final: false)
-    try transcript.receive(opening, range: range, final: true)
-    try transcript.receive("unfinished ending", range: range, final: false)
+    let tail = CMTimeRange(start: range.end, duration: range.duration)
+    transcript.receive("early guess", range: range, final: false, finalizedThrough: .zero) { _, _ in }
+    transcript.receive(opening, range: range, final: true, finalizedThrough: range.end) { _, _ in }
+    transcript.receive("unfinished ending", range: tail, final: false, finalizedThrough: range.end) { _, _ in }
     #expect(throws: AudioFailure.empty) { try transcript.complete() }
-    try transcript.receive("last words", range: range, final: true)
+    transcript.receive("last words", range: tail, final: true, finalizedThrough: tail.end) { _, _ in }
     #expect(try transcript.complete() == opening + " last words")
 }
 
@@ -242,11 +265,11 @@ func cancelledLiveInputNeverRunsTheBatch(_ reason: String) async throws {
 @Test func laterFinalCannotHideAnUnresolvedLivePhrase() throws {
     var transcript = DictationTranscript()
     let second = CMTime(value: 1, timescale: 1)
-    let early = CMTimeRange(start: .zero, duration: second)
-    try transcript.receive("first words", range: early, final: false)
-    #expect(throws: AudioFailure.conversion) {
-        try transcript.receive("other words", range: CMTimeRange(start: second, duration: second), final: true)
-    }
+    let early = CMTimeRange(start: .zero, duration: CMTime(value: 2, timescale: 1))
+    let later = CMTimeRange(start: second, duration: second)
+    transcript.receive("first words", range: early, final: false, finalizedThrough: .zero) { _, _ in }
+    transcript.receive("other words", range: later, final: true, finalizedThrough: later.end) { _, _ in }
+    #expect(throws: AudioFailure.empty) { try transcript.complete() }
 }
 
 @MainActor @Test func lateLiveFinishCannotDeliverOrRetryInANewerSession() async throws {
@@ -327,5 +350,60 @@ func cancelledLiveInputNeverRunsTheBatch(_ reason: String) async throws {
     try rig.input.append(12000)
     try await rig.stop()
     #expect(rig.recognizer.batches == [16000])
+    #expect(rig.policy.recovery?.text == "full recording")
+}
+
+private enum PhraseSequence: CaseIterable, Sendable {
+    case split, unfinished, skippedMiddle, settledByTime
+    var results: [Phrase] {
+        let start = [Phrase("early guess", 0, 5, 0), Phrase("first", 0, 3, 3)]
+        switch self {
+        case .split: return start + [Phrase("guess", 3, 6, 3), Phrase("last", 3, 6, 6)]
+        case .unfinished: return start + [Phrase("guess", 3, 6, 3)]
+        case .skippedMiddle:
+            return start + [Phrase("later", 4, 5, 5), Phrase("still updating", 5, 6, 5),
+                            Phrase("still updated", 5, 6, 6)]
+        case .settledByTime:
+            return [Phrase("wrong", 0, 2, 0), Phrase("first", 0, 2, 0),
+                    Phrase("new guess", 2, 6, 2), Phrase("last", 2, 6, 6)]
+        }
+    }
+}
+
+@MainActor @Test(arguments: PhraseSequence.allCases)
+private func progressiveFinalsKeepPreviewAndChooseOneCompleteTranscript(_ sequence: PhraseSequence) async throws {
+    let rig = DictationRig()
+    defer { rig.speech.shutdown() }
+    rig.recognizer.phrases = sequence.results
+    try await rig.start()
+    for _ in 1..<24 { try rig.input.append(4000) }
+    try await rig.wait { rig.recognizer.consumed == 96000 }
+    if sequence == .skippedMiddle { #expect(rig.preview.settled.hasSuffix("still updated")) }
+    if sequence == .split { #expect(rig.preview.settled == "first last") }
+    try await rig.stop()
+    let complete = sequence == .split || sequence == .settledByTime
+    print("MEASURE progressive", sequence, "full passes", rig.recognizer.batches.count)
+    #expect(rig.recognizer.starts == 1)
+    #expect(rig.recognizer.batches == (complete ? [] : [96000]))
+    #expect(rig.policy.recovery?.text == (complete ? "first last" : "full recording"))
+}
+
+@MainActor @Test func slowLiveFinishLeavesTimeForOneFullPass() async throws {
+    let rig = DictationRig()
+    defer { rig.recognizer.releaseFinish(); rig.speech.shutdown() }
+    #expect(rig.speech.liveFinishLimit == .seconds(3))
+    rig.speech.liveFinishLimit = .milliseconds(50)
+    rig.recognizer.holdFinish = true
+    try await rig.start()
+    try rig.input.append(12000)
+    rig.clock.now = 1
+    rig.policy.stop()
+    rig.pump()
+    try await rig.wait { rig.recognizer.suspended != nil }
+    try await rig.wait { rig.policy.state != .finalizing }
+    #expect(rig.policy.recovery?.text == "full recording")
+    #expect(rig.recognizer.batches == [16000])
+    rig.recognizer.releaseFinish()
+    await Task.yield()
     #expect(rig.policy.recovery?.text == "full recording")
 }
