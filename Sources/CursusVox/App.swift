@@ -1171,7 +1171,6 @@ import ServiceManagement
                 case let .startupRequested(id):
                     writingTools?.stopRecording()
                     stopHealthMicrophone()
-                    ledger.register(id, oneStep: speech.oneStep)
                     if let previous = logTracker.started(id) {
                         // The next recording started before the last one settled.
                         finishLog(previous, failure: nil)
@@ -1186,17 +1185,11 @@ import ServiceManagement
                         var config = resolved.configuration
                         config.speechModel = Self.recordingSpeechModel(config, scribe: speech.scribeModel,
                             cloud: defaults.string(forKey: "speechModel") ?? CloudSpeech.model)
-                        speech.elevenLabsDirect = config.engine == .elevenLabs
-                        speech.oneStep = config.engine == .oneStep
-                        speech.transcriptionModel = config.speechModel
-                        speech.cloudCleanupOnDevice = config.engine == .local && config.cleanupEnabled
-                        speech.select(config.engine == .local ? .apple : .cloud)
+                        ledger.register(id, oneStep: config.engine == .oneStep)
                         context.preset = resolved
                         context.vocabulary = vocabulary
                         context.style = config.smart ? .smart : .strict
-                        speech.recoveryConfiguration = config
-                        speech.startup(id, context: context,
-                            cleanOneStep: context.cleansOneStep(enabled: config.cleanupEnabled))
+                        speech.startup(id, configuration: config, context: context)
                     }
                 case let .sampleStartClipboard(id):
                     if policy.copyEnabled && policy.activeGeneration == id && !IsSecureEventInputEnabled() {
@@ -1363,7 +1356,7 @@ import ServiceManagement
     }
     private func resultDisplay() -> PillContent? {
         PillDisplay.result(policy.lastOutcomes,
-                           onDevice: speech.backend == .cloud && speech.lastEngine == .apple,
+                           onDevice: speech.recoveryConfiguration?.engine != .local && speech.lastEngine == .apple,
                            noTextField: lastFocusTookNoText, grokOff: grokLocked,
                            transcript: policy.recovery?.text,
                            cleanup: speech.lastFacts?.generation == policy.recovery?.generation ? speech.lastFacts?.cleanup : nil,
@@ -1375,9 +1368,9 @@ import ServiceManagement
         let now = ProcessInfo.processInfo.systemUptime
         defer { tracePill(now: now) }
         if let active = PillDisplay.active(policy.state) {
-            pill.engine = speech.backend == .apple ? (speech.cloudCleanupOnDevice && defaults.bool(forKey: "aiCleanup") && !cleanupKeyLocked ? "On-device + cleanup" : "On-device")
-                : grokLocked ? "On-device"
-                : speech.oneStep ? "Gemini one-step" : Self.engineName(speech.elevenLabsDirect ? ScribeSpeech.id(speech.scribeModel) : speech.effectiveSpeechModel)
+            let config = speech.recoveryConfiguration
+            pill.engine = config?.engine == .local ? (config?.cleanupEnabled == true && !cleanupKeyLocked ? "On-device + cleanup" : "On-device")
+                : grokLocked ? "On-device" : Self.engineName(speech.effectiveSpeechModel)
                     + (defaults.bool(forKey: "aiCleanup") ? " + cleanup" : "")
             // Nothing on screen while a password field has secure input.
             let focus = currentContext()
@@ -1406,7 +1399,7 @@ import ServiceManagement
             let facts = speech.lastFacts?.generation == r.generation ? speech.lastFacts : nil
             let at = Date()
             history.append(HistoryEntry(text: r.text, at: at, raw: facts?.raw == r.text ? nil : facts?.raw,
-                                        detail: facts.map { Self.badge($0, cloud: speech.oneStep ? "Gemini one-step" : ModelCosts.shortName(speech.transcriptionModel)) },
+                                        detail: facts.map { Self.badge($0, cloud: Self.engineName(speech.effectiveSpeechModel)) },
                                         usageRecordingID: facts?.usageRecordingID, costs: facts.flatMap { usageStore.costLine(recordingID: $0.usageRecordingID) } ?? facts.map(Self.costLine), corrections: facts?.dictionaryCorrections ?? [],
                                         generation: r.generation, outcomes: historyOutcomes[r.generation] ?? [], wordCountGeneration: r.generation,
                                         smart: speech.recoveryConfiguration?.smart))

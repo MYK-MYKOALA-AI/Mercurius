@@ -223,7 +223,7 @@ extension NativeAudio: SpeechInput {}
     private var scribeCredentialWatchdog: Task<Void, Never>?
     private var scribeCredentialUnresponsive = false
     private func readScribeCredential(interactive: Bool = false) {
-        guard !stopped, elevenLabsDirect, elevenLabsKey == nil, scribeCredentialTask == nil else { return }
+        guard !stopped, recordingDirect, elevenLabsKey == nil, scribeCredentialTask == nil else { return }
         scribeCredentialUnresponsive = false
         scribeCredentialWatchdog = Task { [weak self] in
             do { try await Task.sleep(for: interactive ? .seconds(30) : .seconds(5)) } catch { return }
@@ -239,7 +239,7 @@ extension NativeAudio: SpeechInput {}
             guard let self else { return }
             scribeCredentialWatchdog?.cancel(); scribeCredentialWatchdog = nil
             scribeCredentialTask = nil
-            guard !Task.isCancelled, !stopped, elevenLabsDirect, !scribeCredentialUnresponsive else { return }
+            guard !Task.isCancelled, !stopped, (backend == .cloud && elevenLabsDirect) || (recordingBackend == .cloud && recordingDirect), !scribeCredentialUnresponsive else { return }
             elevenLabsKey = CloudCredentials.validated(key)
             discover()
         }
@@ -251,7 +251,7 @@ extension NativeAudio: SpeechInput {}
     // Re-read on every cloud selection, so a key saved or replaced later is picked up.
     private func readBackupScribeKey() {
         backupScribeRead?.cancel(); backupScribeRead = nil
-        guard !stopped, !elevenLabsDirect else { backupScribeKey = nil; return }
+        guard !stopped, !recordingDirect else { backupScribeKey = nil; return }
         let read = scribeCredentialRead
         backupScribeRead = Task { [weak self] in
             let key = await Task.detached { CloudCredentials.validated(read()) }.value
@@ -271,7 +271,19 @@ extension NativeAudio: SpeechInput {}
     nonisolated static func scribeBacksUp(_ error: Error, oneStep: Bool, elapsed: TimeInterval) -> Bool {
         !oneStep && elapsed < 3 && CloudSpeech.tryNextModel(after: error)
     }
-    private var speechCredentialReady: Bool { elevenLabsDirect ? elevenLabsKey != nil : cloudKey != nil }
+    // A preset belongs to this recording. Only Settings changes the global
+    // selection and the lifetime of credentials loaded for that selection.
+    var recordingBackend: SpeechBackend {
+        activeRecoveryConfiguration.map { $0.engine == .local ? .apple : .cloud } ?? backend
+    }
+    private var recordingDirect: Bool {
+        activeRecoveryConfiguration.map { $0.engine == .elevenLabs } ?? elevenLabsDirect
+    }
+    private var speechCredentialReady: Bool { recordingDirect ? elevenLabsKey != nil : cloudKey != nil }
+    private var awaitingSpeechCredential: Bool {
+        recordingDirect ? scribeCredentialTask != nil && !scribeCredentialUnresponsive
+                        : credentialTask != nil && !credentialUnresponsive
+    }
     private let scribe = ScribeSpeech()
     // Cloud speech as one step (hear and clean in one call) instead of Grok then cleanup.
     var liveSpeechModels: Set<String>? {
@@ -298,6 +310,7 @@ extension NativeAudio: SpeechInput {}
         if value == .cloud && elevenLabsDirect { readScribeCredential() }
         else { elevenLabsKey = nil }
         if value == .cloud { readBackupScribeKey() }
+        else { backupScribeRead?.cancel(); backupScribeRead = nil; backupScribeKey = nil }
         if value == .apple && !cloudCleanupOnDevice { selectedCloudKey = nil; authorizationPending = false }
         else if value == .apple, selectedCloudKey == nil, credentialTask == nil {
             startCredentialRead(credentialRead, interactive: false)
@@ -345,10 +358,10 @@ extension NativeAudio: SpeechInput {}
             credentialTask = nil; credentialInteractive = false
             let requested = authorizationPending
             authorizationPending = false
-            guard !Task.isCancelled, !stopped, needsCloudKey else { return }
+            guard !Task.isCancelled, !stopped, needsCloudKey || recordingBackend == .cloud else { return }
             guard !credentialUnresponsive else { discover(); return }
             selectedCloudKey = CloudCredentials.validated(result)
-            if selectedCloudKey == nil && requested {
+            if selectedCloudKey == nil && requested && needsCloudKey {
                 startCredentialRead(credentialAuthorize, interactive: true)
             }
             discover()
@@ -360,9 +373,14 @@ extension NativeAudio: SpeechInput {}
     // The OpenRouter key, loaded only while Grok is selected. On-device mode keeps
     // text on the Mac too, so it gets the rule pass and no AI cleanup.
     // Grok, or on-device speech whose text is cleaned in the cloud.
-    private var needsCloudKey: Bool { backend == .cloud || (backend == .apple && cloudCleanupOnDevice) }
+    private var needsCloudKey: Bool { backend == .cloud || cloudCleanupOnDevice }
     func cleanupKey(saved: RecoveryConfiguration?) async -> String? {
-        guard let saved else { return openRouterKey }
+        guard let saved else {
+            if let activeRecoveryConfiguration {
+                return activeRecoveryConfiguration.cleanupEnabled ? selectedCloudKey : nil
+            }
+            return openRouterKey
+        }
         guard saved.cleanupEnabled, !stopped else { return nil }
         if let selectedCloudKey { return selectedCloudKey }
         let read = credentialRead
@@ -430,6 +448,10 @@ extension NativeAudio: SpeechInput {}
         }
     }
     private func valid(_ id: UInt64) -> Bool { admitted == id && !Task.isCancelled }
+    func startup(_ generation: UInt64, configuration config: RecoveryConfiguration, context: CleanupContext) {
+        recoveryConfiguration = config
+        startup(generation, context: context, cleanOneStep: context.cleansOneStep(enabled: config.cleanupEnabled))
+    }
     func startup(_ generation: UInt64, context: CleanupContext = CleanupContext(), cleanOneStep: Bool = true) {
         if let admitted { close(admitted) }
         guard !stopped else { return }
@@ -438,7 +460,7 @@ extension NativeAudio: SpeechInput {}
         admitted = generation
         activeRecoveryConfiguration = recoveryConfiguration
         cleanupContext = context
-        effectiveSpeechModel = context.preset?.configuration.speechModel ?? cloud.transcriptionModel
+        effectiveSpeechModel = activeRecoveryConfiguration?.speechModel ?? context.preset?.configuration.speechModel ?? cloud.transcriptionModel
         activeKeyterms = context.vocabulary?.terms ?? keyterms()
         let frozenTerms = activeKeyterms
         preview.keyterms = { frozenTerms }
@@ -447,20 +469,26 @@ extension NativeAudio: SpeechInput {}
         cleanupContext.recordingID = UUID()
         cloud.usageRecordingID = cleanupContext.recordingID
         scribe.usageRecordingID = cleanupContext.recordingID
-        cleanupContext.oneStep = oneStep
+        cleanupContext.oneStep = activeRecoveryConfiguration.map { $0.engine == .oneStep } ?? oneStep
         cloud.cleans = { cleanOneStep }
         lastSpeechCost = nil; lastSpeechModel = nil
-        let selected = backend
+        let selected = recordingBackend
+        if selected == .cloud, activeRecoveryConfiguration != nil {
+            if recordingDirect { readScribeCredential() }
+            else { readBackupScribeKey() }
+            if selectedCloudKey == nil { startCredentialRead(credentialRead, interactive: false) }
+        }
         startupTask = Task { [weak self] in
             guard let self else { return }
             // Keep the handle so a quick release can wait for preparation.
             // A later startup chains behind it only after starting its microphone.
             do {
                 guard valid(generation) else { return }
-                if selected == .cloud && !speechCredentialReady {
+                if selected == .cloud && !speechCredentialReady && !awaitingSpeechCredential {
                     let (availability, _) = await Self.systemInspection()
                     guard valid(generation) else { return }
-                    guard availability.assetsInstalled, speechStatus() == .authorized else {
+                    // A passive read already in progress can finish during discovery.
+                    guard speechCredentialReady || (availability.assetsInstalled && speechStatus() == .authorized) else {
                         fail(generation, "The speech provider is not set up and on-device speech is not ready; open Mercurius setup")
                         return
                     }
@@ -599,7 +627,7 @@ extension NativeAudio: SpeechInput {}
             return
         }
         if batch.durationLimitReached { event?(.captureLimitReached(generation)) }
-        let selected = backend
+        let selected = recordingBackend
         let stoppedAt = ProcessInfo.processInfo.systemUptime
         let context = cleanupContext
         recognizing = generation
@@ -665,7 +693,13 @@ extension NativeAudio: SpeechInput {}
                             microphone: .authorized, speech: .authorized), nil)
             : await Self.systemInspection()
         let appleReady = availability.assetsInstalled && speechStatus() == .authorized
-        var lastError: Error = CancellationError()
+        // Capture can start during a cold passive read. Wait only for that
+        // existing read, bounded by its watchdog and the finalization deadline.
+        while selected == .cloud && !speechCredentialReady && awaitingSpeechCredential {
+            try await Task.sleep(for: .milliseconds(20))
+            guard valid(id) else { throw CancellationError() }
+        }
+        var lastError: Error = AudioFailure.device
         let cloudReady = speechCredentialReady
         var fallback: String? = selected == .cloud && !cloudReady ? "Speech provider not set up" : nil
         lastCloudFailure = fallback; cloudBackupNote = nil; scribeBackupFailure = nil
@@ -723,8 +757,7 @@ extension NativeAudio: SpeechInput {}
     }
 
     private func recognizeCloud(_ batch: AudioBatch, id: UInt64) async throws -> String {
-        if let config = activeRecoveryConfiguration, config.engine == .cloud { cloud.transcriptionModel = config.speechModel }
-        if elevenLabsDirect {
+        if recordingDirect {
             guard valid(id), let key = elevenLabsKey else { throw CancellationError() }
             scribe.model = activeRecoveryConfiguration.map { ScribeSpeech.model($0.speechModel) } ?? scribeModel
             let text = try await scribe.transcribe(batch, key: key, keyterms: activeKeyterms)
@@ -798,6 +831,12 @@ extension NativeAudio: SpeechInput {}
     func close(_ generation: UInt64) {
         guard admitted == generation else { return }
         admitted = nil
+        activeRecoveryConfiguration = nil
+        if !needsCloudKey { selectedCloudKey = nil; authorizationPending = false }
+        if backend != .cloud || !elevenLabsDirect { elevenLabsKey = nil }
+        if backend != .cloud || elevenLabsDirect {
+            backupScribeRead?.cancel(); backupScribeRead = nil; backupScribeKey = nil
+        }
         preparationFailure = nil
         pendingAudio = nil
         running = false
@@ -828,6 +867,6 @@ extension NativeAudio: SpeechInput {}
         backupScribeRead?.cancel(); backupScribeRead = nil; backupScribeKey = nil
     }
     var permissionsRevoked: Bool {
-        microphoneStatus() == .denied || (backend == .apple && speechStatus() == .denied)
+        microphoneStatus() == .denied || (recordingBackend == .apple && speechStatus() == .denied)
     }
 }

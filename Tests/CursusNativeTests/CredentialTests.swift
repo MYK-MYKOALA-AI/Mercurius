@@ -1,3 +1,4 @@
+import CursusCore
 import Foundation
 import Security
 import AppKit
@@ -368,4 +369,65 @@ private final class CredentialWriteProbe: @unchecked Sendable {
         probe.release.signal()
         for _ in 0..<100 where form.isSaving { try await Task.sleep(for: .milliseconds(5)) }
     }
+}
+
+@MainActor @Test func localAppPresetDoesNotDisplaceTheGlobalCloudEngine() async throws {
+    let probe = ReadProbe()
+    let speech = LocalSpeech(credentialRead: { probe.read() }, scribeCredentialRead: { nil })
+    defer { speech.shutdown() }
+    speech.transcriptionModel = "fixture/global"
+    speech.select(.cloud)
+    for _ in 0..<200 where !speech.cloudCredentialReady { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(speech.cloudCredentialReady)
+    let global = RecoveryConfiguration(engine: .cloud, speechModel: "fixture/global")
+    let local = RecoveryConfiguration(engine: .local, speechModel: "apple-speech", cleanupEnabled: false)
+    // Close before yielding so neither startup reaches system permissions.
+    speech.startup(1, configuration: local, context: CleanupContext())
+    #expect(speech.backend == .cloud)
+    #expect(speech.transcriptionModel == "fixture/global")
+    #expect(speech.recordingBackend == .apple)
+    #expect(speech.recoveryConfiguration?.engine == .local)
+    speech.close(1)
+    speech.startup(2, configuration: global, context: CleanupContext())
+    #expect(speech.cloudCredentialReady)
+    #expect(!speech.credentialReadPending)
+    speech.close(2)
+    #expect(probe.observations.0 == 1)
+    speech.select(.apple)
+    #expect(!speech.cloudCredentialReady)
+}
+
+@MainActor @Test func localPresetCannotRequestCloudCleanupOrChangeGlobalOneStep() async throws {
+    let probe = ReadProbe()
+    let speech = LocalSpeech(credentialRead: { probe.read() }, scribeCredentialRead: { nil },
+        microphoneStatus: { .denied }, speechStatus: { .denied })
+    defer { speech.shutdown() }
+    speech.oneStep = true
+    speech.select(.cloud)
+    for _ in 0..<200 where !speech.cloudCredentialReady { try await Task.sleep(for: .milliseconds(5)) }
+    try #require(speech.cloudCredentialReady)
+    let local = RecoveryConfiguration(engine: .local, speechModel: "apple-speech", cleanupEnabled: false)
+    speech.startup(1, configuration: local, context: CleanupContext())
+    #expect(!speech.cleanupContext.oneStep)
+    #expect(speech.oneStep)
+    #expect(RecognitionPlan.engines(selected: speech.recordingBackend, cloudKey: true, appleReady: false).isEmpty)
+    let allowed = await speech.cleanupKey(saved: nil) != nil
+    #expect(!allowed)
+    speech.close(1)
+    #expect(probe.observations.0 == 1)
+}
+
+@MainActor @Test func cloudPresetKeyExpiresWithRecordingWhenGlobalIsLocal() async throws {
+    let probe = ReadProbe()
+    let speech = LocalSpeech(credentialRead: { probe.read() }, scribeCredentialRead: { nil },
+        microphoneStatus: { .denied }, speechStatus: { .denied })
+    defer { speech.shutdown() }
+    let cloud = RecoveryConfiguration(engine: .cloud, speechModel: "fixture/global")
+    speech.startup(1, configuration: cloud, context: CleanupContext())
+    for _ in 0..<200 where speech.credentialReadPending { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(speech.cloudCredentialReady)
+    #expect(speech.backend == .apple)
+    speech.close(1)
+    #expect(!speech.cloudCredentialReady)
+    #expect(probe.observations.0 == 1)
 }
