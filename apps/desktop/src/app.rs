@@ -32,6 +32,7 @@ pub struct App {
 impl App {
     pub fn start(show: impl Fn(Status) + Send + Sync + 'static) -> Result<Self, String> {
         let show = Arc::new(show);
+        let initial_change = changed();
         let settings = Settings::load()?;
         let (events, inbox) = channel();
         control::serve(events.clone())?;
@@ -60,7 +61,7 @@ impl App {
             dropped: Arc::clone(&typist.dropped),
             typist: typist.spawn(),
             show,
-            changed: changed(),
+            changed: initial_change,
             settings,
             released: HashMap::new(),
             escape: false,
@@ -206,10 +207,10 @@ impl<S: Fn(Status)> Machine<S> {
 }
 
 fn apply_settings(current: &mut Settings, settings: Settings, speech: &Sender<Job>) {
-    if settings != *current {
-        _ = speech.send(Job::Settings(Box::new(settings.clone())));
-        *current = settings;
-    }
+    // A download saves unchanged settings. The worker retries a missing recognizer
+    // and keeps a healthy one when the selected model is unchanged.
+    _ = speech.send(Job::Settings(Box::new(settings.clone())));
+    *current = settings;
 }
 
 #[test]
