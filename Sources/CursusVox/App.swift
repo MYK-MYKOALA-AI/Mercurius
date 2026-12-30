@@ -554,12 +554,17 @@ import ServiceManagement
         if defaults.object(forKey: "strictBundleIDs") != nil { return defaults.stringArray(forKey: "strictBundleIDs") ?? [] }
         return AICleanup.terminals.sorted()
     }
+    private func nonCredentialApp(_ app: NSRunningApplication?) -> NSRunningApplication? {
+        guard let app, !CaptureAdmission.isCredentialApplication(name: app.localizedName, bundleID: app.bundleIdentifier) else { return nil }
+        return app
+    }
     private func cleanupContext() -> CleanupContext {
         let front = NSWorkspace.shared.frontmostApplication
+        // Preserve local per-app engine choices without sending a credential app's name to cleanup.
         let app = front?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? previousApp : front
         let resolved = AppPreset.resolve(bundleID: app?.bundleIdentifier, presets: appPresets.value, global: globalRecordingConfiguration,
                                          strictApps: Set(strictBundleIDs), literalApps: AICleanup.literalApps)
-        return CleanupContext(app: app?.localizedName, bundleID: app?.bundleIdentifier, style: resolved.configuration.smart ? .smart : .strict)
+        return CleanupContext(app: nonCredentialApp(app)?.localizedName, bundleID: app?.bundleIdentifier, style: resolved.configuration.smart ? .smart : .strict)
     }
     private var pendingDeliveries: [CommitToken] = []
     private var shortcutFailure: String?
@@ -1265,7 +1270,7 @@ import ServiceManagement
                                                    recoveryGeneration: token.generation)
             lastFocusTookNoText = context.destination.map(NativeTargets.takesNoText) ?? false
             ledger.delivering(token.generation, context: context,
-                              app: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+                              app: nonCredentialApp(NSWorkspace.shared.frontmostApplication)?.bundleIdentifier,
                               facts: speech.lastFacts?.generation == token.generation ? speech.lastFacts : nil)
             let effect = await policy.commitAsync(token, context: context) { [weak self, destination, permit] effect in
                 let result = await destination.perform(effect, permit: permit)
@@ -1323,7 +1328,7 @@ import ServiceManagement
     private func tracePill(now: TimeInterval) {
         let context = currentContext()
         // FrontApp walks the window list; while idle the cheap answer is enough for a trace.
-        let front = (PillDisplay.active(policy.state) != nil ? FrontApp.current() : NSWorkspace.shared.frontmostApplication)?.bundleIdentifier ?? "none"
+        let front = nonCredentialApp(PillDisplay.active(policy.state) != nil ? FrontApp.current() : NSWorkspace.shared.frontmostApplication)?.bundleIdentifier ?? "none"
         let destination = context.destination.map {
             "class=\($0.classification) route=\($0.route) editable=\($0.editable) appLevel=\($0.element == NativeTargets.appLevelElement)"
         } ?? "destination=none"

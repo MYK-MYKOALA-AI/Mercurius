@@ -223,6 +223,7 @@ actor NativeContext {
     private func destinationSnapshot(_ deadline: ObservationDeadline) -> Context {
         var result = Context(destination: nil, secureEventInput: IsSecureEventInputEnabled())
         guard !result.secureEventInput, let app = NSWorkspace.shared.frontmostApplication,
+              !CaptureAdmission.isCredentialApplication(name: app.localizedName, bundleID: app.bundleIdentifier),
               app.bundleIdentifier != "com.apple.systempreferences", AXIsProcessTrusted(),
               CursusProcessSameUser(app.processIdentifier) else { return result }
         let key = "\(app.processIdentifier):\(app.launchDate?.timeIntervalSince1970 ?? -1)"
@@ -438,6 +439,7 @@ actor NativeContext {
                 // way a physical Cmd-V does; Electron apps ignore per-process posts.
                 guard permit.valid, !IsSecureEventInputEnabled(), CGPreflightPostEventAccess(),
                       let foreground = NSWorkspace.shared.frontmostApplication,
+                      !CaptureAdmission.isCredentialApplication(name: foreground.localizedName, bundleID: foreground.bundleIdentifier),
                       "\(foreground.processIdentifier):\(foreground.launchDate?.timeIntervalSince1970 ?? -1)" == process,
                       CursusProcessSameUser(foreground.processIdentifier),
                       let source = CGEventSource(stateID: .privateState),

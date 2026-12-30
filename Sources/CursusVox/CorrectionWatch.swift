@@ -28,18 +28,23 @@ import CursusCore
 
     // `field` is the exact element the paste was delivered to (NativeContext.deliveredField),
     // so no focus query happens here and a different field can never be watched.
+    nonisolated static func allowsLearning(bundleID: String?, name: String?) -> Bool {
+        NativeTargets.classifyAppLevel(bundleID: bundleID, name: name) == .normal
+            && !AICleanup.terminals.contains(bundleID ?? "")
+    }
+
     func start(pasted text: String, field: FieldHandle?, now: TimeInterval) {
         stop()
-        let front = NSWorkspace.shared.frontmostApplication
-        app = front?.bundleIdentifier
+        guard let front = NSWorkspace.shared.frontmostApplication,
+              Self.allowsLearning(bundleID: front.bundleIdentifier, name: front.localizedName) else { return }
+        app = front.bundleIdentifier
         // A blind paste: the app shows macOS no focused field (many Electron and web apps).
         guard let field else { return log("skipped", "no field visible") }
         guard !IsSecureEventInputEnabled() else { return log("skipped", "secure input") }
         guard !TranscriptCleanup.isCodeShaped(text) else { return log("skipped", "technical text") }
         var owner: pid_t = 0
-        guard AXUIElementGetPid(field.element, &owner) == .success, let front, front.processIdentifier == owner
+        guard AXUIElementGetPid(field.element, &owner) == .success, front.processIdentifier == owner
         else { return log("skipped", "field's app isn't frontmost") }
-        guard !AICleanup.terminals.contains(front.bundleIdentifier ?? "") else { return log("skipped", "terminal") }
         AXUIElementSetMessagingTimeout(field.element, 0.2)
         element = field.element; pid = owner; pasted = text; until = now + Self.window; checkedAt = now - Self.interval
         log("watching")
@@ -56,7 +61,9 @@ import CursusCore
         guard now <= until else { return baseline == nil ? stop("no-baseline", "pasted text not found after the caret") : stop("expired") }
         guard now - checkedAt >= Self.interval else { return }
         checkedAt = now
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, !IsSecureEventInputEnabled() else { return }
+        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == pid,
+              Self.allowsLearning(bundleID: front.bundleIdentifier, name: front.localizedName),
+              !IsSecureEventInputEnabled() else { return }
         reading = true
         let current = session
         nonisolated(unsafe) let target = field
@@ -108,6 +115,10 @@ import CursusCore
     // Off the main thread: the field's text and caret (as a character offset), only
     // if it is provably not a password field and not a huge document.
     private nonisolated static func read(_ field: AXUIElement) -> (text: String, caret: Int?)? {
+        var role: CFTypeRef?
+        guard !IsSecureEventInputEnabled(),
+              AXUIElementCopyAttributeValue(field, kAXRoleAttribute as CFString, &role) == .success,
+              let role = role as? String, role != kAXSecureTextFieldSubrole as String else { return nil }
         var subrole: CFTypeRef?
         switch AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole) {
         case .success: if subrole as? String == kAXSecureTextFieldSubrole as String { return nil }

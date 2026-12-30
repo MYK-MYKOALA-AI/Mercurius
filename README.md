@@ -35,6 +35,8 @@ These are implemented features, not a claim of compatibility with every editor o
 
 Provider retention and free-model training policies apply. The app requests denied data collection for normal OpenRouter routes; free catalogue routes can require different terms. Read the in-app labels before selecting one.
 
+Mercurius skips automatic paste and correction learning in known password manager apps. It leaves the dictation on the clipboard when copying is allowed. Secure input can block recording and copying altogether. Ordinary browser fields still work. Browser extensions, custom password fields and unrecognised apps may not identify themselves as protected, so avoid dictating secrets.
+
 Each user saves their own keys into macOS Keychain through an explicit Save action. No working API key, developer Keychain, signing credential or private account configuration is included here. Avoid putting keys in command arguments or source files.
 
 The public source uses bundle ID `au.com.mykoala.mercurius` and separate Keychain/log/outbox namespaces. It does not read a developer's prototype keys or settings. Internal Swift target/executable names still use CursusVox. Data folders use Mercurius names; there is no automatic migration from the private prototype.
