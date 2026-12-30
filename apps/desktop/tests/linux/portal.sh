@@ -79,6 +79,7 @@ gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/fr
     --method test.Keys.Restart >/dev/null
 wait_for "shortcut loss" grep -q "shortcut service stopped" "$log"
 wait_for "shortcut recovery" sh -c 'test "$(grep -c "bound dictate" "$1")" -ge 2' sh "$work/portal.log"
+wait_for "ready again" grep -q "Shortcut restored" "$log"
 sleep 0.3; xdotool key ctrl+a key Delete
 key hands-free true; key hands-free false; sleep 0.4; say "$speech"; key hands-free true; sleep 0.3
 check "no paste before shortcut release" "^$" "$(cat "$work/editor.txt")"

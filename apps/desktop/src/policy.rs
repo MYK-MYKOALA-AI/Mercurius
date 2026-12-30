@@ -132,6 +132,9 @@ impl Policy {
                 }
             }
             Event::Escape => return self.cancel(),
+            Event::ShortcutRestored if !self.is_busy() => {
+                return vec![Action::Show(Status::Ready("Shortcut restored.".into()))];
+            }
             Event::ShortcutRestored => {}
             Event::ShortcutLost(why) => {
                 (self.held, self.blocked) = (false, false);
