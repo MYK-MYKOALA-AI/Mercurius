@@ -251,7 +251,7 @@ struct CleanupOutcome: Equatable, Sendable {
     }
 
     var usage: ((UsageEvent) -> Void)?
-    var usageAdmission: ((UsageEvent) -> Bool)?
+    var usageAdmission: ((UsageEvent) async -> Bool)?
     private let protocolClasses: [AnyClass]?
     var order = AICleanup.models
     // Smart: reword to what was meant (judgeSmart). Strict: only remove words (judge).
@@ -308,7 +308,7 @@ struct CleanupOutcome: Equatable, Sendable {
         guard remaining > 0.1, !Task.isCancelled else { return local("no time left") }
         var attempt = UsageEvent(recordingID: context.recordingID, provider: "openrouter", model: model.id, operation: context.usageOperation)
         if let usageAdmission {
-            guard usageAdmission(attempt) else { return local("usage could not be saved") }
+            guard await usageAdmission(attempt) else { return local("usage could not be saved") }
         } else { usage?(attempt) }
         defer {
             if attempt.outcome == .interrupted { attempt.outcome = Task.isCancelled ? .cancelled : .failed }

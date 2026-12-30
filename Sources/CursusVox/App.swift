@@ -870,8 +870,8 @@ import ServiceManagement
         usageStore.migrateToday(defaults: defaults)
         speech.usage = { [weak self] event in self?.usageStore.record(event) }
         aiCleanup.usage = { [weak self] event in self?.usageStore.record(event) }
-        speech.usageAdmission = { [weak self] event in self?.usageStore.admit(event) ?? false }
-        aiCleanup.usageAdmission = { [weak self] event in self?.usageStore.admit(event) ?? false }
+        speech.usageAdmission = { [weak self] event in await self?.usageStore.admit(event) ?? false }
+        aiCleanup.usageAdmission = { [weak self] event in await self?.usageStore.admit(event) ?? false }
         home.approvalFirstNotice = !defaults.bool(forKey: "seenVocabularyInboxNotice")
         home.showVocabularyInbox = { [weak self] in self?.showVocabularyInbox() }
         home.showAppPresets = { [weak self] in self?.showAppPresets() }
@@ -2521,6 +2521,7 @@ import ServiceManagement
         keys.receive = nil; keys.unavailable = nil; timer?.invalidate(); timer = nil
         for (center, token) in tokens { center.removeObserver(token) }; tokens.removeAll()
         writingTools?.clearSession(); retryTask?.cancel(); history.removeAll(); namesSeen.removeAll(); AudioOutbox.shared.purge()
+        usageStore.shutdown()
         cardStorage?.flush(); clipboard.dropDictations(); clipboard.flush()
         pill.hide(); home.hide(); onboarding.window.orderOut(nil)
         NSStatusBar.system.removeStatusItem(item)

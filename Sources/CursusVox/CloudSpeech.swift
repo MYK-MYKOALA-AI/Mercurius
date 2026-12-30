@@ -17,7 +17,7 @@ final class NoCredentialRedirects: NSObject, URLSessionTaskDelegate {
     nonisolated static let requestTimeout: TimeInterval = 10
     struct Result { let text: String; let costUSD: Double?; var model: String? = nil }
     var usage: ((UsageEvent) -> Void)?
-    var usageAdmission: ((UsageEvent) -> Bool)?
+    var usageAdmission: ((UsageEvent) async -> Bool)?
     var usageRecordingID: UUID?
     var usageOperation: UsageEvent.Operation = .speech
     private var activeSession: URLSession?
@@ -161,7 +161,7 @@ final class NoCredentialRedirects: NSObject, URLSessionTaskDelegate {
         request.httpBody = body
         var attempt = UsageEvent(recordingID: usageRecordingID, provider: "openrouter", model: (oneStep ? Self.oneStepModel : transcriptionModel), operation: usageOperation, unit: .usd)
         if let usageAdmission {
-            guard usageAdmission(attempt) else { throw CloudFailure.accountingUnavailable }
+            guard await usageAdmission(attempt) else { throw CloudFailure.accountingUnavailable }
         } else { usage?(attempt) }
         defer { if attempt.outcome == .interrupted { attempt.outcome = Task.isCancelled ? .cancelled : .failed }; usage?(attempt) }
         let (bytes, response) = try await session.bytes(for: request, delegate: NoCredentialRedirects())

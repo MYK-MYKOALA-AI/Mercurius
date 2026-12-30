@@ -52,7 +52,7 @@ struct LocalSpeechReadiness {
     var usage: ((UsageEvent) -> Void)? {
         didSet { cloud.usage = usage; scribe.usage = usage }
     }
-    var usageAdmission: ((UsageEvent) -> Bool)? {
+    var usageAdmission: ((UsageEvent) async -> Bool)? {
         didSet { cloud.usageAdmission = usageAdmission; scribe.usageAdmission = usageAdmission }
     }
     var recordedFacts: ((Facts) -> Void)?

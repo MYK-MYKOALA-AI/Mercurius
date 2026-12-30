@@ -15,12 +15,12 @@ import CursusCore
                              ["role": "user", "content": source]]]
     }
     func run(command: WritingCommand, source: String, model: String, key: String,
-             admit: (UsageEvent) -> Bool, record: (UsageEvent) -> Void) async throws -> Reply {
+             admit: (UsageEvent) async -> Bool, record: (UsageEvent) -> Void) async throws -> Reply {
         guard let body = Self.body(model: model, command: command, source: source) else { throw AudioFailure.limit }
         var attempt = UsageEvent(provider: "openrouter", model: model, operation: .reClean)
         // Existing releases decode reClean; the optional detail preserves rollback compatibility.
         attempt.writingAction = { if case .translate = command { return "translation" }; return "rewrite" }()
-        guard admit(attempt) else { throw CocoaError(.fileWriteUnknown) }
+        guard await admit(attempt) else { throw CocoaError(.fileWriteUnknown) }
         defer { record(attempt) }
         do {
             let config = URLSessionConfiguration.ephemeral
@@ -37,7 +37,9 @@ import CursusCore
             let data = try await AICleanup.readReply(bytes, limit: 512 * 1024)
             let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             attempt.charge = ((parsed?["usage"] as? [String: Any])?["cost"] as? Double).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw CloudFailure.status((response as? HTTPURLResponse)?.statusCode ?? 0) }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if (400..<500).contains(status), attempt.charge == nil { attempt.charge = 0 }
+            guard (200..<300).contains(status) else { throw CloudFailure.status(status) }
             let choice = (parsed?["choices"] as? [[String: Any]])?.first
             guard choice?["finish_reason"] as? String == "stop", let text = (choice?["message"] as? [String: Any])?["content"] as? String,
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, text.utf8.count <= Policy.textLimit else {

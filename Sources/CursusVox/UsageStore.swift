@@ -1,22 +1,38 @@
 import Foundation
+import os
 import CursusCore
 
 @MainActor final class UsageStore {
     private(set) var ledger: UsageLedger
-    private(set) var problem: String?
+    static let fileLimit = 32 * 1024 * 1024
+    private let writes = DispatchQueue(label: "Mercurius.usage", qos: .utility)
+    private let failure = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private var pending: Task<Void, Never>?
+    private var closing = false
+    var problem: String? { failure.withLock { $0 } }
     private var unreadable = false
     let url: URL
     var changed: (() -> Void)?
+    private let encode: @Sendable (UsageLedger) throws -> Data
     init(url: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Mercurius/usage.json")) {
+        .appendingPathComponent("Mercurius/usage.json"),
+        encode: @escaping @Sendable (UsageLedger) throws -> Data = { try JSONEncoder().encode($0) }) {
+        self.encode = encode
         self.url = url
         if FileManager.default.fileExists(atPath: url.path) {
             do {
-                let data = try Data(contentsOf: url)
+                if let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > Self.fileLimit {
+                    throw CocoaError(.fileReadTooLarge)
+                }
+                let file = try FileHandle(forReadingFrom: url)
+                defer { try? file.close() }
+                guard let data = try file.read(upToCount: Self.fileLimit + 1), data.count <= Self.fileLimit else {
+                    throw CocoaError(.fileReadTooLarge)
+                }
                 let decoded = try JSONDecoder().decode(UsageLedger.self, from: data)
                 guard decoded.version == 1 else { throw CocoaError(.fileReadCorruptFile) }
                 ledger = decoded
-            } catch { ledger = UsageLedger(); unreadable = true; problem = "Usage file could not be read. Existing file preserved; usage recording paused." }
+            } catch { ledger = UsageLedger(); unreadable = true; failure.withLock { $0 = "Usage file could not be read. Existing file preserved; usage recording paused." } }
         } else { ledger = UsageLedger() }
     }
     func migrateToday(defaults: UserDefaults, now: Date = Date()) {
@@ -30,26 +46,65 @@ import CursusCore
         record(UsageEvent(provider: "legacy-unknown", model: "earlier-coverage-incomplete", operation: .migration,
             timestamp: now, outcome: .interrupted))
     }
-    @discardableResult func record(_ event: UsageEvent) -> Bool {
+    // Completions in the same burst share a snapshot. A new admission
+    // supersedes the pending snapshot and persists all earlier completions.
+    func record(_ event: UsageEvent) {
         ledger.record(event)
-        defer { changed?() }
-        guard !unreadable else { return false }
-        do {
-            let directory = url.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(ledger).write(to: url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-            problem = nil
-            return true
-        } catch { problem = "Usage could not be saved; totals may be incomplete."; return false }
-    }
-    // No transport may begin without a durable attempt. A refusal has no provider charge.
-    func admit(_ event: UsageEvent) -> Bool {
-        guard record(event) else {
-            var refused = event; refused.outcome = .failed; refused.charge = 0
-            ledger.record(refused); changed?(); return false
+        changed?()
+        guard !unreadable, pending == nil else { return }
+        if closing { save(); writes.sync {}; return }
+        pending = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard let self else { return }
+            pending = nil
+            save()
         }
+    }
+    private func save(completion: @escaping @Sendable (Bool) -> Void = { _ in }) {
+        pending?.cancel()
+        pending = nil
+        let limit = Self.fileLimit
+        writes.async { [ledger, url, encode, failure] in
+            do {
+                let data = try encode(ledger)
+                guard data.count <= limit else { throw CocoaError(.fileWriteOutOfSpace) }
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                try data.write(to: url, options: .atomic)
+                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                failure.withLock { $0 = nil }
+                completion(true)
+            } catch {
+                failure.withLock { $0 = "Usage could not be saved. Totals may be incomplete." }
+                completion(false)
+            }
+        }
+    }
+    // This barrier is for quit and explicit durability checks only. The
+    // writer never waits for the main actor, even to report an error.
+    func flush() {
+        if pending != nil { save() }
+        writes.sync {}
+    }
+    func shutdown() {
+        closing = true
+        flush()
+    }
+    // A provider cannot start before its own attempt reaches disk.
+    func admit(_ event: UsageEvent) async -> Bool {
+        guard !closing, !Task.isCancelled else { return false }
+        ledger.record(event)
+        let saved: Bool
+        if unreadable || !ledger.events.contains(where: { $0.id == event.id }) { saved = false }
+        else { saved = await withCheckedContinuation { reply in save { reply.resume(returning: $0) } } }
+        guard saved, !closing, !Task.isCancelled else {
+            var refused = event
+            refused.outcome = .failed
+            refused.charge = 0
+            record(refused)
+            return false
+        }
+        changed?()
         return true
     }
     // The account's real credit use, from ElevenLabs. It includes other apps on the same account.
@@ -99,19 +154,21 @@ import CursusCore
                 + (credits.unknown > 0 ? " · \(credits.unknown) ElevenLabs calls, billed in credits" : "")
         }
         var lines = [host, line("Today", day), line("This month", month),
-            "Complete ledger starts \(ledger.startedAt.formatted()). Earlier coverage is incomplete."]
+            "Recorded usage starts \(ledger.startedAt.formatted()). Earlier coverage is incomplete."]
         let events = ledger.events.filter { $0.timestamp >= month.start && $0.timestamp < month.end }
         for model in Set(events.map(\.model)).sorted() {
             let group = events.filter { $0.model == model }
             let usd = ledger.totals(in: month, model: model), credits = ledger.totals(in: month, unit: .credits, model: model)
-            let amount = group.allSatisfy({ $0.unit == .credits }) ? "\(credits.reported) credits" : ModelCosts.money(usd.reported) + " USD"
+            let amount = group.allSatisfy({ $0.unit == .credits })
+                ? (credits.unknown > 0 && credits.reported == 0 ? "ElevenLabs credits" : "\(credits.reported) credits")
+                : ModelCosts.money(usd.reported) + " USD"
             let unknown = usd.unknown + credits.unknown
             lines.append("\(ModelCosts.shortName(model)): \(amount) · \(group.count) attempts\(unknown > 0 ? " · \(unknown) unknown" : "")")
         }
         lines.append("Recent attempts")
         for event in ledger.events.suffix(20).reversed() {
             let charge = event.charge.map { event.unit == .usd ? ModelCosts.money($0) + " USD" : "\($0) credits" } ?? "charge unknown"
-            lines.append("\(event.timestamp.formatted(date: .omitted, time: .shortened)) · \(event.operation.rawValue) · \(ModelCosts.shortName(event.model)) · \(event.outcome.rawValue) · \(charge)")
+            lines.append("\(event.timestamp.formatted(date: .omitted, time: .shortened)) · \(event.operationLabel) · \(ModelCosts.shortName(event.model)) · \(event.outcome.rawValue) · \(charge)")
         }
         if let problem { lines.append(problem) }
         return lines.joined(separator: "\n\n")

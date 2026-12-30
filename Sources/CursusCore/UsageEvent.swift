@@ -34,7 +34,13 @@ public struct UsageLedger: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         version = try values.decode(Int.self, forKey: .version)
         startedAt = try values.decode(Date.self, forKey: .startedAt)
-        for event in try values.decode([UsageEvent].self, forKey: .events) { record(event) }
+        var index: [UUID: Int] = [:]
+        for var event in try values.decode([UsageEvent].self, forKey: .events) {
+            event.charge = event.charge.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+            if let existing = index[event.id] { events[existing] = event }
+            else { index[event.id] = events.count; events.append(event) }
+        }
+        prune()
     }
     // An attempt starts before transport. Its completion updates that same entry.
     public mutating func record(_ input: UsageEvent) {

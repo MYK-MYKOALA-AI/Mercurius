@@ -1,3 +1,4 @@
+import os
 import Foundation
 import Testing
 import CursusCore
@@ -10,6 +11,7 @@ import CursusCore
         let url = folder.appendingPathComponent("usage.json")
         let first = UsageStore(url: url)
         first.record(.init(provider: "fixture",model: "fixture",operation: .speech,charge: 0))
+        first.flush()
         #expect(UsageStore(url: url).ledger.events.count == 1)
         try Data("broken".utf8).write(to: url)
         let broken = UsageStore(url: url)
@@ -54,27 +56,90 @@ import CursusCore
     let store = UsageStore(url: folder.appendingPathComponent("usage.json"))
     let first = UsageEvent(provider: "fixture", model: "fixture", operation: .speech)
     store.record(first)
+    store.flush()
     #expect(store.problem != nil); #expect(store.ledger.events.count == 1)
     store.record(.init(provider: "fixture", model: "fixture", operation: .cleanup, charge: 0.04))
     #expect(store.ledger.events.count == 2)
     try FileManager.default.removeItem(at: folder)
     var completed = first; completed.charge = 0.02; completed.outcome = .succeeded
     store.record(completed)
+    store.flush()
     #expect(store.problem == nil)
     let restarted = UsageStore(url: folder.appendingPathComponent("usage.json"))
     #expect(restarted.ledger.events.count == 2)
     #expect(restarted.ledger.events.first?.charge == 0.02)
 }
 
-@MainActor @Test func usageAdmissionPersistsInterruptedAttemptBeforeCompletion() throws {
+@MainActor @Test func usageAdmissionPersistsInterruptedAttemptBeforeCompletion() async throws {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
     let url = folder.appendingPathComponent("usage.json"), store = UsageStore(url: folder.appendingPathComponent("usage.json"))
     let event = UsageEvent(provider: "fixture", model: "fixture", operation: .speech)
-    #expect(store.admit(event))
+    #expect(await store.admit(event))
     #expect(UsageStore(url: url).ledger.events.first?.charge == nil)
     #expect(UsageStore(url: url).ledger.events.first?.outcome == .interrupted)
     store.record(.init(provider: "elevenlabs", model: "scribe", operation: .speech, charge: 12, unit: .credits))
     #expect(store.summary().contains("12.0 credits"))
     #expect(store.dailyOverview().0?.contains("12.0 ElevenLabs credits") == true)
+}
+
+@MainActor @Test func usageWritesRunOffMainAndKeepTheFinalEvent() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("usage.json")
+    let probe = OSAllocatedUnfairLock(initialState: [Bool]())
+    let store = UsageStore(url: url, encode: { ledger in
+        probe.withLock { $0.append(Thread.isMainThread) }
+        return try JSONEncoder().encode(ledger)
+    })
+    var event = UsageEvent(provider: "fixture", model: "fixture", operation: .reClean)
+    event.writingAction = "translation"
+    let admitted = await store.admit(event)
+    try #require(admitted)
+    #expect(UsageStore(url: url).ledger.events.first?.outcome == .interrupted)
+    event.outcome = .succeeded
+    event.charge = 0.02
+    store.record(event)
+    store.record(event)
+    store.shutdown()
+    let writes = probe.withLock { $0 }
+    print("MEASURE usage writes on main", writes)
+    #expect(writes == [false, false])
+    let restarted = UsageStore(url: url)
+    #expect(restarted.ledger.events == [event])
+    #expect(restarted.summary().contains("translation"))
+}
+
+@MainActor @Test func usageLimitPreservesTheOriginalAndBlocksAdmission() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: url) }
+    try Data().write(to: url)
+    let handle = try FileHandle(forWritingTo: url)
+    try handle.truncate(atOffset: UInt64(UsageStore.fileLimit + 1))
+    try handle.close()
+    let store = UsageStore(url: url)
+    let admitted = await store.admit(UsageEvent(provider: "fixture", model: "fixture", operation: .speech))
+    store.shutdown()
+    #expect(!admitted)
+    #expect(store.problem != nil)
+    #expect(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize == UsageStore.fileLimit + 1)
+}
+
+@MainActor @Test func usageAdmissionDrainsEarlierCompletionsAndRefusesFailedWrites() async throws {
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("usage.json")
+    let first = UsageEvent(provider: "fixture", model: "fixture", operation: .speech, outcome: .succeeded, charge: 0.12)
+    let second = UsageEvent(provider: "fixture", model: "fixture", operation: .cleanup)
+    let store = UsageStore(url: url)
+    store.record(first)
+    #expect(await store.admit(second))
+    #expect(UsageStore(url: url).ledger.events == [first, second])
+    let broken = UsageStore(url: url, encode: { _ in throw CocoaError(.fileWriteUnknown) })
+    let blocked = UsageEvent(provider: "fixture", model: "fixture", operation: .retry)
+    let admitted = await broken.admit(blocked)
+    broken.shutdown()
+    #expect(!admitted)
+    #expect(broken.ledger.events.last?.charge == 0)
+    #expect(UsageStore(url: url).ledger.events == [first, second])
 }

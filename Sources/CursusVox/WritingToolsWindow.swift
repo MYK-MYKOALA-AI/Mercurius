@@ -184,7 +184,7 @@ import CursusCore
             guard let key else { note.stringValue = "OpenRouter credential unavailable. Open provider setup."; return }
             do {
                 let reply = try await TextTransform().run(command: pending, source: original, model: model, key: key,
-                    admit: { [usage] in usage.admit($0) }, record: { [usage] in usage.record($0) })
+                    admit: { [usage] in await usage.admit($0) }, record: { [usage] in usage.record($0) })
                 guard !Task.isCancelled, token == revision, active, source.string == original else { return }
                 showPreview(reply.text, original: original, request: request)
                 note.stringValue = "Preview ready · " + (reply.cost.map { ModelCosts.money($0) + " USD" } ?? "charge unknown") + ". Review before replacing."

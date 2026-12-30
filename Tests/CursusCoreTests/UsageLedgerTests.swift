@@ -72,3 +72,18 @@ struct UsageLedgerTests {
     old.record(.init(provider: "fixture", model: "b", operation: .speech, timestamp: ancient.addingTimeInterval(60)))
     #expect(old.events.count == 2)
 }
+
+@Test func loadExistingUsageLedgerInOnePass() throws {
+    struct Legacy: Encodable {
+        let version = 1
+        let startedAt = Date(timeIntervalSince1970: 100)
+        let events: [UsageEvent]
+    }
+    let events = (0..<2000).map { UsageEvent(provider: "fixture", model: "fixture", operation: .speech,
+        timestamp: Date(timeIntervalSince1970: Double($0) + 100), charge: 0.01) }
+    let bytes = try JSONEncoder().encode(Legacy(events: events))
+    let start = ContinuousClock.now
+    let decoded = try JSONDecoder().decode(UsageLedger.self, from: bytes)
+    print("MEASURE legacy load 2000 events", start.duration(to: .now))
+    #expect(decoded.events == events)
+}

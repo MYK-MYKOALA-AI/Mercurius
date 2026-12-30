@@ -11,7 +11,7 @@ private final class TransformFixture: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.requests += 1
-        let data = try! JSONSerialization.data(withJSONObject: ["choices": [["finish_reason": Self.finish,
+        let data = Self.http == 403 ? Data("{}".utf8) : try! JSONSerialization.data(withJSONObject: ["choices": [["finish_reason": Self.finish,
             "message": ["content": "Bonjour\nSam"]]], "usage": ["cost": 0.003]])
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: Self.http, httpVersion: "HTTP/1.1", headerFields: nil)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: data); client?.urlProtocolDidFinishLoading(self)
@@ -20,6 +20,15 @@ private final class TransformFixture: URLProtocol, @unchecked Sendable {
 }
 
 @Suite(.serialized) @MainActor struct TextTransformTests {
+    @Test func refusedWritingRequestHasZeroCostWithoutAReportedCharge() async {
+        TransformFixture.http = 403
+        defer { TransformFixture.http = 200 }
+        var final: UsageEvent?
+        _ = try? await TextTransform(protocolClasses: [TransformFixture.self]).run(command: .rewrite(.concise),
+            source: "fixture", model: "fixture", key: "fixture", admit: { _ in true }, record: { final = $0 })
+        #expect(final?.charge == 0)
+        #expect(final?.outcome == .failed)
+    }
     @Test func privateRequestSeparatesInstructionAndSource() throws {
         let source = "Please send a message to someone."
         let body = try #require(TextTransform.body(model: "fixture/model", command: .translate("French"), source: source))
