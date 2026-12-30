@@ -269,6 +269,34 @@ mod tests {
     }
 
     #[test]
+    fn retry_cleans_abandoned_staging_but_leaves_active_download_alone() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let model = &ALL[0];
+        let abandoned = root.join(format!("{}.partial-abandoned", model.archive));
+        fs::create_dir(&abandoned).unwrap();
+        fs::write(abandoned.join("encoder.int8.onnx"), b"partial").unwrap();
+        let mut started = false;
+        let result = model.fetch(
+            root,
+            |_| {},
+            |_| {
+                started = true;
+                assert!(!abandoned.exists());
+                fn unexpected(_: &str) -> io::Result<Vec<u8>> {
+                    panic!("another download started")
+                }
+                let second = model.fetch(root, |_| {}, unexpected);
+                assert!(second.is_err());
+                assert!(fs::read_dir(root).unwrap().flatten().any(|e| e.path().is_dir()));
+                Ok(&b"bad"[..])
+            },
+        );
+        assert!(started && result.is_err());
+        assert!(!model.installed_in(root));
+    }
+
+    #[test]
     fn missing_or_empty_model_files_are_not_installed() {
         let root = tempfile::tempdir().unwrap();
         for model in &ALL {
