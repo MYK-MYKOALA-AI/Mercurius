@@ -37,7 +37,15 @@ impl Take {
         mut self,
         mut hear: impl FnMut(&[f32]) -> Result<String, String>,
     ) -> Result<String, String> {
-        self.text.push(hear(&self.samples)?);
+        // The end message may be in the same batch as minutes of queued audio.
+        // Slice in place so a long backlog is not copied again for each cut.
+        let mut pending = self.samples.as_slice();
+        while let Some(at) = split::cut(pending) {
+            let (ready, rest) = pending.split_at(at);
+            self.text.push(hear(ready)?);
+            pending = rest;
+        }
+        self.text.push(hear(pending)?);
         self.text.retain(|t| !t.is_empty());
         Ok(self.text.join(" "))
     }
@@ -98,7 +106,6 @@ impl Transcriber {
     pub fn transcribe(&self, samples: &[f32], rate: u32) -> Result<String, String> {
         let mut take = Take::default();
         take.add(rate, samples)?;
-        while self.advance(&mut take)? {}
         self.complete(take)
     }
 
