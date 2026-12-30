@@ -154,6 +154,13 @@ final class AudioAccumulator: @unchecked Sendable {
             accepting = false
         }
     }
+    func installTap(using current: AVAudioFormat, install: (AVAudioFormat) -> Void) throws {
+        // The engine notification can arrive after start. Pass the exact
+        // checked format to AVFoundation without querying the input again.
+        guard current.sampleRate.isFinite, current.sampleRate > 0, current.channelCount > 0,
+              current == sourceFormat, error == nil else { throw AudioFailure.device }
+        install(current)
+    }
     func inputChanged() {
         lock.withLock {
             guard accepting else { return }
@@ -242,12 +249,13 @@ enum AudioTap {
         ) { [weak accumulator] _ in accumulator?.inputChanged() }
     }
     func start() throws {
-        guard let engine, let accumulator, !tapInstalled, accumulator.error == nil else {
+        guard let engine, let accumulator, !tapInstalled else {
             throw AudioFailure.device
         }
-        engine.inputNode.installTap(onBus: 0, bufferSize: 1024,
-                                    format: engine.inputNode.outputFormat(forBus: 0),
-                                    block: AudioTap.callback(for: accumulator))
+        let input = engine.inputNode
+        try accumulator.installTap(using: input.outputFormat(forBus: 0)) { format in
+            input.installTap(onBus: 0, bufferSize: 1024, format: format, block: AudioTap.callback(for: accumulator))
+        }
         tapInstalled = true
         engine.prepare()
         do { try engine.start() }

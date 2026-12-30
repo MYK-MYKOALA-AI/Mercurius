@@ -201,3 +201,24 @@ private func fixture(rate: Double = 16_000, frames: UInt32 = 1600) throws -> AVA
     #expect(throws: AudioFailure.self) { try NativeAudio.compatible(batch, format: format) }
     #expect(budget.allocatedBytes == 3200)
 }
+
+@MainActor @Test func changedInputFormatNeverReachesTapInstallation() throws {
+    let original = try fixture(rate: 48_000).format
+    let changed = try fixture(rate: 16_000).format
+    let stereo = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+    let accumulator = try AudioAccumulator(source: original, budget: AudioBudget())
+    var installs = 0
+    for current in [changed, stereo] {
+        #expect(throws: AudioFailure.device) {
+            try accumulator.installTap(using: current) { _ in installs += 1 }
+        }
+    }
+    #expect(installs == 0)
+    try accumulator.installTap(using: original) { _ in installs += 1 }
+    #expect(installs == 1)
+    accumulator.inputChanged()
+    #expect(throws: AudioFailure.device) {
+        try accumulator.installTap(using: original) { _ in installs += 1 }
+    }
+    #expect(installs == 1)
+}
