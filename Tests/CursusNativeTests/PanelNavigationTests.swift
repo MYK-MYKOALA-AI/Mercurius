@@ -65,6 +65,38 @@ import Testing
         }
     }
 
+    @Test func newDictationCheersOnceUnlessMotionIsReduced() async throws {
+        await KoaFrames.shared.load(from: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/Koa"))
+        let panel = HomePanel()
+        panel.select(.home)
+        var now = 100.0
+        panel.koaNow = { now }
+        panel.heroKoa.reduceMotion = { false }
+        var entry = HistoryEntry(text: "The garden gate is open.", at: Date(timeIntervalSince1970: 1_800_000_000))
+        panel.update(history: [entry])
+        let timer = panel.koaTimer
+        defer { timer?.invalidate() }
+        #expect(timer?.isValid == true)
+        now += 0.25
+        timer?.fire()
+        let frame = panel.heroKoa.shown?.index
+        #expect(frame == 6)
+        try renderPanel(panel, name: "cheer")
+        entry.detail = "Saved"
+        panel.update(history: [entry])
+        #expect(panel.koaTimer === timer && panel.heroKoa.shown?.index == frame)
+        now += 2
+        timer?.fire()
+        #expect(panel.koaTimer?.isValid != true)
+        panel.heroKoa.reduceMotion = { true }
+        entry.id = UUID()
+        panel.update(history: [entry])
+        #expect(panel.koaTimer?.isValid != true)
+        #expect(panel.heroKoa.shown?.clip == .listenCalm && panel.heroKoa.shown?.index == 0)
+        try renderPanel(panel, name: "reduced")
+    }
+
     @Test func primaryNavigationHasThreeTabsAndDictionaryRemainsInSettings() throws {
         let panel = HomePanel(), view = try root(panel)
         let navigation = try segment("Main navigation", in: view)

@@ -84,8 +84,10 @@ struct HistoryEntry: Equatable {
     private var heroCard: NSView?
     private var emptyCard: NSView?
     // Koa greets you before the first dictation and cheers each new one.
-    private let idleKoa = KoaView(), heroKoa = KoaView()
-    private var koaTimer: Timer?
+    private let idleKoa = KoaView()
+    let heroKoa = KoaView()
+    private(set) var koaTimer: Timer?
+    var koaNow: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     private var hintRow: NSView?
     private var heroEntry: HistoryEntry?
     private let earlierLabel = NSTextField(labelWithString: "EARLIER")
@@ -360,16 +362,20 @@ struct HistoryEntry: Equatable {
     func update(history entries: [HistoryEntry], failed: [AudioOutbox.Item] = []) {
         let recent = Array(entries.suffix(5))
         guard recent != shown || failed != shownFailed else { return }
+        let arrived = recent.last.map { latest in !shown.contains { $0.id == latest.id } } ?? false
+        let changed = heroEntry?.id != recent.last?.id
         shown = recent; shownFailed = failed
         let time = DateFormatter(); time.timeStyle = .short
         // The newest dictation is the hero, with Copy and Paste; the rest are listed below it.
-        if heroEntry?.id != recent.last?.id { heroDetails?.isHidden = true }
+        if changed { heroDetails?.isHidden = true }
         heroEntry = recent.last
-        let arrived = recent.last != nil && heroEntry?.id != recent.last?.id
         heroCard?.isHidden = recent.last == nil; emptyCard?.isHidden = recent.last != nil
         // The empty card already says how to dictate.
         hintRow?.isHidden = recent.last == nil
-        if arrived { cheer() } else { poseKoa() }
+        if changed || heroKoa.reduceMotion() {
+            koaTimer?.invalidate()
+            if arrived && !heroKoa.reduceMotion() { cheer() } else { poseKoa() }
+        }
         if heroEntry == nil { heroText.stringValue = ""; heroHeard.stringValue = ""; heroMeta.stringValue = ""; heroCosts.stringValue = "" }
         if let hero = heroEntry {
             heroMeta.stringValue = [time.string(from: hero.at), hero.deliveryStatus, hero.detail, hero.corrections.isEmpty ? nil : "Dictionary: " + hero.corrections.joined(separator: "; ")].compactMap { $0 }.joined(separator: " · ")
@@ -619,15 +625,14 @@ struct HistoryEntry: Equatable {
     }
     // A short happy bounce for a new dictation. KoaView holds still under Reduce Motion.
     private func cheer() {
-        let start = ProcessInfo.processInfo.systemUptime
+        let start = koaNow()
         heroKoa.begin(now: start - 10); heroKoa.set(.happy, now: start)
-        koaTimer?.invalidate()
-        koaTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24, repeats: true) { [weak self] _ in
+        koaTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 24, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
             MainActor.assumeIsolated {
-                guard let self else { return }
-                let now = ProcessInfo.processInfo.systemUptime
+                let now = self.koaNow()
                 self.heroKoa.advance(now: now)
-                if now - start >= 1.2 { self.koaTimer?.invalidate() }
+                if self.heroKoa.reduceMotion() || now - start >= 1.2 { self.koaTimer?.invalidate() }
             }
         }
     }
