@@ -261,6 +261,38 @@ class BuildBoundary(unittest.TestCase):
                         process.kill()
                         process.wait()
 
+    def test_install_handles_trailing_slash_duplicate_identity_and_failed_copy(self):
+        for mode in ['running', 'duplicate', 'failed-copy']:
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                parent = Path(directory)
+                root, env = self.fixture(parent)
+                home = parent / 'home with space'
+                app = home / 'Applications/Mercurius.app'
+                (app / 'Contents').mkdir(parents=True)
+                bundle = {'CFBundleIdentifier': 'au.com.mykoala.mercurius'}
+                (app / 'Contents/Info.plist').write_bytes(plistlib.dumps(bundle))
+                env['HOME'] = str(home) + '///'
+                env['MERCURIUS_NO_OPEN'] = '1'
+                env['FAKE_RUNNING'] = str(app / 'Contents/MacOS/CursusVox') if mode == 'running' else ''
+                if mode == 'duplicate':
+                    env.pop('MERCURIUS_SIGNING_IDENTITY')
+                    identity = 'A' * 40
+                    env['FIXTURE_IDENTITIES'] = ''.join(
+                        f'  {n}) {identity} "Apple Development: Fixture"\n' for n in (1, 2))
+                for tool, command in [('ps', 'echo "$FAKE_RUNNING"'), ('ditto', 'exit 17')]:
+                    stub = parent / 'tools' / tool
+                    stub.write_text('#!/bin/sh\n' + command + '\n')
+                    stub.chmod(0o755)
+                result = subprocess.run(['sh', 'scripts/install.sh'], cwd=root, env=env,
+                                        capture_output=True, text=True)
+                if mode == 'running':
+                    self.assertIn('is running', result.stderr)
+                    self.assertFalse((parent / 'log').exists())
+                else:
+                    self.assertEqual(result.returncode, 17, result.stderr)
+                self.assertFalse(list((root / 'dist').glob('Mercurius.*')))
+                self.assertTrue((app / 'Contents/Info.plist').is_file())
+
     def test_install_rechecks_before_swap_and_stops_if_process_list_fails(self):
         for mode in ['started-during-build', 'unavailable']:
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
