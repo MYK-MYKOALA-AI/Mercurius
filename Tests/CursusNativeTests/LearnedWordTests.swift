@@ -60,3 +60,14 @@ func commonWordsAreRecognisedByTheSpellChecker() {
     #expect(CorrectionWatch.pastedStart(in: "hi hi", pasted: "hi", caret: 5) == 3)
     #expect(CorrectionWatch.pastedStart(in: "nothing", pasted: "hello", caret: nil) == nil)
 }
+
+@Test func missingOrInvalidCursorDoesNotBecomeACharacterIndex() {
+    let text = "A🙂B"
+    #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: -1, length: 0)) == nil)
+    #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 5, length: 0)) == nil)
+    #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 2, length: 0)) == nil)
+    #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 0, length: 1)) == nil)
+    #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 0, length: 0)) == 0)
+    #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 3, length: 0)) == 2)
+    #expect(CorrectionWatch.caret(in: text, selected: CFRange(location: 4, length: 0)) == 3)
+}

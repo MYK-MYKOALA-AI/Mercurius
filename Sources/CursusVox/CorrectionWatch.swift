@@ -125,14 +125,18 @@ import CursusCore
         if AXUIElementCopyAttributeValue(field, kAXSelectedTextRangeAttribute as CFString, &range) == .success,
            let range, CFGetTypeID(range) == AXValueGetTypeID() {
             var selected = CFRange()
-            if AXValueGetValue(range as! AXValue, .cfRange, &selected), selected.length == 0,
-               selected.location <= text.utf16.count {
-                // AX counts UTF-16 units; the learner counts characters.
-                let index = String.Index(utf16Offset: selected.location, in: text)
-                caret = text.distance(from: text.startIndex, to: index)
+            if AXValueGetValue(range as! AXValue, .cfRange, &selected) {
+                caret = Self.caret(in: text, selected: selected)
             }
         }
         return (text, caret)
+    }
+
+    // AX counts UTF-16 units. A missing or invalid offset means no caret.
+    nonisolated static func caret(in text: String, selected: CFRange) -> Int? {
+        guard selected.length == 0, (0...text.utf16.count).contains(selected.location),
+              let range = Range(NSRange(location: selected.location, length: 0), in: text) else { return nil }
+        return text.distance(from: text.startIndex, to: range.lowerBound)
     }
 
     // Where the paste landed: right before the caret, or, in editors whose caret doesn't report
