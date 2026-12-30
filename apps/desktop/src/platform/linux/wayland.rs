@@ -145,10 +145,18 @@ async fn portal_shortcuts(
     )
     .await?;
     let mut owners = Box::pin(service.receive_owner_changed().await?).fuse();
+    // Constructing a D-Bus proxy can succeed without a running portal. A real
+    // session (or a response refusing it) distinguishes that from binding failure.
+    let session = match portal.create_session(Default::default()).await {
+        Err(error @ ashpd::Error::Response(_)) => {
+            *bound = State::Binding;
+            _ = ready.send(());
+            return Err(error);
+        }
+        other => other?,
+    };
     *bound = State::Binding;
-    // The desktop may now ask the user, which can take as long as it likes.
     let reconnecting = ready.send(()).is_err();
-    let session = portal.create_session(Default::default()).await?;
     let wanted = [
         NewShortcut::new(HOLD, "Hold to dictate").preferred_trigger("CTRL+ALT+space"),
         NewShortcut::new(HANDS_FREE, "Start or finish hands-free dictation")
