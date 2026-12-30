@@ -213,20 +213,21 @@ impl Desktop for Wayland {
             return Ok(Delivery::Copied("Cancelled.".into()));
         }
         if self.held.load(Ordering::Acquire) != 0 {
+            if text.restore_clipboard {
+                return Err(KEEP.into());
+            }
             self.copy(&text.text)?;
             return Ok(Delivery::Copied("The shortcut is still down.".into()));
         }
         // Shift+Insert works in terminals and editors alike, whichever clipboard they read.
         match &self.writer {
             Writer::X11(clipboard) => {
-                clipboard.copy_for_insert(&text.text)?;
-                Ok(match self.press() {
-                    Ok(()) => Delivery::Sent,
-                    Err(why) => Delivery::Copied(why),
-                })
+                let Typist::Portal(portal) = &self.typist else { unreachable!() };
+                let portal = portal.clone();
+                clipboard.paste(text, None, true, move || portal.press())
             }
             Writer::Wayland => {
-                let before = if text.restore_clipboard { kept() } else { None };
+                let before = if text.restore_clipboard { Some(snapshot()?) } else { None };
                 put(&text.text)?;
                 if let Err(why) = self.press() {
                     return Ok(Delivery::Copied(why));
@@ -235,9 +236,12 @@ impl Desktop for Wayland {
                     let text = text.text.clone();
                     let restore = thread::spawn(move || {
                         thread::sleep(PASTE);
-                        // Someone may have copied something else meanwhile.
-                        if kept().as_deref() == Some(&text) {
-                            _ = put_back(&before);
+                        for (selection, saved) in before {
+                            if let Ok(Some(now)) = kept(selection)
+                                && now.bytes == text.as_bytes()
+                            {
+                                _ = put_back(selection, saved);
+                            }
                         }
                     });
                     *self.restoring.lock().unwrap() = Some(restore);
@@ -251,7 +255,11 @@ impl Desktop for Wayland {
         self.wait_until_restored();
         match &self.writer {
             Writer::X11(clipboard) => clipboard.copy(text),
-            Writer::Wayland => put(text),
+            Writer::Wayland => {
+                let mut options = Options::new();
+                options.sensitive(true);
+                write(options, text)
+            }
         }
     }
 }
@@ -273,20 +281,46 @@ impl Wayland {
     }
 }
 
-fn kept() -> Option<String> {
-    let (mut pipe, _) = paste::get_contents(
-        paste::ClipboardType::Regular,
-        paste::Seat::Unspecified,
-        paste::MimeType::Text,
-    )
-    .ok()?;
-    String::from_utf8(read_saved(&mut pipe, 32 * 1024 * 1024).ok()?).ok()
+const KEEP: &str = "Clipboard left untouched. Use Copy last dictation to replace it.";
+const LIMIT: usize = 32 * 1024 * 1024;
+
+struct Saved {
+    bytes: Vec<u8>,
+    mime: String,
 }
 
-fn read_saved(mut pipe: impl Read, _limit: usize) -> Result<Vec<u8>, String> {
-    let mut text = String::new();
-    pipe.read_to_string(&mut text).map_err(|e| e.to_string())?;
-    Ok(text.into_bytes())
+type Selection = paste::ClipboardType;
+
+fn snapshot() -> Result<[(Selection, Option<Saved>); 2], String> {
+    let regular = Selection::Regular;
+    let primary = Selection::Primary;
+    Ok([(regular, kept(regular)?), (primary, kept(primary)?)])
+}
+
+fn kept(selection: Selection) -> Result<Option<Saved>, String> {
+    let seat = paste::Seat::Unspecified;
+    let types = match paste::get_mime_types(selection, seat) {
+        Ok(types) => types,
+        Err(paste::Error::ClipboardEmpty) => return Ok(None),
+        Err(_) => return Err(KEEP.into()),
+    };
+    let mime = if let Some(image) = types.iter().find(|s| s.starts_with("image/")) {
+        paste::MimeType::Specific(image)
+    } else {
+        paste::MimeType::Any
+    };
+    let (pipe, mime) = paste::get_contents(selection, seat, mime).map_err(|_| KEEP)?;
+    let bytes = read_saved(pipe, LIMIT)?;
+    Ok(Some(Saved { bytes, mime }))
+}
+
+fn read_saved(pipe: impl Read, limit: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    pipe.take(limit as u64 + 1).read_to_end(&mut bytes).map_err(|_| KEEP)?;
+    if bytes.len() > limit {
+        return Err(KEEP.into());
+    }
+    Ok(bytes)
 }
 
 #[test]
@@ -303,8 +337,16 @@ fn put(text: &str) -> Result<(), String> {
     write(options, text)
 }
 
-fn put_back(text: &str) -> Result<(), String> {
-    write(Options::new(), text)
+fn put_back(selection: Selection, saved: Option<Saved>) -> Result<(), copy::Error> {
+    let target = match selection {
+        Selection::Regular => ClipboardType::Regular,
+        Selection::Primary => ClipboardType::Primary,
+    };
+    let Some(saved) = saved else { return copy::clear(target, copy::Seat::All) };
+    let mut options = Options::new();
+    options.clipboard(target);
+    let source = Source::Bytes(saved.bytes.into_boxed_slice());
+    copy::copy(options, source, MimeType::Specific(saved.mime))
 }
 
 fn write(options: Options, text: &str) -> Result<(), String> {
@@ -313,6 +355,7 @@ fn write(options: Options, text: &str) -> Result<(), String> {
 }
 
 /// Presses keys through the desktop, which asks the user once for permission.
+#[derive(Clone)]
 struct Portal {
     presses: Sender<Sender<Result<(), String>>>,
 }

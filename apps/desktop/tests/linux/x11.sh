@@ -69,7 +69,13 @@ sleep 0.3
 check "the clipboard is put back" "^copied before$" "$(xclip -o -selection clipboard)"
 check "the app in front took the paste" "^Typed\.$" "$(grep -E '^(Typed\.|Copied;|Paste)' "$log" | tail -1)"
 
+printf '\211PNG\r\n\032\n\000\377' >"$work/image"
+xclip -selection clipboard -t image/png <"$work/image"
+printf 'selected before' | xclip -selection primary
 focus "Test terminal"; dictate "$speech"; xdotool key Return; sleep 0.3
+xclip -selection clipboard -t image/png -o >"$work/restored"
+if ! cmp "$work/image" "$work/restored"; then echo "FAIL  clipboard image changed"; failed=1; fi
+check "primary selection restored" "^selected before$" "$(xclip -selection primary -o)"
 check "types into a terminal" "$words" "$(cat "$work/terminal.txt")"
 
 clear_editor

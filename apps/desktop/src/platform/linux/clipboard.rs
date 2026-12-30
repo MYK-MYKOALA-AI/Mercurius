@@ -33,8 +33,10 @@ const SETTLE: Duration = Duration::from_millis(150);
 const HAND_OVER: Duration = Duration::from_millis(300);
 const LARGEST_KEPT: usize = 32 * 1024 * 1024;
 
-fn can_restore(bytes: usize, _request_size: usize) -> bool {
-    bytes <= LARGEST_KEPT
+const KEEP: &str = "Clipboard left untouched. Use Copy last dictation to replace it.";
+
+fn can_restore(bytes: usize, request_size: usize) -> bool {
+    bytes <= LARGEST_KEPT && bytes <= request_size.saturating_sub(64)
 }
 
 #[test]
@@ -56,7 +58,7 @@ x11rb::atom_manager! {
 
 type PressKeys = Box<dyn FnOnce() -> Result<(), String> + Send>;
 enum Command {
-    Copy { text: String, primary: bool },
+    Copy(String),
     Paste { text: String, restore: bool, client: Option<u32>, primary: bool, press: PressKeys },
 }
 type Reply = Result<Delivery, String>;
@@ -127,11 +129,7 @@ impl Clipboard {
     }
 
     pub fn copy(&self, text: &str) -> Result<(), String> {
-        self.ask(Command::Copy { text: text.into(), primary: false }).map(|_| ())
-    }
-
-    pub fn copy_for_insert(&self, text: &str) -> Result<(), String> {
-        self.ask(Command::Copy { text: text.into(), primary: true }).map(|_| ())
+        self.ask(Command::Copy(text.into())).map(|_| ())
     }
 
     pub fn paste(
@@ -163,20 +161,15 @@ impl Owner {
             self.answer(&event);
             Some(())
         }) {
-            let mut before = None;
+            let mut before = Vec::new();
             let mut mine: Box<dyn Fn(Window) -> bool> = Box::new(|_| true);
             let reply = match command {
-                Command::Copy { text, primary } => {
-                    self.offer(text, primary).map(|()| Delivery::Sent)
-                }
+                Command::Copy(text) => self.offer(text, false).map(|()| Delivery::Sent),
                 Command::Paste { text, restore, client, primary, press } => {
                     let mask = self.conn.setup().resource_id_mask;
                     mine = Box::new(move |by| client.is_none_or(|client| by & !mask == client));
-                    let kept = if restore { self.current() } else { Ok(None) };
-                    kept.and_then(|kept| {
-                        before = kept;
-                        self.paste(text, primary, press, &mine)
-                    })
+                    let saved = if restore { self.save(primary, &mut before) } else { Ok(()) };
+                    saved.and_then(|()| self.paste(text, primary, press, &mine))
                 }
             };
             let pasted = reply == Ok(Delivery::Pasted);
@@ -192,6 +185,9 @@ impl Owner {
 
     /// Shift+Insert may read either selection, even outside terminals.
     fn offer(&mut self, text: String, primary: bool) -> Result<(), String> {
+        if !can_restore(text.len(), self.conn.maximum_request_bytes()) {
+            return Err(KEEP.into());
+        }
         let text = self.dictated(text);
         if primary {
             self.set(AtomEnum::PRIMARY.into(), Some(text.clone()))?;
@@ -225,15 +221,46 @@ impl Owner {
         })
     }
 
+    fn save(
+        &mut self,
+        primary: bool,
+        before: &mut Vec<(Atom, Window, Option<Contents>)>,
+    ) -> Result<(), String> {
+        let mut selections = vec![self.atoms.CLIPBOARD];
+        if primary {
+            selections.push(AtomEnum::PRIMARY.into());
+        }
+        for selection in selections {
+            let owner = self.owner(selection)?;
+            let contents = self.current(selection, owner)?;
+            before.push((selection, owner, contents));
+        }
+        for (selection, owner, _) in before {
+            if self.owner(*selection)? != *owner {
+                return Err(KEEP.into());
+            }
+        }
+        Ok(())
+    }
+
     fn put_back(
         &mut self,
-        before: Option<Contents>,
+        before: Vec<(Atom, Window, Option<Contents>)>,
         mine: &dyn Fn(Window) -> bool,
     ) -> Result<(), String> {
         while self.pump(SETTLE, mine)? {}
         // Someone may have copied something else meanwhile.
-        if before.is_some() && self.regular.as_ref().is_some_and(|c| c.dictated) {
-            self.set(self.atoms.CLIPBOARD, before)?;
+        for (selection, _, saved) in before {
+            if self.owner(selection)? != self.window {
+                continue;
+            }
+            if let Some(contents) = saved {
+                self.set(selection, Some(contents))?;
+            } else {
+                *self.slot(selection) = None;
+                self.conn.set_selection_owner(NONE, selection, CURRENT_TIME).map_err(x11)?;
+                self.conn.sync().map_err(x11)?;
+            }
         }
         Ok(())
     }
@@ -315,7 +342,7 @@ impl Owner {
             let kind = atoms.SECRET;
             self.conn.change_property8(PropMode::REPLACE, to, property, kind, b"secret")
         } else if request.target == contents.kind || (is_text && text.contains(&request.target)) {
-            if contents.bytes.len() + 64 > self.conn.maximum_request_bytes() {
+            if !can_restore(contents.bytes.len(), self.conn.maximum_request_bytes()) {
                 return Ok(None);
             }
             let kind = if request.target == atoms.TEXT { contents.kind } else { request.target };
@@ -327,37 +354,38 @@ impl Owner {
         Ok(sent.map_err(x11)?.check().is_ok().then_some(property))
     }
 
-    /// What is on the clipboard now, if it is text or a picture.
-    fn current(&mut self) -> Result<Option<Contents>, String> {
-        let owner = self.conn.get_selection_owner(self.atoms.CLIPBOARD).map_err(x11)?;
-        let owner = owner.reply().map_err(x11)?.owner;
+    fn owner(&self, selection: Atom) -> Result<Window, String> {
+        Ok(self.conn.get_selection_owner(selection).map_err(x11)?.reply().map_err(x11)?.owner)
+    }
+
+    fn current(&mut self, selection: Atom, owner: Window) -> Result<Option<Contents>, String> {
         if owner == self.window {
             // Dictated text that was left there on purpose stays worth keeping.
-            return Ok(self.regular.clone());
+            return Ok(self.slot(selection).clone());
         }
         if owner == NONE {
             return Ok(None);
         }
-        let Some(kinds) = self.convert(self.atoms.TARGETS)? else { return Ok(None) };
-        let kinds: Vec<Atom> =
-            kinds.as_chunks::<4>().0.iter().map(|b| u32::from_ne_bytes(*b)).collect();
-        for kind in [self.atoms.UTF8_STRING, self.atoms.PNG] {
-            if kinds.contains(&kind) {
-                let bytes = self.convert(kind)?;
-                return Ok(bytes.map(|bytes| Contents { kind, bytes, dictated: false }));
+        let kinds = self.convert(selection, self.atoms.TARGETS)?.ok_or(KEEP)?;
+        for kind in [self.atoms.PNG, self.atoms.UTF8_STRING] {
+            if kinds.as_chunks::<4>().0.contains(&kind.to_ne_bytes()) {
+                let bytes = self.convert(selection, kind)?.ok_or(KEEP)?;
+                return Ok(Some(Contents { kind, bytes, dictated: false }));
             }
         }
-        Ok(None)
+        Err(KEEP.into())
     }
 
-    fn convert(&mut self, target: Atom) -> Result<Option<Vec<u8>>, String> {
+    fn convert(&mut self, selection: Atom, target: Atom) -> Result<Option<Vec<u8>>, String> {
         let (window, property) = (self.window, self.atoms.MERCURIUS);
         self.conn.delete_property(window, property).map_err(x11)?;
         self.conn
-            .convert_selection(window, self.atoms.CLIPBOARD, target, property, CURRENT_TIME)
+            .convert_selection(window, selection, target, property, CURRENT_TIME)
             .map_err(x11)?;
         self.conn.flush().map_err(x11)?;
-        let told = self.wait(|e| matches!(e, Event::SelectionNotify(e) if e.target == target))?;
+        let told = self.wait(|e| {
+            matches!(e, Event::SelectionNotify(e) if e.target == target && e.selection == selection)
+        })?;
         if !matches!(told, Some(Event::SelectionNotify(e)) if e.property != NONE) {
             return Ok(None);
         }
@@ -376,10 +404,11 @@ impl Owner {
             if piece.is_empty() {
                 return Ok(Some(whole));
             }
-            whole.extend(piece);
-            if !can_restore(whole.len(), self.conn.maximum_request_bytes()) {
-                return Ok(None);
+            let size = whole.len() + piece.len();
+            if !can_restore(size, self.conn.maximum_request_bytes()) {
+                return Err(KEEP.into());
             }
+            whole.extend(piece);
         }
     }
 
@@ -387,10 +416,14 @@ impl Owner {
         let (window, property) = (self.window, self.atoms.MERCURIUS);
         let value = self
             .conn
-            .get_property(true, window, property, AtomEnum::ANY, 0, u32::MAX / 4)
+            .get_property(true, window, property, AtomEnum::ANY, 0, (LARGEST_KEPT / 4) as u32)
             .map_err(x11)?
             .reply()
             .map_err(x11)?;
+        let fits = can_restore(value.value.len(), self.conn.maximum_request_bytes());
+        if value.bytes_after != 0 || !fits {
+            return Err(KEEP.into());
+        }
         Ok((value.type_, value.value))
     }
 

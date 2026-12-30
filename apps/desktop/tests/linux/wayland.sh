@@ -84,10 +84,17 @@ sleep 0.3
 check "the clipboard is put back" "^copied before$" "$(wl-paste -n)"
 [ -n "${SCREENSHOT:-}" ] && grim "$SCREENSHOT"
 
+printf '\211PNG\r\n\032\n\000\377' >"$work/image"
+wl-copy --type image/png <"$work/image"
+printf 'selected before' | wl-copy --primary
 focus "Test terminal"
 "$app" toggle; sleep 0.4; say "$speech"; "$app" toggle; sleep 0.3; quiet
 wtype -k Return; sleep 0.3
 check "types into a terminal" "$words" "$(cat "$work/terminal.txt")"
+sleep 1.5
+wl-paste -n --type image/png >"$work/restored"
+if ! cmp "$work/image" "$work/restored"; then echo "FAIL  clipboard image changed"; failed=1; fi
+check "primary selection restored" "^selected before$" "$(wl-paste --primary -n)"
 
 "$app" start; sleep 0.4; "$app" cancel; sleep 0.3
 check "\"mercurius cancel\" cancels" "Cancelled" "$(tail -1 "$log")"
