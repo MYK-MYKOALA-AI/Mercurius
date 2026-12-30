@@ -40,7 +40,11 @@ impl Desktop for X11 {
         if !self.keys.wait_until_up(cancelled)? {
             return Ok(Delivery::Copied("Cancelled.".into()));
         }
-        let target = self.keys.target()?;
+        let original = |target: &keys::Target| Some(target.window) == text.guard.window;
+        let Some(target) = self.keys.target().filter(original) else {
+            self.copy(&text.text)?;
+            return Ok(Delivery::Copied("The original window no longer has focus.".into()));
+        };
         let keys = self.keys.clone();
         let guard = text.guard.clone();
         self.clipboard.paste(text, target.client, target.terminal, move || {

@@ -195,7 +195,9 @@ impl Owner {
         self.set(self.atoms.CLIPBOARD, Some(text))?;
         // Clipboard histories ask at once; that is not the paste.
         self.pump(Duration::from_millis(10), |_| false)?;
-        press()?;
+        if let Err(why) = press() {
+            return Ok(Delivery::Copied(why));
+        }
         Ok(if self.pump(PASTE, mine)? {
             Delivery::Pasted
         } else {

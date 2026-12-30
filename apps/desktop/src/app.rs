@@ -49,7 +49,6 @@ impl App {
         let typist = Typist {
             desktop: Arc::clone(&desktop),
             events: events.clone(),
-            dropped: Arc::default(),
             last: Arc::clone(&last),
         };
         let machine = Machine {
@@ -57,7 +56,7 @@ impl App {
             microphone: audio::spawn(events.clone(), speech.clone()),
             speech,
             desktop: Arc::clone(&desktop),
-            dropped: Arc::clone(&typist.dropped),
+            dropped: Arc::default(),
             typist: typist.spawn(),
             show,
             changed: changed(),
@@ -89,7 +88,6 @@ type Last = Arc<Mutex<Option<(String, Instant)>>>;
 struct Typist {
     desktop: Arc<dyn Desktop>,
     events: Sender<Event>,
-    dropped: Arc<Mutex<HashSet<Id>>>,
     last: Last,
 }
 
@@ -100,12 +98,12 @@ impl Typist {
             .name("typist".into())
             .spawn(move || {
                 for (id, text) in orders {
-                    let cancelled = || self.dropped.lock().unwrap().contains(&id);
+                    let cancelled = &*text.guard.cancelled;
                     if cancelled() {
                         continue;
                     }
                     *self.last.lock().unwrap() = Some((text.text.clone(), Instant::now()));
-                    let result = self.desktop.deliver(&text, &cancelled);
+                    let result = self.desktop.deliver(&text, cancelled);
                     _ = self.events.send(Event::Delivered(id, result));
                 }
             })

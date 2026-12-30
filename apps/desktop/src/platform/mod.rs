@@ -81,7 +81,12 @@ impl PasteGuard {
         current: Option<usize>,
         press: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), String> {
-        let _ = current;
+        if self.window.is_none() || current != self.window {
+            return Err("The original window no longer has focus.".into());
+        }
+        if (self.cancelled)() {
+            return Err("Paste cancelled.".into());
+        }
         press()
     }
 }

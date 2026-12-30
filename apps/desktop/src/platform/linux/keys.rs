@@ -58,6 +58,7 @@ const TERMINALS: [&str; 17] = [
 /// The window that will get the text.
 #[derive(Clone, Copy)]
 pub struct Target {
+    pub window: usize,
     pub client: Option<u32>,
     pub terminal: bool,
 }
@@ -183,14 +184,12 @@ impl Keys {
         (focus > 1 && focus != self.0.root).then_some(focus as usize)
     }
 
-    pub fn target(&self) -> Result<Target, String> {
-        let conn = &self.0.conn;
-        let focus = conn.get_input_focus().map_err(x11)?.reply().map_err(x11)?.focus;
-        // 0 and 1 mean "nothing" and "whatever is under the pointer".
-        let client = (focus > 1).then(|| focus & !conn.setup().resource_id_mask);
+    pub fn target(&self) -> Option<Target> {
+        let window = self.focus()?;
+        let client = Some(window as u32 & !self.0.conn.setup().resource_id_mask);
         let class = self.active_class().unwrap_or_default();
         let terminal = class.iter().any(|name| TERMINALS.contains(&name.as_str()));
-        Ok(Target { client, terminal })
+        Some(Target { window, client, terminal })
     }
 
     fn active_class(&self) -> Option<Vec<String>> {
