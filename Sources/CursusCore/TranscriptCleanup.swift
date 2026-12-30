@@ -34,10 +34,7 @@ public enum TranscriptCleanup {
         let tail = gap
         guard !pieces.isEmpty else { return "" }
 
-        // "um" is also a preposition or article. With no language from the
-        // recogniser, require English wording or a pause on the filler itself.
-        let english = language.map { $0.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first == "en" }
-            ?? pieces.contains { englishClues.contains($0.core.lowercased().replacingOccurrences(of: "’", with: "'")) }
+        let protected = protectedUm(pieces.map(\.word), language: language)
         // Fillers: whole words, lowercase or Capitalised ("HMM" and "uH" are names),
         // with nothing glued on but commas or a pause ("um,", "uh...", "Um.").
         for index in pieces.indices {
@@ -45,10 +42,7 @@ public enum TranscriptCleanup {
             let spelling = piece.core.prefix(1).lowercased() + piece.core.dropFirst()
             guard fillers.contains(spelling), piece.core.dropFirst() == piece.core.lowercased().dropFirst(),
                   piece.trail.allSatisfy({ ",.!?\u{2026}".contains($0) }) else { continue }
-            if spelling == "um", !english {
-                let dash = index + 1 < pieces.count && ["-", "—", "–"].contains(pieces[index + 1].word)
-                if language != nil || (piece.trail.isEmpty && !dash) { continue }
-            }
+            if protected.contains(index) { continue }
             pieces[index].deleted = true; pieces[index].isFiller = true
         }
 
@@ -153,6 +147,34 @@ public enum TranscriptCleanup {
         result += tail
         return vocabulary.apply(result)
     }
+    // A filename can bypass the local pass. Apply the same language and
+    // pause rule when deciding whether the model dropped a real word.
+    public static func preservesUm(in text: String, output: String, language: String?) -> Bool {
+        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        let required = protectedUm(words, language: language).count
+        return required == 0 || output.split(whereSeparator: \.isWhitespace).count {
+            spokenCore(String($0)).lowercased() == "um"
+        } >= required
+    }
+
+    private static func protectedUm(_ words: [String], language: String?) -> Set<Int> {
+        let english = language.map { $0.lowercased().split(whereSeparator: { $0 == "-" || $0 == "_" }).first == "en" }
+            ?? words.contains {
+                englishClues.contains(spokenCore($0).lowercased().replacingOccurrences(of: "’", with: "'"))
+            }
+        guard !english else { return [] }
+        return Set(words.indices.filter { index in
+            let word = words[index]
+            guard spokenCore(word).lowercased() == "um" else { return false }
+            let dash = index + 1 < words.count && ["-", "—", "–"].contains(words[index + 1])
+            return language != nil || (word.count == 2 && !dash)
+        })
+    }
+
+    private static func spokenCore(_ word: String) -> String {
+        strippedTrailing(word, punctuation: ".,;:!?)\"”…")
+    }
+
     private static let englishClues: Set<String> = [
         "the", "we", "you", "they", "this", "that", "think", "should", "would", "could", "please",
         "hello", "world", "run", "runs", "works", "is", "are", "have", "want", "need", "send", "let's",
@@ -738,9 +760,9 @@ public enum TranscriptCleanup {
         if text.contains(where: { $0.isNewline || $0 == "\t" }) || text.contains("://") { return true }
         return isTechnical(withoutProtected(text, nil))
     }
-    private static func strippedTrailing(_ word: String) -> String {
+    private static func strippedTrailing(_ word: String, punctuation: String = ".,:!?") -> String {
         var bare = Substring(word)
-        while let last = bare.last, ".,:!?".contains(last) { bare.removeLast() }
+        while let last = bare.last, punctuation.contains(last) { bare.removeLast() }
         return String(bare)
     }
     // "README.md?", ".env", "5.5", "src/App.swift", "/tmp/build.", "and/or".
