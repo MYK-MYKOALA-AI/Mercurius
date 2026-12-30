@@ -52,3 +52,12 @@ The table below conservatively includes the upstream lockfile's non-development 
 ## Artwork and media
 
 Original Mercurius/Koa artwork uses CC BY 4.0, with trademark rights reserved. The Met illustration is public domain. See [LICENSE-ARTWORK.md](LICENSE-ARTWORK.md). Private audio/TTS fixtures and generated Blender scene files are not included in this source snapshot.
+
+## Common English words
+
+`Sources/CursusCore/OrdinaryWords.txt` combines original entries with the alphabetic English words
+and inflections in ranks 1–1000 of the [Stenostories NGSL list](https://github.com/mkrnr/stenostories/blob/06338477d9e639a3e2a5fda6d3c491dd30bde528/lists/ngsl.tsv)
+([CC0 1.0](https://github.com/mkrnr/stenostories/blob/06338477d9e639a3e2a5fda6d3c491dd30bde528/LICENSE)).
+That list builds on the New General Service List by Browne, Culligan and Phillips.
+Mercurius lowercases and deduplicates words, adds everyday phrasal verbs and their inflections,
+and excludes api, git, hog, hub and tube to preserve split product names.

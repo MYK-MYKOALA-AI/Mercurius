@@ -1,6 +1,36 @@
 {
   "cases" : [
     {
+      "heard" : "Please clean up the desk.",
+      "typed" : "Please clean up the desk.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "It is linked in the doc.",
+      "typed" : "It is linked in the doc.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Please stand up.",
+      "typed" : "Please stand up.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Pick up the mail.",
+      "typed" : "Pick up the mail.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Schedule a test flight.",
+      "typed" : "Schedule a test flight.",
+      "vocabulary" : "compounds"
+    },
+    {
+      "heard" : "Use git hub and you tube.",
+      "typed" : "Use GitHub and YouTube.",
+      "vocabulary" : "compounds"
+    },
+    {
       "heard" : "I wrote one note.",
       "typed" : "I wrote one note.",
       "vocabulary" : "compounds"
@@ -8559,7 +8589,7 @@
   "vocabularies" : {
     "compounds" : {
       "replacements" : {},
-      "terms" : ["OneNote", "BigQuery", "NextStep", "PostHog", "FastAPI", "NewProjectPlan"]
+      "terms" : ["OneNote", "BigQuery", "NextStep", "PostHog", "FastAPI", "NewProjectPlan", "CleanUp", "LinkedIn", "StandUp", "PickUp", "TestFlight", "GitHub", "YouTube"]
     },
     "explicit" : {
       "replacements" : {"one note" : "OneNote"},
