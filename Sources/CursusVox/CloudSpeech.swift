@@ -168,11 +168,7 @@ final class NoCredentialRedirects: NSObject, URLSessionTaskDelegate {
         guard !Task.isCancelled, let response = response as? HTTPURLResponse else { throw AudioFailure.conversion }
         // The status alone goes to the log ("Grok returned HTTP 401"), never the body.
         guard response.expectedContentLength <= 512 * 1024 else { throw AudioFailure.conversion }
-        var data = Data()
-        for try await byte in bytes {
-            guard !Task.isCancelled, data.count < 512 * 1024 else { throw AudioFailure.limit }
-            data.append(byte)
-        }
+        let data = try await AICleanup.readReply(bytes, limit: 512 * 1024)
         let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         if let value = (parsed?["usage"] as? [String: Any])?["cost"] as? Double, value.isFinite, value >= 0 { attempt.charge = value }
         guard (200..<300).contains(response.statusCode) else {

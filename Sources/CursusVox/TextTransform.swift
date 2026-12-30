@@ -34,12 +34,7 @@ import CursusCore
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             let (bytes, response) = try await session.bytes(for: request, delegate: NoCredentialRedirects())
-            var data = Data()
-            for try await byte in bytes {
-                try Task.checkCancellation()
-                guard data.count < 512 * 1024 else { throw AudioFailure.limit }
-                data.append(byte)
-            }
+            let data = try await AICleanup.readReply(bytes, limit: 512 * 1024)
             let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             attempt.charge = ((parsed?["usage"] as? [String: Any])?["cost"] as? Double).flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { throw CloudFailure.status((response as? HTTPURLResponse)?.statusCode ?? 0) }

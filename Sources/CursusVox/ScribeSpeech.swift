@@ -98,18 +98,13 @@ import CursusCore
         guard (200..<300).contains(response.statusCode) else {
             // Only a 400 body is read (at most 8 KiB), to tell a withdrawn model from bad audio.
             if response.statusCode == 400 {
-                var refusal = Data()
-                for try await byte in bytes { guard !Task.isCancelled, refusal.count < 8 * 1024 else { break }; refusal.append(byte) }
+                let refusal = try await AICleanup.readReply(bytes, limit: 8 * 1024, prefixOnly: true)
                 if Self.isUnsupportedModel(refusal) { throw ScribeRefusal.unsupportedModel }
             }
             throw CloudFailure.status(response.statusCode)
         }
         guard response.expectedContentLength <= 512 * 1024 else { throw AudioFailure.conversion }
-        var data = Data()
-        for try await byte in bytes {
-            guard !Task.isCancelled, data.count < 512 * 1024 else { throw AudioFailure.limit }
-            data.append(byte)
-        }
+        let data = try await AICleanup.readReply(bytes, limit: 512 * 1024)
         guard !Task.isCancelled, let text = Self.parseText(data),
               text.utf8.count <= Policy.textLimit else { throw AudioFailure.conversion }
         attempt.outcome = .succeeded

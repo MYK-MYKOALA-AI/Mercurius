@@ -390,10 +390,16 @@ struct CleanupOutcome: Equatable, Sendable {
     }
 
     // Foundation buffers the bytes; draining them must not hop to MainActor for each byte.
-    @concurrent nonisolated static func readReply(_ bytes: URLSession.AsyncBytes) async throws -> Data {
+    @concurrent nonisolated static func readReply<Bytes: AsyncSequence & Sendable>(
+        _ bytes: Bytes, limit: Int = readCeiling, prefixOnly: Bool = false
+    ) async throws -> Data where Bytes.Element == UInt8 {
         var data = Data()
         for try await byte in bytes {
-            guard data.count < Self.readCeiling else { throw AudioFailure.limit }
+            try Task.checkCancellation()
+            guard data.count < limit else {
+                if prefixOnly { break }
+                throw AudioFailure.limit
+            }
             data.append(byte)
         }
         return data
