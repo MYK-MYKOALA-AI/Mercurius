@@ -316,24 +316,38 @@ public enum TranscriptCleanup {
     // A repeated clause opener after "no" also marks a restart ("Ask ...,
     // no, ask ..."). Neither case can cross a sentence or erase negation.
     private static func correctionEnds(_ raw: [Token], words: [String], start: Int, names: Set<Int>) -> [Int] {
-        // Require matching frames, not just two short runs near a pause.
-        // "the office, sorry, the cafe" or "twelve chairs, sorry, ten chairs".
-        if start + 4 < raw.count, raw[start + 2].commaBefore, raw[start + 2].commaAfter,
-           correctionCues.contains(words[start + 2]),
-           !raw[start...(start + 3)].contains(where: \.sentenceAfter),
-           !words[start...(start + 1)].contains(where: isNegation),
-           !words[(start + 3)...(start + 4)].contains(where: isNegation) {
-            let old = words[start], new = words[start + 3]
-            let noun = words[start + 1], replacement = words[start + 4]
-            let article = ["the", "a", "an"].contains(old) && old == new
-                && !number(noun) && !number(replacement) && !names.contains(start + 1)
-            let amount = number(old) && number(new) && noun == replacement
-            if article || amount { return [start + 3] }
+        // A short correction can keep the same opening or closing word.
+        // Compare the kinds of values in order, so "level two" can become
+        // "level three", but a name or date cannot pay for a missing amount.
+        func values(_ span: Range<Int>) -> [String] {
+            span.compactMap { i in
+                if number(words[i]) { return "number" }
+                if dates.contains(words[i]) { return "date" }
+                if names.contains(i) { return "name" }
+                return nil
+            }
+        }
+        var ends: [Int] = []
+        for count in 1...3 {
+            let cue = start + count, next = cue + 1
+            guard next < raw.count else { break }
+            let old = start..<cue
+            guard raw[cue].commaBefore, raw[cue].commaAfter, correctionCues.contains(words[cue]),
+                  !raw[start...cue].contains(where: \.sentenceAfter),
+                  !words[old].contains(where: isNegation) else { continue }
+            for length in 1...min(3, raw.count - next) {
+                let new = next..<(next + length)
+                guard !raw[new].dropLast().contains(where: \.sentenceAfter),
+                      !words[new].contains(where: isNegation),
+                      words[start] == words[next] || words[cue - 1] == words[new.upperBound - 1],
+                      values(old) == values(new) else { continue }
+                ends.append(next)
+                break
+            }
         }
         guard start + 2 < raw.count, !isNegation(words[start]), !correctionCues.contains(words[start]),
-              !functionWords.contains(words[start]), !fillers.contains(words[start]) else { return [] }
+              !functionWords.contains(words[start]), !fillers.contains(words[start]) else { return ends }
         let cue = start + 1
-        var ends: [Int] = []
         if raw[cue].commaBefore, !raw[cue].sentenceBefore, !raw[cue].sentenceAfter,
            correctionCues.contains(words[cue]) {
             var next = cue + 1
@@ -353,7 +367,7 @@ public enum TranscriptCleanup {
         if raw[start].sentenceBefore {
             for index in (start + 1)...min(start + TakeBack.maxDropped, raw.count - 2) {
                 if raw[index].sentenceBefore || isNegation(words[index]) {
-                    if !raw[index].sentenceBefore, words[index] == "no", raw[index].commaBefore,
+                    if index - start > 3, !raw[index].sentenceBefore, words[index] == "no", raw[index].commaBefore,
                        raw[index].commaAfter, words[index + 1] == words[start] { ends.append(index + 1) }
                     break
                 }

@@ -385,3 +385,23 @@ private let dictionary = Vocabulary(terms: ["Vercel", "Maelah"])
         #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) != .accepted, "\(raw)")
     }
 }
+
+@Test func shortCorrectionsShareAnEdgeAndPreserveValueKinds() {
+    let enabled = Vocabulary(terms: [], takeBacks: TakeBack.defaults)
+    for (raw, output) in [
+        ("Meet at the big office, sorry, the small cafe.", "Meet at the small cafe."),
+        ("Use the old logo, no, the new logo.", "Use the new logo."),
+        ("Ring Dave, sorry, ring Dan.", "Ring Dan."),
+        ("It's on level two, sorry, level three.", "It's on level three.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) == .accepted, "\(raw)")
+    }
+    for (raw, output) in [
+        ("On level two, sorry, level blue.", "On level blue."),
+        ("Meet on Monday, sorry, on level four.", "Meet on level four."),
+        ("Send no gifts, sorry, send flowers.", "Send flowers."),
+        ("Send gifts. Sorry, send notes.", "Send notes.")
+    ] {
+        #expect(TranscriptCleanup.judgeSmart(raw: raw, output: output, vocabulary: enabled) != .accepted, "\(raw)")
+    }
+}
