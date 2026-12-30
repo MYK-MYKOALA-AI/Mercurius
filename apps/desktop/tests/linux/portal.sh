@@ -74,8 +74,14 @@ check "asks for the keyboard only, once" "^devices 1 token None$" "$(grep device
 kept=$HOME/.local/state/mercurius/keyboard-permission
 check "keeps the permission to itself" "^600 remembered$" "$(stat -c %a "$kept") $(cat "$kept")"
 
+gdbus call --session --dest org.freedesktop.portal.Desktop --object-path /org/freedesktop/portal/desktop \
+    --method test.Keys.Restart >/dev/null
+wait_for "shortcut loss" grep -q "shortcut service stopped" "$log"
+wait_for "shortcut recovery" sh -c 'test "$(grep -c "bound dictate" "$1")" -ge 2' sh "$work/portal.log"
 sleep 0.3; xdotool key ctrl+a key Delete
-key hands-free true; key hands-free false; sleep 0.4; say "$speech"; key hands-free true; sleep 0.3; quiet; sleep 0.3
+key hands-free true; key hands-free false; sleep 0.4; say "$speech"; key hands-free true; sleep 0.3
+check "no paste before shortcut release" "^$" "$(cat "$work/editor.txt")"
+key hands-free false; sleep 0.3; quiet; sleep 0.3
 check "the hands-free shortcut starts and finishes" "$words" "$(cat "$work/editor.txt")"
 
 echo; grep "ms after" "$log"
