@@ -33,6 +33,15 @@ struct Take {
 }
 
 impl Take {
+    fn finish(
+        mut self,
+        mut hear: impl FnMut(&[f32]) -> Result<String, String>,
+    ) -> Result<String, String> {
+        self.text.push(hear(&self.samples)?);
+        self.text.retain(|t| !t.is_empty());
+        Ok(self.text.join(" "))
+    }
+
     fn add(&mut self, rate: u32, samples: &[f32]) -> Result<(), String> {
         if self.resampler.is_none() {
             let made = LinearResampler::create(rate as i32, split::RATE as i32);
@@ -104,9 +113,8 @@ impl Transcriber {
     fn complete(&self, mut take: Take) -> Result<String, String> {
         let resampler = take.resampler.as_ref().ok_or("The microphone sent no sound.")?;
         take.samples.extend(resampler.resample(&[], true));
-        take.text.push(self.hear(&take.samples)?);
-        take.text.retain(|t| !t.is_empty());
-        Ok(cleanup::clean(&take.text.join(" "), &self.words))
+        let text = take.finish(|samples| self.hear(samples))?;
+        Ok(cleanup::clean(&text, &self.words))
     }
 }
 
@@ -180,4 +188,24 @@ fn run(
             }
         }
     }
+}
+
+#[test]
+fn finishing_a_backlog_preserves_every_sample_in_bounded_chunks() {
+    let samples = (0..61 * split::RATE).map(|i| i as f32).collect();
+    let take = Take { samples, text: vec!["prefix".into()], ..Take::default() };
+    let mut seen = 0;
+    let result = take
+        .finish(|chunk| {
+            assert!(chunk.len() <= 28 * split::RATE);
+            for &sample in chunk {
+                assert_eq!(sample, seen as f32);
+                seen += 1;
+            }
+            Ok(seen.to_string())
+        })
+        .unwrap();
+    assert_eq!(seen, 61 * split::RATE);
+    assert!(result.starts_with("prefix "));
+    assert!(result.ends_with(&seen.to_string()));
 }
