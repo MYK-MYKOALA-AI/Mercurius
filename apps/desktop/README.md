@@ -24,7 +24,7 @@ app uses the network.
 
 | Model | Languages | Download | Licence |
 | --- | --- | --- | --- |
-| Parakeet v3 | 25 European languages | 488 MB | CC BY 4.0, NVIDIA |
+| Parakeet v3 | 25 European languages | 672 MB | CC BY 4.0, NVIDIA |
 | Moonshine Tiny | English | 108 MB | MIT, Useful Sensors |
 
 ## Where it works

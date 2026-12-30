@@ -9,12 +9,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const PARAKEET: &str = concat!(
+    "https://huggingface.co/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/",
+    "resolve/1b9656b62082e659d631466eedad15e7fa75b2e0"
+);
 const RELEASES: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
 
 #[derive(Debug, PartialEq)]
 enum Kind {
-    Parakeet,
-    Moonshine,
+    // Byte length and SHA-256 in the same order as the recognizer files.
+    Parakeet(&'static [(u64, &'static str)]),
+    Moonshine(&'static str),
 }
 
 #[derive(Debug, PartialEq)]
@@ -24,7 +29,6 @@ pub struct Model {
     pub about: &'static str,
     kind: Kind,
     archive: &'static str,
-    sha256: &'static str,
     pub megabytes: u64,
     files: &'static [&'static str],
 }
@@ -34,19 +38,24 @@ pub const ALL: [Model; 2] = [
         id: "parakeet-v3",
         name: "Parakeet v3",
         about: "25 European languages. By NVIDIA, CC BY 4.0.",
-        kind: Kind::Parakeet,
+        kind: Kind::Parakeet(&[
+            (653312901, "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f"),
+            (11845274, "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5"),
+            (6355277, "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98"),
+            (93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"),
+        ]),
         archive: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
-        sha256: "a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1",
-        megabytes: 488,
+        megabytes: 672,
         files: &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"],
     },
     Model {
         id: "moonshine-tiny",
         name: "Moonshine Tiny",
         about: "English only, for older computers. By Useful Sensors, MIT.",
-        kind: Kind::Moonshine,
+        kind: Kind::Moonshine(
+            "d5fe6ec4334fef36255b2a4010412cad4c007e33103fec62fb5d17cad88086f2",
+        ),
         archive: "sherpa-onnx-moonshine-tiny-en-int8",
-        sha256: "d5fe6ec4334fef36255b2a4010412cad4c007e33103fec62fb5d17cad88086f2",
         megabytes: 108,
         files: &[
             "preprocess.onnx",
@@ -74,7 +83,15 @@ impl Model {
     }
 
     fn installed_in(&self, root: &Path) -> bool {
-        self.files.iter().all(|f| root.join(self.archive).join(f).is_file())
+        let home = root.join(self.archive);
+        self.files.iter().enumerate().all(|(i, name)| {
+            let Ok(meta) = home.join(name).metadata() else { return false };
+            meta.is_file()
+                && match self.kind {
+                    Kind::Parakeet(files) => files.get(i).is_some_and(|f| f.0 == meta.len()),
+                    Kind::Moonshine(_) => meta.len() > 0,
+                }
+        })
     }
 
     pub(crate) fn config(&self) -> OfflineRecognizerConfig {
@@ -84,7 +101,7 @@ impl Model {
         let mut config = OfflineRecognizerConfig::default();
         let model = &mut config.model_config;
         match self.kind {
-            Kind::Parakeet => {
+            Kind::Parakeet(_) => {
                 model.transducer = OfflineTransducerModelConfig {
                     encoder: file(0),
                     decoder: file(1),
@@ -92,7 +109,7 @@ impl Model {
                 };
                 model.model_type = Some("nemo_transducer".into());
             }
-            Kind::Moonshine => {
+            Kind::Moonshine(_) => {
                 model.moonshine.preprocessor = file(0);
                 model.moonshine.encoder = file(1);
                 model.moonshine.uncached_decoder = file(2);
@@ -122,42 +139,74 @@ impl Model {
         mut get: impl FnMut(&str) -> io::Result<R>,
     ) -> io::Result<()> {
         fs::create_dir_all(root)?;
-        // Unpacked beside the others and moved in whole, so a stopped download is never used.
-        let work = root.join(format!("{}.partial", self.archive));
-        if work.exists() {
-            fs::remove_dir_all(&work)?;
-        }
-        fs::create_dir(&work)?;
-        let packed = work.join("archive.tar.bz2");
-
-        let url = format!("{RELEASES}/{}.tar.bz2", self.archive);
-        let mut body = get(&url)?;
-        let (mut file, mut hash) = (File::create(&packed)?, Sha256::new());
-        let (mut buffer, mut done) = (vec![0; 1 << 16], 0);
-        loop {
-            let count = body.read(&mut buffer)?;
-            if count == 0 {
-                break;
+        // Each attempt gets its own staging directory, including simultaneous CLI downloads.
+        let work = tempfile::tempdir_in(root)?;
+        let staged = work.path().join(self.archive);
+        let mut done = 0;
+        let mut download = |url: &str, path: &Path, hash: &str| {
+            verified_file(get(url)?, path, hash, |count| {
+                done += count;
+                progress((done as f32 / (self.megabytes * 1_000_000) as f32).min(1.0));
+            })
+        };
+        match self.kind {
+            Kind::Parakeet(files) => {
+                fs::create_dir(&staged)?;
+                for (name, (_, hash)) in self.files.iter().zip(files) {
+                    let url = format!("{PARAKEET}/{name}");
+                    download(&url, &staged.join(name), hash)?;
+                }
             }
-            file.write_all(&buffer[..count])?;
-            hash.update(&buffer[..count]);
-            done += count as u64;
-            progress((done as f32 / (self.megabytes * 1_000_000) as f32).min(1.0));
+            Kind::Moonshine(hash) => {
+                let packed = work.path().join("archive.tar.bz2");
+                let url = format!("{RELEASES}/{}.tar.bz2", self.archive);
+                download(&url, &packed, hash)?;
+                let archive = bzip2::read::BzDecoder::new(BufReader::new(File::open(packed)?));
+                tar::Archive::new(archive).unpack(work.path())?;
+            }
         }
-        let hash: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if hash != self.sha256 {
-            fs::remove_dir_all(&work)?;
-            return Err(io::Error::other("the file isn't the one expected"));
+        if !self.installed_in(work.path()) {
+            return Err(io::Error::other("the model is incomplete"));
         }
-        tar::Archive::new(bzip2::read::BzDecoder::new(BufReader::new(File::open(&packed)?)))
-            .unpack(&work)?;
         let home = root.join(self.archive);
-        if home.exists() {
-            fs::remove_dir_all(&home)?;
+        if !home.exists() {
+            return fs::rename(staged, home);
         }
-        fs::rename(work.join(self.archive), home)?;
-        fs::remove_dir_all(&work)
+        let previous = work.path().join("previous");
+        fs::rename(&home, &previous)?;
+        if let Err(error) = fs::rename(staged, &home) {
+            if fs::rename(previous, home).is_err() {
+                // Preserve the old installation even if another installer won the race.
+                _ = work.keep();
+            }
+            return Err(error);
+        }
+        Ok(())
     }
+}
+
+fn verified_file(
+    mut body: impl Read,
+    path: &Path,
+    expected: &str,
+    mut progress: impl FnMut(u64),
+) -> io::Result<()> {
+    let (mut file, mut hash) = (File::create(path)?, Sha256::new());
+    let mut buffer = vec![0; 1 << 16];
+    loop {
+        let count = body.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        file.write_all(&buffer[..count])?;
+        hash.update(&buffer[..count]);
+        progress(count as u64);
+    }
+    let hash: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if hash != expected {
+        return Err(io::Error::other("the file isn't the one expected"));
+    }
+    Ok(())
 }
 
 fn client() -> ureq::Agent {
@@ -190,6 +239,35 @@ mod tests {
             "/resolve/1b9656b62082e659d631466eedad15e7fa75b2e0/",
             "encoder.int8.onnx"
         )));
+    }
+
+    #[test]
+    fn only_a_complete_verified_download_is_visible() {
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let root = tempfile::tempdir().unwrap();
+        let mut model = ALL.into_iter().next().unwrap();
+        model.kind = Kind::Parakeet(&[(3, ABC); 4]);
+        let root = root.path();
+        let mut count = 0;
+        let result = model.fetch(
+            root,
+            |_| assert!(!model.installed_in(root)),
+            |_| {
+                count += 1;
+                Ok(if count == 4 { &b"bad"[..] } else { &b"abc"[..] })
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(count, 4);
+        assert!(!model.installed_in(root));
+        model.fetch(root, |_| {}, |_| Ok(&b"abc"[..])).unwrap();
+        assert!(model.installed_in(root));
+        for name in model.files {
+            let file = root.join(model.archive).join(name);
+            fs::remove_file(&file).unwrap();
+            assert!(!model.installed_in(root));
+            fs::write(file, b"abc").unwrap();
+        }
     }
 
     #[test]
