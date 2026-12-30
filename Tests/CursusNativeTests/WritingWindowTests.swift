@@ -57,7 +57,7 @@ private actor ReadGate {
         window.clearSession(); window.receiveSpokenCommand("Lowercase.")
         #expect(window.command.stringValue.isEmpty)
     }
-    @Test func editingRetainedTextKeepsItsDeletionProvenance() async throws {
+    @Test(arguments: [false, true]) func retainedSourceExpiresUnlessEdited(edited: Bool) async throws {
         let (window, clipboard, root, defaults, name) = try fixture()
         defer { window.clearSession(); defaults.removePersistentDomain(forName: name); try? FileManager.default.removeItem(at: root) }
         await clipboard.ready()
@@ -67,10 +67,16 @@ private actor ReadGate {
         let result = try #require(window.results.arrangedSubviews.first as? NSButton)
         result.performClick(nil); await window.task?.value
         #expect(window.source.string == "Original retained text")
-        window.source.string += " edited"
+        if edited { window.source.string = "New draft for the garden club." }
         window.textDidChange(Notification(name: NSText.didChangeNotification, object: window.source))
         clipboard.delete(id); window.refreshRetention()
-        #expect(window.source.string.isEmpty && window.output.string.isEmpty)
+        #expect(window.source.string == (edited ? "New draft for the garden club." : ""))
+        #expect(window.output.string.isEmpty)
+        if edited {
+            try renderWritingFixture(window.source.window, name: "edited")
+            window.refreshRetention(now: Date().addingTimeInterval(601))
+            #expect(window.source.string.isEmpty)
+        }
         await clipboard.settled()
     }
     @Test func oldSearchLoadCannotOverwriteReopenedSession() async throws {
@@ -119,4 +125,18 @@ private actor ReadGate {
         #expect(window.source.string.isEmpty && window.output.string.isEmpty)
     }
 
+}
+
+// Capture the same offscreen frame before and after a synthetic user action.
+@MainActor func renderWritingFixture(_ window: NSWindow?, name: String) throws {
+    guard let dir = ProcessInfo.processInfo.environment["CURSUS_RENDER_UI"],
+          let stage = ProcessInfo.processInfo.environment["CURSUS_RENDER_STAGE"] else { return }
+    let view = try #require(window?.contentView?.superview)
+    window?.contentView?.layoutSubtreeIfNeeded()
+    view.layoutSubtreeIfNeeded()
+    view.displayIfNeeded()
+    let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+    view.cacheDisplay(in: view.bounds, to: rep)
+    try #require(rep.representation(using: .png, properties: [:]))
+        .write(to: URL(fileURLWithPath: dir).appendingPathComponent(stage + "-" + name + ".png"))
 }

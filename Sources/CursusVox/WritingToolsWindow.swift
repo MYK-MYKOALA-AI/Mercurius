@@ -33,6 +33,7 @@ import CursusCore
     private var opening = false
     private var expiry: Timer?
     private var searchGeneration = UUID()
+    private var retainedOriginal: String?
     private var sourceValid: (() -> Bool)?
     private var resultValidity: [(NSView, () -> Bool)] = []
     private let speech = LocalSpeech(credentialRead: { nil }, credentialAuthorize: { nil }, scribeCredentialRead: { nil }, retention: .transient)
@@ -117,7 +118,11 @@ import CursusCore
         if present { panel.show() }
     }
     func textDidChange(_ notification: Notification) {
-        cancelWork(); pending = nil; output.string = ""; previewState.clear()
+        if notification.object as? NSTextView === source, let retainedOriginal, source.string != retainedOriginal {
+            self.retainedOriginal = nil
+            sourceValid = nil
+        }
+        cancelWork(); pending = nil; pendingText = nil; output.string = ""; previewState.clear()
         note.stringValue = "Original changed. Run a text command again."
     }
     func controlTextDidChange(_ notification: Notification) { invalidateCommand() }
@@ -136,7 +141,7 @@ import CursusCore
     func clearSession() {
         cancelWork(); opening = false; stopRecording(finalize: false); expiry?.invalidate(); expiry = nil
         source.string = ""; output.string = ""; command.stringValue = ""; note.stringValue = ""
-        originalSelection = nil; previewState.clear(); pending = nil; pendingText = nil; sourceValid = nil
+        originalSelection = nil; previewState.clear(); pending = nil; pendingText = nil; sourceValid = nil; retainedOriginal = nil
         expiresAt = .distantPast; searchGeneration = UUID(); clearResults()
         source.undoManager?.removeAllActions(); command.currentEditor()?.undoManager?.removeAllActions()
     }
@@ -272,6 +277,7 @@ import CursusCore
                             guard let self else { return false }
                             return self.clipboard.retained(item.id) && self.clipboard.revision(item.id) == rev
                         }
+                        retainedOriginal = currentText
                         cancelWork(); source.string = currentText; previewState.clear(); output.string = ""; originalSelection = nil
                         clearResults(); note.stringValue = "Retained item loaded as original text."
                     }
@@ -295,6 +301,7 @@ import CursusCore
                             guard let self else { return false }
                             return self.history().contains { $0.id == entry.id && $0.text == entry.text && Date().timeIntervalSince($0.at) < RepeatedTerms.textLifetime }
                         }
+                        retainedOriginal = current.text
                         cancelWork(); source.string = current.text; previewState.clear(); output.string = ""; originalSelection = nil
                         clearResults(); note.stringValue = "Activity text loaded."
                     }
