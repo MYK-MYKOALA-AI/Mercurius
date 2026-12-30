@@ -321,3 +321,29 @@ func saveAndCopyUsesTheSameResolvedDraft(_ placeholder: String) async throws {
     #expect(model.draft?.body == "Newer unsaved edit")
     #expect(!model.savedUnchanged)
 }
+
+@MainActor @Test func clipCardRespectsReducedMotionDuringExtraction() throws {
+    _ = NSApplication.shared
+    let card = ClipCard()
+    let root = try #require(card.panel.contentView)
+    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+    let bars = all(root).compactMap { $0 as? Skeleton }
+    try #require(bars.count == 2)
+    for reduced in [false, true] {
+        card.reduceMotion = { reduced }
+        card.begin("Reading the page…", site: "Example")
+        card.settleForSnapshot()
+        let count = bars.filter { $0.layer?.animation(forKey: "pulse") != nil }.count
+        #expect(count == (reduced ? 0 : 2))
+        if reduced, let dir = ProcessInfo.processInfo.environment["CURSUS_RENDER_UI"],
+           let stage = ProcessInfo.processInfo.environment["CURSUS_RENDER_STAGE"] {
+            let frame = try #require(root.superview)
+            frame.layoutSubtreeIfNeeded()
+            frame.displayIfNeeded()
+            let bitmap = try #require(frame.bitmapImageRepForCachingDisplay(in: frame.bounds))
+            frame.cacheDisplay(in: frame.bounds, to: bitmap)
+            try #require(bitmap.representation(using: .png, properties: [:]))
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent(stage + "-extracting.png"))
+        }
+    }
+}

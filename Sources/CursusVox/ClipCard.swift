@@ -76,6 +76,7 @@ import QuartzCore
     private var scrollHeight: NSLayoutConstraint!
     private let siteLabel = NSTextField(labelWithString: "")
     private let kindLabel = NSTextField(labelWithString: "")
+    var reduceMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     private let spinner = NSProgressIndicator()
     private let titleField = GrowingField()
     private let titleSkeleton = Skeleton(lines: [0.82, 0.5], height: 15, gap: 7)
@@ -127,6 +128,8 @@ import QuartzCore
         panel.onKey = { [weak self] event in self?.key(event) ?? false }
         panel.onEscape = { [weak self] in self?.dismiss() }
         build()
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(motionChanged),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         show(.extracting("Reading the page…"))
     }
 
@@ -174,6 +177,16 @@ import QuartzCore
         }
     }
 
+    @objc private func motionChanged() {
+        guard panel.isVisible, !closing else { return }
+        updateLoadingMotion(extracting: !titleSkeleton.isHidden)
+    }
+    private func updateLoadingMotion(extracting: Bool) {
+        let animate = extracting && !reduceMotion()
+        titleSkeleton.pulse(animate); bodySkeleton.pulse(animate)
+        if animate { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+    }
+
     private func show(_ phase: ClipCardModel.Phase) {
         let ready = phase == .ready
         let extracting: Bool = { if case .extracting = phase { return true }; return false }()
@@ -184,8 +197,7 @@ import QuartzCore
         folderGroup.isHidden = !ready
         footer.isHidden = !(ready || extracting)
         errorGroup.isHidden = ready || extracting
-        titleSkeleton.pulse(extracting); bodySkeleton.pulse(extracting)
-        if extracting { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        updateLoadingMotion(extracting: extracting)
         split.isEnabled = model.canAct
         split.setAccessibilityHelp(ready ? nil : "Available once the page has been read")
         again.isHidden = true
@@ -422,7 +434,12 @@ import QuartzCore
         top = area.maxY - 12
         let size = fittingSize()
         let target = NSRect(x: area.maxX - Self.width - 14, y: area.maxY - 12 - size.height, width: Self.width, height: size.height)
-        if !panel.isVisible || panel.alphaValue < 1 {
+        if reduceMotion() {
+            updateLoadingMotion(extracting: !titleSkeleton.isHidden)
+            panel.setFrame(target, display: true)
+            panel.alphaValue = 1
+            panel.orderFrontRegardless()
+        } else if !panel.isVisible || panel.alphaValue < 1 {
             panel.setFrame(target.offsetBy(dx: 0, dy: 10), display: true)
             panel.alphaValue = 0
             panel.orderFrontRegardless()
@@ -446,19 +463,21 @@ import QuartzCore
         closing = true
         closeTimer?.invalidate(); closeTimer = nil
         commitEditing(); persist()
+        if reduceMotion() { finishDismissal(); return }
         let frame = panel.frame
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = 0.16; context.timingFunction = CAMediaTimingFunction(name: .easeIn)
             panel.animator().alphaValue = 0
             panel.animator().setFrame(frame.offsetBy(dx: 0, dy: 6), display: true)
         }, completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.closing else { return }
-                self.panel.orderOut(nil); self.closing = false
-                self.titleSkeleton.pulse(false); self.bodySkeleton.pulse(false)
-                self.closed?()
-            }
+            MainActor.assumeIsolated { self?.finishDismissal() }
         })
+    }
+    private func finishDismissal() {
+        guard closing else { return }
+        panel.orderOut(nil); closing = false
+        updateLoadingMotion(extracting: false)
+        closed?()
     }
     // The card is not a popover: it stays over whichever app is front while the user reads or edits
     // it (2026-11-01). Esc, its close button or a finished save/copy closes it. The old
@@ -484,7 +503,7 @@ import QuartzCore
         let topEdge = top ?? panel.frame.maxY
         let frame = NSRect(x: panel.frame.minX, y: topEdge - size.height, width: size.width, height: size.height)
         guard frame != panel.frame else { return }
-        if animated && panel.isVisible && panel.alphaValue > 0 && !closing {
+        if animated && !reduceMotion() && panel.isVisible && panel.alphaValue > 0 && !closing {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.2; context.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 panel.animator().setFrame(frame, display: true)
