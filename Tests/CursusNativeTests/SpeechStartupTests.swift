@@ -34,17 +34,24 @@ import Testing
     func close() { samples = nil }
 }
 
-@MainActor @Test(arguments: [0.24, 0.25])
-func quickHoldCapturesWhileLanguageDiscoveryIsPending(held: TimeInterval) async throws {
+private enum SetupResult: CaseIterable, Sendable { case throwsDuringHold, throwsAfterRelease, missingLanguage }
+
+@MainActor @Test(arguments: [0.24, 0.25], SetupResult.allCases)
+private func quickHoldCapturesWhileLanguageDiscoveryIsPending(held: TimeInterval, result: SetupResult) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let outbox = AudioOutbox(directory: directory)
     let clock = StartupClock()
     let policy = Policy(clock: clock)
     let input = SyntheticInput()
     var inspecting = false
     let resume = AsyncStream<Void>.makeStream()
     let speech = LocalSpeech(audio: input, microphoneStatus: { .authorized }, speechStatus: { .authorized },
-        inspectApple: {
+        recoveryOutbox: outbox, prepareLocalSpeech: {
             inspecting = true
+            if result == .throwsDuringHold { throw AudioFailure.conversion }
             for await _ in resume.stream {}
+            if result == .throwsAfterRelease { throw AudioFailure.conversion }
             return (Availability(frameworkAvailable: true, localeSupported: true,
                 assetsInstalled: false, microphone: .authorized, speech: .authorized), nil)
         })
@@ -62,6 +69,7 @@ func quickHoldCapturesWhileLanguageDiscoveryIsPending(held: TimeInterval) async 
     speech.startup(id)
     try await waitForStartup { inspecting }
     #expect(input.started)
+    #expect(outbox.list().isEmpty)
     clock.now = held
     policy.stop()
     for action in policy.drainActions() {
@@ -71,13 +79,17 @@ func quickHoldCapturesWhileLanguageDiscoveryIsPending(held: TimeInterval) async 
     if held < Policy.minimumHeld {
         #expect(input.frames == 0)
         #expect(policy.state == .idle)
+        #expect(outbox.list().isEmpty)
         return
     }
     #expect(input.frames == 4000)
     #expect(policy.state == .finalizing)
     resume.continuation.finish()
     try await waitForStartup { policy.state == .recoverableError }
-    #expect(policy.message.contains("language"))
+    if result == .missingLanguage { #expect(policy.message.contains("language")) }
+    #expect(policy.message.contains("10 minutes"))
+    #expect(outbox.list().count == 1)
+    #expect(outbox.list().first?.seconds == 0.25)
     #expect(policy.recovery == nil)
 }
 

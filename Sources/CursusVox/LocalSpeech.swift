@@ -79,6 +79,8 @@ extension NativeAudio: SpeechInput {}
     func isFinalizing(_ generation: UInt64) -> Bool { recognizing == generation }
     // A reference to the same bounded batch, released on close or timeout.
     private var pendingAudio: AudioBatch?
+    private struct PreparationFailure: Error { let reason: String }
+    private var preparationFailure: PreparationFailure?
     // Margin kept between cleanup and the policy's 15-second finalisation deadline.
     static let deliveryMargin: TimeInterval = 1
     // What happened to the latest recording, for History and the delivery log.
@@ -111,7 +113,8 @@ extension NativeAudio: SpeechInput {}
     private let audio: any SpeechInput
     private let microphoneStatus: @MainActor () -> Authorization
     private let speechStatus: @MainActor () -> Authorization
-    private let inspectApple: @MainActor () async -> (Availability, SpeechTranscriber?)
+    private let recoveryOutbox: AudioOutbox?
+    private let prepareLocalSpeech: @MainActor () async throws -> (Availability, SpeechTranscriber?)
     private var discoveryTask: Task<Void, Never>?
     private var startupTask: Task<Void, Never>?
     private var recognitionTask: Task<Void, Never>?
@@ -142,11 +145,13 @@ extension NativeAudio: SpeechInput {}
          audio: any SpeechInput = NativeAudio(),
          microphoneStatus: @escaping @MainActor () -> Authorization = LocalSpeech.systemMicrophoneStatus,
          speechStatus: @escaping @MainActor () -> Authorization = LocalSpeech.systemSpeechStatus,
-         inspectApple: @escaping @MainActor () async -> (Availability, SpeechTranscriber?) = LocalSpeech.systemInspection) {
+         recoveryOutbox: AudioOutbox? = nil,
+         prepareLocalSpeech: @escaping @MainActor () async throws -> (Availability, SpeechTranscriber?) = LocalSpeech.systemInspection) {
         self.audio = audio
         self.microphoneStatus = microphoneStatus
         self.speechStatus = speechStatus
-        self.inspectApple = inspectApple
+        self.recoveryOutbox = recoveryOutbox
+        self.prepareLocalSpeech = prepareLocalSpeech
         self.retention = retention
         self.scribeCredentialRead = scribeCredentialRead
         self.credentialRead = credentialRead
@@ -414,7 +419,7 @@ extension NativeAudio: SpeechInput {}
                     : "OpenRouter key available; see Health for connection status"
                 }
             } else {
-                let (value, _) = await inspectApple()
+                let (value, _) = await Self.systemInspection()
                 guard !Task.isCancelled, backend == selected else { return }
                 let readiness = LocalSpeechReadiness(availability: value)
                 localReadiness = readiness
@@ -453,7 +458,7 @@ extension NativeAudio: SpeechInput {}
             do {
                 guard valid(generation) else { return }
                 if selected == .cloud && !speechCredentialReady {
-                    let (availability, _) = await inspectApple()
+                    let (availability, _) = await Self.systemInspection()
                     guard valid(generation) else { return }
                     guard availability.assetsInstalled, speechStatus() == .authorized else {
                         fail(generation, "The speech provider is not set up and on-device speech is not ready; open Mercurius setup")
@@ -497,16 +502,18 @@ extension NativeAudio: SpeechInput {}
                 guard valid(generation) else { return }
                 if selected == .apple {
                     // Inspection checks installed assets without requesting a download.
-                    let (availability, inspected) = await inspectApple()
+                    let (availability, inspected) = try await prepareLocalSpeech()
                     guard valid(generation) else { return }
-                    guard availability.ready, let module = inspected else {
-                        fail(generation, availability.explanation)
+                    guard availability.microphone == .authorized, availability.speech == .authorized else {
+                        fail(generation, "Permission revoked")
                         return
+                    }
+                    guard availability.ready, let module = inspected else {
+                        throw PreparationFailure(reason: availability.explanation)
                     }
                     guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
                           valid(generation) else {
-                        if valid(generation) { fail(generation, "Local speech has no compatible audio format") }
-                        return
+                        throw PreparationFailure(reason: "Local speech has no compatible audio format")
                     }
                     let analyzer = SpeechAnalyzer(modules: [module])
                     self.analyzer = analyzer
@@ -530,7 +537,15 @@ extension NativeAudio: SpeechInput {}
                     localeSupported: true, assetsInstalled: true, microphone: .authorized,
                     speech: .authorized), acquiredAdapter: true))
             } catch {
-                if valid(generation) { fail(generation, "Recording setup failed; no audio result was produced") }
+                guard valid(generation) else { return }
+                let failure = error as? PreparationFailure ?? PreparationFailure(reason: "Recording setup failed")
+                // Only a normal stop may preserve the batch. Cancel and short
+                // holds close the session without ever running recognition.
+                if retention == .recoverable && (running || pendingAudio != nil) {
+                    preparationFailure = failure
+                } else {
+                    fail(generation, failure.reason)
+                }
             }
         }
     }
@@ -599,6 +614,7 @@ extension NativeAudio: SpeechInput {}
             await preparation?.value
             guard valid(generation) else { return }
             do {
+                if let preparationFailure { throw preparationFailure }
                 let raw = try await recognize(batch, id: generation, selected: selected)
                 audioHighWater = batch.budget.highWater
                 guard let engine = lastEngine else { return }
@@ -621,10 +637,10 @@ extension NativeAudio: SpeechInput {}
                     // Keep the audio so it can be retried instead of spoken again.
                     var kept = false
                     if !(error is CancellationError) { kept = retainFailedAudio(batch) }
-                    let reason = lastCloudFailure.map { " (\($0))" } ?? ""
+                    let reason = ((error as? PreparationFailure)?.reason ?? lastCloudFailure).map { " (\($0))" } ?? ""
                     let failure = retention == .transient
                         ? "Transcription failed\(reason). Audio was not retained; record the command again."
-                        : AudioOutbox.shared.problem ?? "Transcription failed\(reason) or exceeded a limit; no final transcript was produced"
+                        : (recoveryOutbox ?? .shared).problem ?? "Transcription failed\(reason) or exceeded a limit; no final transcript was produced"
                     fail(generation, kept ? "Transcription failed\(reason); the recording is kept for 10 minutes. Retry it from the panel." : failure)
                 }
             }
@@ -636,10 +652,10 @@ extension NativeAudio: SpeechInput {}
         return retainFailedAudio(batch)
     }
     // Command audio must never enter ordinary dictation recovery.
-    func retainFailedAudio(_ batch: AudioBatch, outbox: AudioOutbox = .shared) -> Bool {
+    func retainFailedAudio(_ batch: AudioBatch, outbox: AudioOutbox? = nil) -> Bool {
         guard retention == .recoverable, let (wav, lease) = try? NativeAudio.wav(batch) else { return false }
         defer { withExtendedLifetime(lease) {} }
-        return outbox.save(wav, configuration: activeRecoveryConfiguration) != nil
+        return (outbox ?? recoveryOutbox ?? .shared).save(wav, configuration: activeRecoveryConfiguration) != nil
     }
     // Tries each planned engine in order. A cloud failure (network, status,
     // timeout, missing key) falls back to installed on-device speech.
@@ -647,7 +663,7 @@ extension NativeAudio: SpeechInput {}
         let (availability, _) = selected == .apple && analyzer != nil
             ? (Availability(frameworkAvailable: true, localeSupported: true, assetsInstalled: true,
                             microphone: .authorized, speech: .authorized), nil)
-            : await inspectApple()
+            : await Self.systemInspection()
         let appleReady = availability.assetsInstalled && speechStatus() == .authorized
         var lastError: Error = CancellationError()
         let cloudReady = speechCredentialReady
@@ -675,7 +691,7 @@ extension NativeAudio: SpeechInput {}
     }
     private func recognizeAppleOnDemand(_ source: AudioBatch, id: UInt64) async throws -> String {
         if analyzer == nil {
-            let (_, inspected) = await inspectApple()
+            let (_, inspected) = await Self.systemInspection()
             guard valid(id), let module = inspected,
                   let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
                   valid(id) else { throw CancellationError() }
@@ -782,6 +798,7 @@ extension NativeAudio: SpeechInput {}
     func close(_ generation: UInt64) {
         guard admitted == generation else { return }
         admitted = nil
+        preparationFailure = nil
         pendingAudio = nil
         running = false
         preview.end()
