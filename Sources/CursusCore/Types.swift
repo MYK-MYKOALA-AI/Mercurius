@@ -146,7 +146,7 @@ public struct BufferToken: Hashable, Sendable {
     public let generation: UInt64
 }
 public enum Effect: Equatable, Sendable {
-    case clipboardWrite(CommitToken, String, expectedCounter: Int?)
+    case clipboardWrite(CommitToken, String, expectedCounter: Int?, restoreForPaste: Bool = false)
     case axInsert(CommitToken, Destination, String)
     case pasteKey(CommitToken, Destination)
 }
@@ -186,6 +186,7 @@ public enum Action: Equatable, Sendable {
     case outcome(UInt64, Outcome)
     case decision(UInt64, [Outcome])
     case status(String)
+    case manualDeliveryFailed(UInt64, String)
     case recoveryCleared
 }
 public enum Event: Sendable {

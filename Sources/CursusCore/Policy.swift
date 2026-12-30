@@ -71,7 +71,10 @@ import Foundation
             default: nil
             }
         })
-        for id in generations.sorted() { addOutcome(.deliveryBlocked, id: id) }
+        for id in generations.sorted() {
+            addOutcome(.deliveryBlocked, id: id)
+            actions.append(.manualDeliveryFailed(generation, "Copy or paste cancelled. Choose the text again in Activity."))
+        }
     }
     private func clearRecovery() {
         refuseQueuedRecoveryActions()
@@ -412,17 +415,21 @@ import Foundation
         addOutcome(.deliveryBlocked, id: expectedGeneration)
         status("Recovery destination unavailable")
     }
+    private func manualFailure(_ reason: String) {
+        status(reason)
+        actions.append(.manualDeliveryFailed(generation, reason))
+    }
     @discardableResult public func request(_ action: RecoveryAction, context value: Context, expectedDestination: Destination? = nil) -> CommitToken? {
         let recoveringGeneration = storedRecovery?.generation
         observe(value)
         expireRecovery()
         if value.secure {
             if let recoveringGeneration { addOutcome(.deliveryBlocked, id: recoveringGeneration) }
-            status("Protected destination: recovery action refused"); return nil
+            manualFailure("Protected destination: recovery action refused"); return nil
         }
-        guard let r = storedRecovery else { status("No valid recovery text"); return nil }
-        guard !isActive else { addOutcome(.deliveryBlocked, id: r.generation); status("Busy: recovery action refused"); return nil }
-        if action == .copy && !copyEnabled { addOutcome(.deliveryBlocked, id: r.generation); status("Copy is Off"); return nil }
+        guard let r = storedRecovery else { manualFailure("No valid recovery text"); return nil }
+        guard !isActive else { addOutcome(.deliveryBlocked, id: r.generation); manualFailure("Busy: recovery action refused"); return nil }
+        if action == .copy && !copyEnabled { addOutcome(.deliveryBlocked, id: r.generation); manualFailure("Copy is Off"); return nil }
         serial += 1
         let token = CommitToken(serial: serial, generation: r.generation)
         jobs[token] = Job(intent: action == .copy ? .manualCopy : .manualPaste, recovery: r, expectedDestination: expectedDestination)
@@ -475,7 +482,8 @@ import Foundation
                     job.warning = "destination classification unavailable"
                     status("Explicit Copy: destination classification unavailable")
                 }
-                effect = .clipboardWrite(token, r.text, expectedCounter: nil)
+                if let target = job.expectedDestination, !target.matchesDelivery(value.destination) { break }
+                effect = .clipboardWrite(token, r.text, expectedCounter: nil, restoreForPaste: job.expectedDestination != nil)
             }
         case .autoInsert, .manualPaste:
             if !automatic, let expected = job.expectedDestination, !expected.matchesDelivery(value.destination) {
@@ -521,9 +529,19 @@ import Foundation
             if job.intent == .autoCopy, let current = storedRecovery { enqueue(.autoInsert, current) }
             else { finishDelivery(blocked: !successful) }
         } else if !automatic {
-            if !successful { addOutcome(.deliveryBlocked, id: token.generation) }
-            let result = successful ? (lastSubmittedOutcome?.label ?? "Recovery action submitted")
-                : "Recovery action blocked; explicit Copy may be required"
+            let pasteAfterCopy = job.intent == .manualCopy && job.expectedDestination != nil
+            if !successful || (pasteAfterCopy && storedRecovery?.ownedClipboardCounter == nil) {
+                addOutcome(.deliveryBlocked, id: token.generation)
+                manualFailure(job.intent == .manualPaste || pasteAfterCopy
+                    ? "Couldn’t paste. Check the destination and try again."
+                    : "Couldn’t copy. Check the clipboard and try again.")
+                return
+            }
+            if pasteAfterCopy {
+                request(.paste, context: context, expectedDestination: job.expectedDestination)
+                return
+            }
+            let result = lastSubmittedOutcome?.label ?? "Recovery action submitted"
             status(job.warning.map { result + " — " + $0 } ?? result)
         }
     }

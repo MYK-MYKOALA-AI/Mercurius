@@ -233,3 +233,72 @@ private actor RecoveryFailureGate {
     let result = policy.commit(paste, context: Context(destination: moved, clipboardCounter: 11)) { _ in .pasteSent }
     #expect(result == .pasteKey(paste, moved))
 }
+
+@MainActor @Test func manualPasteIsBoundToItsOwnSuccessfulCopy() throws {
+    let policy = Policy(clock: RecoveryClock())
+    let field = Destination(process: "app", window: "window", element: "field", classification: .normal,
+        enabled: true, editable: true, route: .qualifiedClipboard)
+    let context = Context(destination: field, clipboardCounter: 10)
+    #expect(policy.offerRecovery("fixture", expectedGeneration: 0))
+    let copy = try #require(policy.request(.copy, context: context, expectedDestination: field))
+    _ = policy.drainActions()
+    let prepared = policy.commit(copy, context: context) { _ in .copied(attributableCounter: 11) }
+    #expect(prepared == .clipboardWrite(copy, "fixture", expectedCounter: nil, restoreForPaste: true))
+    let queued = policy.drainActions().compactMap { action -> CommitToken? in
+        if case let .commitReady(token) = action { return token }
+        return nil
+    }
+    #expect(queued.count == 1)
+    if let paste = queued.first {
+        let fresh = Context(destination: field, clipboardCounter: 11)
+        #expect(policy.commit(paste, context: fresh) { _ in .pasteSent } == .pasteKey(paste, field))
+    }
+    let failed = try #require(policy.request(.copy, context: context, expectedDestination: field))
+    _ = policy.drainActions()
+    _ = policy.commit(failed, context: context) { _ in .failed("synthetic failure") }
+    #expect(!policy.drainActions().contains { if case .commitReady = $0 { true } else { false } })
+    #expect(policy.message.contains("paste"))
+    let ordinary = try #require(policy.request(.copy, context: context))
+    _ = policy.drainActions()
+    let effect = policy.commit(ordinary, context: context) { _ in .copied(attributableCounter: 12) }
+    #expect(effect == .clipboardWrite(ordinary, "fixture", expectedCounter: nil))
+    #expect(!policy.drainActions().contains { if case .commitReady = $0 { true } else { false } })
+}
+
+@MainActor @Test func manualAdapterFailureNamesTheActionThatFailed() throws {
+    for action in [RecoveryAction.copy, .paste] {
+        let policy = Policy(clock: RecoveryClock())
+        let context = Context(destination: Destination(process: "app", window: "window", element: "field",
+            classification: .normal, enabled: true, editable: true, route: .qualifiedAX))
+        #expect(policy.offerRecovery("fixture", expectedGeneration: 0))
+        let token = try #require(policy.request(action, context: context))
+        _ = policy.commit(token, context: context) { _ in .failed("synthetic failure") }
+        #expect(policy.message.contains(action == .copy ? "Couldn’t copy" : "Couldn’t paste"))
+        #expect(policy.drainActions().contains(.manualDeliveryFailed(policy.generation, policy.message)))
+        #expect(policy.recovery?.text == "fixture")
+    }
+}
+
+@MainActor @Test func refusedManualCopyReportsFailureBeforeSubmission() {
+    let policy = Policy(clock: RecoveryClock())
+    #expect(policy.offerRecovery("fixture", expectedGeneration: 0))
+    policy.setCopyEnabled(false)
+    #expect(policy.request(.copy, context: Context(destination: nil)) == nil)
+    #expect(policy.drainActions().contains(.manualDeliveryFailed(policy.generation, "Copy is Off")))
+}
+
+@MainActor @Test func cancelledPasteDoesNotArmTheNextHistoryCopy() throws {
+    let policy = Policy(clock: RecoveryClock())
+    let field = Destination(process: "app", window: "window", element: "field", classification: .normal,
+        enabled: true, editable: true, route: .qualifiedClipboard)
+    let context = Context(destination: field)
+    #expect(policy.offerRecovery("first", expectedGeneration: 0))
+    let pending = try #require(policy.request(.copy, context: context, expectedDestination: field))
+    policy.send(.observed(Context(destination: nil, secureEventInput: true)))
+    #expect(policy.drainActions().contains { if case .manualDeliveryFailed = $0 { true } else { false } })
+    #expect(policy.commit(pending, context: context) { _ in .copied(attributableCounter: 1) } == nil)
+    #expect(policy.offerRecovery("second", expectedGeneration: policy.generation))
+    let copy = try #require(policy.request(.copy, context: context))
+    let effect = policy.commit(copy, context: context) { _ in .copied(attributableCounter: 2) }
+    #expect(effect == .clipboardWrite(copy, "second", expectedCounter: nil))
+}

@@ -483,8 +483,6 @@ import ServiceManagement
     private var deliveringGeneration: UInt64?
     private var lastFocusTookNoText = false
     private var historyGeneration: UInt64?
-    private var pasteAfterCopy = false
-    private var requestedPasteDestination: Destination?
     private let menuRequest = MenuRequestSlot()
     private var previousApp: NSRunningApplication?
     private var checkedAt: TimeInterval = 0
@@ -1220,6 +1218,10 @@ import ServiceManagement
                         healthChecks.complete(.transcription, token: token, status: .ready,
                             detail: "A recent admitted session produced text. This does not test the current selection or confirm delivery.")
                     }
+                case let .manualDeliveryFailed(id, message):
+                    if id == policy.generation, !policy.isActive, !clipOwnsPill {
+                        pill.show(.failed(message), now: ProcessInfo.processInfo.systemUptime)
+                    }
                 case let .commitReady(token): pendingDeliveries.append(token)
                 default: break
                 }
@@ -1236,10 +1238,6 @@ import ServiceManagement
     private func beginDelivery() {
         guard !quitting, deliveryTask == nil, !pendingDeliveries.isEmpty else { return }
         let token = pendingDeliveries.removeFirst()
-        // The Paste-last request belongs to this delivery only; consume it now
-        // so an early return can never turn a later Copy into a paste.
-        let wantsPaste = pasteAfterCopy, expectedPasteDestination = requestedPasteDestination
-        pasteAfterCopy = false; requestedPasteDestination = nil
         deliveryTask = Task { [weak self, destination] in
             guard let self else { return }
             deliveringGeneration = token.generation
@@ -1313,8 +1311,6 @@ import ServiceManagement
                 if !defaults.bool(forKey: "keepOnClipboard"), NativeTargets.restoresClipboard(after: target) {
                     _ = await destination.restoreClipboard()
                 }
-            case .clipboardWrite? where wantsPaste && policy.lastSubmittedOutcome == .copied:
-                _ = policy.request(.paste, context: currentContext(), expectedDestination: expectedPasteDestination)
             default: break
             }
         }
@@ -2024,11 +2020,18 @@ import ServiceManagement
                         }
                     }
                     let context = await destination.snapshot()
-                    guard !quitting, !Task.isCancelled, deliveryTask == nil, pendingDeliveries.isEmpty else { return }
+                    guard !quitting, !Task.isCancelled else { return }
+                    guard deliveryTask == nil, pendingDeliveries.isEmpty else {
+                        pill.show(.failed("Delivery busy. Try again from Activity."), now: ProcessInfo.processInfo.systemUptime)
+                        return
+                    }
                     guard let index = Self.recoveryEntryIndex(history, id: recoveredEntry.id, text: text) else {
                         pill.show(.failed("Transcript changed or expired. Use Activity to choose the current text."), now: ProcessInfo.processInfo.systemUptime); return
                     }
-                    guard policy.offerRecovery(text, expectedGeneration: startedAt, age: Date().timeIntervalSince(at)) else { return }
+                    guard policy.offerRecovery(text, expectedGeneration: startedAt, age: Date().timeIntervalSince(at)) else {
+                        pill.show(.failed("Recovery changed or expired. Choose the text again in Activity."), now: ProcessInfo.processInfo.systemUptime)
+                        return
+                    }
                     historyGeneration = policy.generation
                     bindHistoryDelivery(index, generation: policy.generation)
                     history[index].outcomes = [.recognized]
@@ -2040,13 +2043,8 @@ import ServiceManagement
                             pump(); refreshHome()
                             pill.show(.failed("Paste destination unavailable. Text remains in Activity."), now: ProcessInfo.processInfo.systemUptime); return
                         }
-                        if target.route == .qualifiedClipboard {
-                            await destination.armRestoreForNextCopy()
-                            guard policy.request(.copy, context: context) != nil else {
-                                await destination.disarmRestoreForNextCopy(); return
-                            }
-                            requestedPasteDestination = target; pasteAfterCopy = true
-                        } else { _ = policy.request(.paste, context: context, expectedDestination: target) }
+                        let action: RecoveryAction = target.route == .qualifiedClipboard ? .copy : .paste
+                        policy.request(action, context: context, expectedDestination: target)
                     } else { _ = policy.request(.copy, context: context) }
                     pump()
                 }
@@ -2092,13 +2090,17 @@ import ServiceManagement
         Task { @MainActor [weak self] in
             guard let self else { return }
             let context = await destination.snapshot()
-            guard !quitting, !Task.isCancelled, deliveryTask == nil, pendingDeliveries.isEmpty,
+            guard !quitting, !Task.isCancelled else { return }
+            guard deliveryTask == nil, pendingDeliveries.isEmpty,
                   let index = history.firstIndex(where: { $0.id == entry.id }), history[index].text == entry.text,
-                  policy.offerRecovery(entry.text, expectedGeneration: controller, age: Date().timeIntervalSince(entry.at)) else { return }
+                  policy.offerRecovery(entry.text, expectedGeneration: controller, age: Date().timeIntervalSince(entry.at)) else {
+                pill.show(.failed("Couldn’t copy. Choose the current text in Activity."), now: ProcessInfo.processInfo.systemUptime)
+                return
+            }
             historyGeneration = policy.generation
             bindHistoryDelivery(index, generation: policy.generation)
             historyOutcomes[policy.generation] = history[index].outcomes
-            if policy.request(.copy, context: context) == nil { pill.show(.failed(policy.message), now: ProcessInfo.processInfo.systemUptime) }
+            policy.request(.copy, context: context)
             pump(); refreshHome()
         }
     }
@@ -2400,8 +2402,7 @@ import ServiceManagement
                                                 controllerGeneration: policy.generation) }) ?? true else { return }
         guard deliveryTask == nil && pendingDeliveries.isEmpty, menuRequest.reserve() else { return }
         // A plain copy never takes a restore snapshot.
-        Task { [weak self, destination] in
-            await destination.disarmRestoreForNextCopy()
+        Task { [weak self] in
             guard let self else { return }
             defer { menuRequest.release() }
             guard !quitting, deliveryTask == nil, pendingDeliveries.isEmpty,
@@ -2412,22 +2413,18 @@ import ServiceManagement
     }
     // Copies, then pastes into the field focused now (the menu does not take focus).
     @objc private func pasteLast() {
-        guard deliveryTask == nil && pendingDeliveries.isEmpty, policy.recovery != nil,
+        guard !quitting, deliveryTask == nil && pendingDeliveries.isEmpty, let recovery = policy.recovery,
               menuRequest.reserve() else { return }
-        let target = currentContext().destination
-        Task { [weak self, destination] in
-            await destination.armRestoreForNextCopy()
-            guard let self else { return }
-            defer { menuRequest.release() }
-            guard !quitting, deliveryTask == nil, pendingDeliveries.isEmpty,
-                  let target, target.matchesDelivery(currentContext().destination),
-                  policy.request(.copy, context: currentContext()) != nil else {
-                await destination.disarmRestoreForNextCopy(); return
-            }
-            requestedPasteDestination = target
-            pasteAfterCopy = true
+        defer { menuRequest.release() }
+        let context = currentContext()
+        guard let target = context.destination, target.qualified, !context.secure else {
+            policy.refuseRecovery(expectedGeneration: recovery.generation, context: context)
             pump()
+            pill.show(.failed("Paste destination unavailable. Choose a text field and try again."), now: ProcessInfo.processInfo.systemUptime)
+            return
         }
+        policy.request(.copy, context: context, expectedDestination: target)
+        pump()
     }
     // false: secure input (a password field) is active, so nothing was copied.
     @discardableResult private func copyHistory(_ text: String) -> Bool {

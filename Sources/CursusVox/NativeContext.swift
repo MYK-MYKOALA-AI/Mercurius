@@ -179,10 +179,6 @@ actor NativeContext {
 
     // Off: the transcript stays on the clipboard after an automatic paste.
     func setRestoreEnabled(_ value: Bool) { restoreEnabled = value }
-    // Paste last copies explicitly, then pastes; save the clipboard for that copy too.
-    private var restoreNextCopy = false
-    func armRestoreForNextCopy() { restoreNextCopy = true }
-    func disarmRestoreForNextCopy() { restoreNextCopy = false }
     private var closed = false
     private let notificationNames = [kAXFocusedUIElementChangedNotification, kAXFocusedWindowChangedNotification]
 
@@ -354,16 +350,14 @@ actor NativeContext {
     func perform(_ effect: Effect, permit: EffectPermit) async -> EffectResult {
         guard !closed, permit.valid else { return .failed("Delivery admission canceled or expired") }
         switch effect {
-        case let .clipboardWrite(_, text, expectedCounter):
+        case let .clipboardWrite(_, text, expectedCounter, restoreForPaste):
             // Automatic copies (expected counter present) save the whole clipboard
             // first, on this worker, so it can be put back after the paste. If the
             // snapshot fails, refuse the automatic write; recovery keeps the text
             // available for an explicit Copy without destroying the prior board.
             var snapshot: ClipboardSnapshot?
             var writeCounter = expectedCounter
-            let armed = restoreNextCopy
-            restoreNextCopy = false
-            let needsSnapshot = (expectedCounter != nil || armed) && restoreEnabled
+            let needsSnapshot = (expectedCounter != nil || restoreForPaste) && restoreEnabled
             if needsSnapshot {
                 guard permit.valid, !IsSecureEventInputEnabled() else {
                     return .failed("Copy canceled or secure input enabled")
