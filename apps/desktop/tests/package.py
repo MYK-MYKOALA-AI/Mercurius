@@ -59,6 +59,7 @@ class Packaging(Fixture):
         chromium = "Redistributions in binary form must reproduce the above"
         for name, version, licence, expected in (
             ("egui", "0.38.1", "MIT OR Apache-2.0", {"Apache-2.0.txt": "Apache License"}),
+            ("egui-wgpu", "0.38.1", "MIT OR Apache-2.0", {"Apache-2.0.txt": "Apache License"}),
             ("clipboard-win", "5.5.0", "BSL-1.0", {"BSL-1.0.txt": "Boost Software License"}),
             *((name, version, "MIT OR Apache-2.0",
                {"Apache-2.0.txt": "Apache License", "LICENSE.chromium": chromium, "AUTHORS": "AccessKit",
@@ -104,6 +105,19 @@ class Packaging(Fixture):
                 self.dependency(name, version, licence)
                 self.package(success=False)
                 self.assertFalse(list(self.dist.glob("*.gz")))
+
+    def test_reports_every_unreviewed_crate_at_once(self):
+        fixture = self.app / "fixture.json"
+        metadata = json.loads(fixture.read_text())
+        for name in ("first", "second"):
+            (self.app / name).mkdir()
+            metadata["packages"].append({**metadata["packages"][0], "id": name, "name": name,
+                                         "manifest_path": f"{name}/Cargo.toml"})
+            metadata["resolve"]["nodes"][0]["deps"].append({"pkg": name, "dep_kinds": [{"kind": None}]})
+            metadata["resolve"]["nodes"].append({"id": name, "deps": []})
+        fixture.write_text(json.dumps(metadata))
+        result = self.package(success=False)
+        self.assertIn("first-1 (MIT), second-1 (MIT)", result.stdout + result.stderr)
 
     def test_reviewed_crates_match_the_lockfile(self):
         script = (self.app / "scripts/package-licenses.py").read_text()

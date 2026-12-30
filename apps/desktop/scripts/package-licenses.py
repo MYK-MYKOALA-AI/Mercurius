@@ -27,6 +27,7 @@ REVIEWED = {
     ("ecolor", "0.38.1", APACHE): EGUI,
     ("eframe", "0.38.1", APACHE): EGUI,
     ("egui", "0.38.1", APACHE): EGUI,
+    ("egui-wgpu", "0.38.1", APACHE): EGUI,
     ("egui-winit", "0.38.1", APACHE): EGUI,
     ("egui_glow", "0.38.1", APACHE): EGUI,
     ("emath", "0.38.1", APACHE): EGUI,
@@ -77,7 +78,7 @@ def main(target, output):
     ]))
     rust = output / "rust"
     rust.mkdir()
-    entries = []
+    entries, missing = [], []
     for package in runtime_packages(metadata):
         name = f"{package['name']}-{package['version']}"
         folder = Path(package["manifest_path"]).parent
@@ -91,11 +92,13 @@ def main(target, output):
         notices.update(folder / file.removeprefix("crate:") if file.startswith("crate:")
                        else source / file for file in reviewed)
         if not notices:
-            raise SystemExit(f"No reviewed licence text for {name} ({package['license']}). "
-                             "Check the dependency before packaging.")
+            missing.append(f"{name} ({package['license']})")
         for path in notices:
             required(path, target_dir)
         entries.append(f"{name}  {package['license'] or 'See included licence file'}")
+    if missing:
+        raise SystemExit("No reviewed licence text for " + ", ".join(sorted(missing)) +
+                         ". Check these dependencies before packaging.")
     if not entries:
         raise SystemExit("No Rust runtime dependencies found")
     (rust / "INDEX.txt").write_text("\n".join(sorted(entries)) + "\n", encoding="utf-8")
