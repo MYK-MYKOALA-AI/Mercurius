@@ -47,3 +47,59 @@ extension MainRunLoop {
     #expect(result.destination == nil)
     await native.close()
 }
+
+@MainActor @Test(arguments: [true, false])
+func clipboardDeliveryReadsFocusTwice(manual: Bool) async throws {
+    let target = Destination(process: "fixture", window: "window", element: "editor", classification: .normal,
+                             enabled: true, editable: true, route: .qualifiedClipboard)
+    var reads = 0
+    func read() -> Context {
+        reads += 1
+        return Context(destination: target)
+    }
+    let policy = Policy(clock: MonotonicClock())
+    let context = Context(destination: target)
+    if manual {
+        #expect(policy.offerRecovery("fixture", expectedGeneration: 0))
+        policy.request(.copy, context: context, expectedDestination: target)
+    } else {
+        #expect(policy.start(context: context))
+        let id = policy.generation
+        policy.send(.startupCompleted(id, Availability(frameworkAvailable: true, localeSupported: true,
+            assetsInstalled: true, microphone: .authorized, speech: .authorized), acquiredAdapter: true))
+        policy.stop()
+        policy.send(.final(id, "fixture"))
+    }
+    func next() throws -> CommitToken {
+        let tokens = policy.drainActions().compactMap { action -> CommitToken? in
+            if case let .commitReady(token) = action { return token }
+            return nil
+        }
+        return try #require(tokens.first)
+    }
+    let copy = try next()
+    var initial = await Application.deliveryContext(copy, policy: policy, read: read, observed: {})
+    initial.clipboardCounter = 10
+    _ = policy.commit(copy, context: initial) { _ in .copied(attributableCounter: 11) }
+    let paste = try next()
+    var fresh = await Application.deliveryContext(paste, policy: policy, read: read, observed: {})
+    #expect(fresh.clipboardCounter == nil)
+    fresh.clipboardCounter = 11
+    let action = policy.commit(paste, context: fresh) { _ in .pasteSent }
+    guard case let .pasteKey(_, admitted) = action else { Issue.record("Expected paste"); return }
+    #expect(NativeContext.matchesPasteTarget(admitted, read: read))
+    let count = reads
+    print("MEASURE focus snapshots", manual, count)
+    #expect(count == 2)
+}
+
+@Test func finalPasteReadStillRejectsMissingChangedAndSecureDestinations() {
+    let target = Destination(process: "app", window: "window", element: "field", classification: .normal,
+                             enabled: true, editable: true, route: .qualifiedClipboard)
+    var other = target
+    other.element = "different"
+    for context in [Context(destination: nil), Context(destination: other),
+                    Context(destination: target, secureEventInput: true)] {
+        #expect(!NativeContext.matchesPasteTarget(target, read: { context }))
+    }
+}

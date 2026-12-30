@@ -1235,6 +1235,14 @@ import ServiceManagement
         refresh()
         beginDelivery()
     }
+    static func deliveryContext(_ token: CommitToken, policy: Policy, read: () async -> Context,
+                                observed: () -> Void) async -> Context {
+        if let focus = policy.deliveryFocus(for: token) { return focus }
+        let focus = await read()
+        policy.send(.observed(focus))
+        observed()
+        return focus
+    }
     private func beginDelivery() {
         guard !quitting, deliveryTask == nil, !pendingDeliveries.isEmpty else { return }
         let token = pendingDeliveries.removeFirst()
@@ -1247,9 +1255,7 @@ import ServiceManagement
                 for (generation, entry) in ledger.delivered(inFlight: inFlight) { writeLog(generation, entry, failure: entry.failure) }
                 pump()
             }
-            policy.send(.observed(await destination.snapshot()))
-            pump()
-            var context = await destination.snapshot()
+            var context = await Self.deliveryContext(token, policy: policy, read: { await destination.snapshot() }, observed: pump)
             guard !quitting, !Task.isCancelled,
                   let recovery = policy.recovery, recovery.generation == token.generation else { return }
             context.secureEventInput = context.secureEventInput || IsSecureEventInputEnabled()

@@ -347,6 +347,11 @@ actor NativeContext {
         identities.removeAll(); focusedField = nil; focusedWindow = nil; ownedClipboardCounter = nil
         restoreSnapshot = nil; pasteBaseline = nil
     }
+    nonisolated static func matchesPasteTarget(_ target: Destination, read: () -> Context) -> Bool {
+        let fresh = read()
+        guard !fresh.secure, let now = fresh.destination else { return false }
+        return target.matchesDelivery(now) && now.qualified && target.route == .qualifiedClipboard
+    }
     func perform(_ effect: Effect, permit: EffectPermit) async -> EffectResult {
         guard !closed, permit.valid else { return .failed("Delivery admission canceled or expired") }
         switch effect {
@@ -406,10 +411,8 @@ actor NativeContext {
             guard let key = await MainActor.run(body: { NativePasteShortcut.currentKey() }) else {
                 return .failed("Paste keyboard layout unavailable")
             }
-            let fresh = snapshot()
             let appLevel = target.element == NativeTargets.appLevelElement
-            guard !closed, permit.valid, !fresh.secure, let now = fresh.destination, target.matchesDelivery(now),
-                  now.qualified, target.route == .qualifiedClipboard,
+            guard !closed, Self.matchesPasteTarget(target, read: snapshot), permit.valid,
                   let owned = ownedClipboardCounter, CGPreflightPostEventAccess() else {
                 return .failed("Paste destination or clipboard ownership changed")
             }

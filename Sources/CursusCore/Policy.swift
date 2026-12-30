@@ -47,7 +47,7 @@ import Foundation
         var outcomes: [Outcome] = []
     }
     private enum Intent { case autoCopy, autoInsert, manualCopy, manualPaste }
-    private struct Job { let intent: Intent; let recovery: Recovery; var warning: String? = nil; var expectedDestination: Destination? = nil }
+    private struct Job { let intent: Intent; let recovery: Recovery; var warning: String? = nil; var expectedDestination: Destination? = nil; var initialFocus: Context? = nil }
     private var session: Session?
     public init(clock: any PolicyClock) { self.clock = clock }
     public var activeGeneration: UInt64? { session?.id }
@@ -403,10 +403,13 @@ import Foundation
     public func releaseAudio(_ token: BufferToken) {
         if let bytes = buffers.removeValue(forKey: token) { queuedAudioBytes -= bytes }
     }
-    private func enqueue(_ intent: Intent, _ r: Recovery) {
+    // Only the paired insertion inherits the copy's target. A clipboard
+    // counter is never inherited, even when the destination is unchanged.
+    public func deliveryFocus(for token: CommitToken) -> Context? { jobs[token]?.initialFocus }
+    private func enqueue(_ intent: Intent, _ r: Recovery, focus: Context? = nil) {
         serial += 1
         let token = CommitToken(serial: serial, generation: r.generation)
-        jobs[token] = Job(intent: intent, recovery: r)
+        jobs[token] = Job(intent: intent, recovery: r, initialFocus: focus)
         actions.append(.commitReady(token))
     }
     public func refuseRecovery(expectedGeneration: UInt64, context value: Context) {
@@ -456,6 +459,9 @@ import Foundation
         observe(value)
         expireRecovery()
         guard var job = jobs.removeValue(forKey: token) else { return nil }
+        if job.intent == .autoCopy || job.intent == .manualCopy {
+            job.initialFocus = Context(destination: value.destination)
+        }
         let automatic = job.intent == .autoCopy || job.intent == .autoInsert
         guard let r = storedRecovery, r.generation == token.generation,
               r.receivedAt == job.recovery.receivedAt,
@@ -526,7 +532,7 @@ import Foundation
         }
         let automatic = job.intent == .autoCopy || job.intent == .autoInsert
         if automatic && session?.id == token.generation && state == .delivering {
-            if job.intent == .autoCopy, let current = storedRecovery { enqueue(.autoInsert, current) }
+            if job.intent == .autoCopy, let current = storedRecovery { enqueue(.autoInsert, current, focus: job.initialFocus) }
             else { finishDelivery(blocked: !successful) }
         } else if !automatic {
             let pasteAfterCopy = job.intent == .manualCopy && job.expectedDestination != nil
@@ -538,7 +544,9 @@ import Foundation
                 return
             }
             if pasteAfterCopy {
-                request(.paste, context: context, expectedDestination: job.expectedDestination)
+                if let next = request(.paste, context: context, expectedDestination: job.expectedDestination) {
+                    jobs[next]?.initialFocus = job.initialFocus
+                }
                 return
             }
             let result = lastSubmittedOutcome?.label ?? "Recovery action submitted"
