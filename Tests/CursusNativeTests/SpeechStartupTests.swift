@@ -47,7 +47,7 @@ private func quickHoldCapturesWhileLanguageDiscoveryIsPending(held: TimeInterval
     var inspecting = false
     let resume = AsyncStream<Void>.makeStream()
     let speech = LocalSpeech(audio: input, microphoneStatus: { .authorized }, speechStatus: { .authorized },
-        recoveryOutbox: outbox, prepareLocalSpeech: {
+        recoveryOutbox: outbox, prepareLocalSpeech: { _ in
             inspecting = true
             if result == .throwsDuringHold { throw AudioFailure.conversion }
             for await _ in resume.stream {}

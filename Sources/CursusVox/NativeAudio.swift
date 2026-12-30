@@ -256,7 +256,9 @@ enum AudioTap {
     func setPreviewTap(_ tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?) { accumulator?.setTap(tap) }
     func finish(allowInterruptedInput: Bool = false) throws -> AudioBatch {
         guard let accumulator else { throw AudioFailure.device }
-        accumulator.setTap(nil)
+        // seal() can flush a final resampler chunk. Keep the live consumer
+        // attached until the full recording includes that tail.
+        defer { accumulator.setTap(nil) }
         stopEngine()
         if !allowInterruptedInput, accumulator.error == .device { close(); throw AudioFailure.device }
         do {

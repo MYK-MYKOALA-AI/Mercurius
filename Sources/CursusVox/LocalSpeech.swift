@@ -122,21 +122,21 @@ extension NativeAudio: SpeechInput {}
     }
     var level: Float { audio.level }
     // Rough on-device text shown while the user talks; never delivered.
-    let preview = LivePreview()
+    let preview: LivePreview
     var previewEnabled = true
     private let audio: any SpeechInput
     private let microphoneStatus: @MainActor () -> Authorization
     private let speechStatus: @MainActor () -> Authorization
     private let recoveryOutbox: AudioOutbox?
-    private let prepareLocalSpeech: @MainActor () async throws -> (Availability, SpeechTranscriber?)
+    private let prepareLocalSpeech: @MainActor (Bool) async throws -> (Availability, (any LocalRecognizer)?)
     private var discoveryTask: Task<Void, Never>?
     private var startupTask: Task<Void, Never>?
     private var recognitionTask: Task<Void, Never>?
     private var cleanupTask: Task<Void, Never>?
     private var cleanupSerial: UInt64 = 0
-    private var analyzer: SpeechAnalyzer?
-    private var transcriber: SpeechTranscriber?
-    private var providerFormat: AVAudioFormat?
+    private var analyzer: (any LocalRecognizer)?
+    private var liveInput: DictationStream?
+    private var liveStarted = false
     private let cloud = CloudSpeech()
     private var selectedCloudKey: String?
     private var credentialTask: Task<Void, Never>?
@@ -160,7 +160,9 @@ extension NativeAudio: SpeechInput {}
          microphoneStatus: @escaping @MainActor () -> Authorization = LocalSpeech.systemMicrophoneStatus,
          speechStatus: @escaping @MainActor () -> Authorization = LocalSpeech.systemSpeechStatus,
          recoveryOutbox: AudioOutbox? = nil,
-         prepareLocalSpeech: @escaping @MainActor () async throws -> (Availability, SpeechTranscriber?) = LocalSpeech.systemInspection) {
+         preview: LivePreview = LivePreview(),
+         prepareLocalSpeech: @escaping @MainActor (Bool) async throws -> (Availability, (any LocalRecognizer)?) = LocalSpeech.systemRecognizer) {
+        self.preview = preview
         self.audio = audio
         self.microphoneStatus = microphoneStatus
         self.speechStatus = speechStatus
@@ -417,7 +419,11 @@ extension NativeAudio: SpeechInput {}
         default: return .denied
         }
     }
-    private static func systemInspection() async -> (Availability, SpeechTranscriber?) {
+    private static func systemRecognizer(showPreview: Bool) async -> (Availability, (any LocalRecognizer)?) {
+        let (availability, module) = await systemInspection(live: showPreview)
+        return (availability, module.map { AppleRecognizer($0, volatileResults: showPreview) })
+    }
+    private static func systemInspection(live: Bool = false) async -> (Availability, SpeechTranscriber?) {
         guard SpeechTranscriber.isAvailable else {
             return (Availability(frameworkAvailable: false, localeSupported: false,
                 assetsInstalled: false, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), nil)
@@ -426,7 +432,11 @@ extension NativeAudio: SpeechInput {}
             return (Availability(frameworkAvailable: true, localeSupported: false,
                 assetsInstalled: false, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), nil)
         }
-        let module = SpeechTranscriber(locale: locale, preset: .transcription)
+        // The progressive preset trades accuracy for latency. Ask only for
+        // tentative updates, preserving the full transcription context.
+        var preset = SpeechTranscriber.Preset.transcription
+        if live { preset.reportingOptions.insert(.volatileResults) }
+        let module = SpeechTranscriber(locale: locale, preset: preset)
         let installed = await AssetInventory.status(forModules: [module]) == .installed
         return (Availability(frameworkAvailable: true, localeSupported: true,
             assetsInstalled: installed, microphone: systemMicrophoneStatus(), speech: systemSpeechStatus()), module)
@@ -543,33 +553,33 @@ extension NativeAudio: SpeechInput {}
                 await cleanupTask?.value
                 guard valid(generation) else { return }
                 if selected == .apple {
-                    // Inspection checks installed assets without requesting a download.
-                    let (availability, inspected) = try await prepareLocalSpeech()
-                    guard valid(generation) else { return }
-                    guard availability.microphone == .authorized, availability.speech == .authorized else {
-                        fail(generation, "Permission revoked")
-                        return
-                    }
-                    guard availability.ready, let module = inspected else {
-                        throw PreparationFailure(reason: availability.explanation)
-                    }
-                    guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
-                          valid(generation) else {
-                        throw PreparationFailure(reason: "Local speech has no compatible audio format")
-                    }
-                    let analyzer = SpeechAnalyzer(modules: [module])
-                    self.analyzer = analyzer
-                    self.transcriber = module
-                    providerFormat = format
+                    let wantsPreview = captureFirst && previewEnabled && running
                     do {
-                        try await analyzer.prepareToAnalyze(in: format)
+                        try await prepareRecording(generation, preview: wantsPreview)
                     } catch {
-                        retireAnalyzer(analyzer)
-                        throw error
+                        // An optional reporting mode must not make an otherwise
+                        // usable final-only recognizer unavailable.
+                        guard wantsPreview, valid(generation), !permissionsRevoked else { throw error }
+                        liveInput?.finish()
+                        liveInput = nil
+                        audio.setPreviewTap(nil)
+                        await cleanupTask?.value
+                        guard valid(generation) else { return }
+                        try await prepareRecording(generation, preview: false)
                     }
-                    guard valid(generation) else {
-                        retireAnalyzer(analyzer)
-                        return
+                    guard valid(generation), let module = analyzer else { return }
+                    if running, let input = liveInput {
+                        do {
+                            try await module.start(input) { [weak self] text, final in
+                                guard let self, self.valid(generation), self.running, self.previewEnabled else { return }
+                                self.preview.report(text, final: final)
+                            }
+                            guard valid(generation) else { return }
+                            liveStarted = running
+                        } catch {
+                            input.finish()
+                            if valid(generation) { audio.setPreviewTap(nil) }
+                        }
                     }
                 }
                 if captureFirst { return }
@@ -591,16 +601,40 @@ extension NativeAudio: SpeechInput {}
             }
         }
     }
-    private func retireAnalyzer(_ instance: SpeechAnalyzer) {
+    private func prepareRecording(_ id: UInt64, preview: Bool) async throws {
+        let (availability, inspected) = try await prepareLocalSpeech(preview)
+        guard valid(id) else { throw CancellationError() }
+        guard availability.microphone == .authorized, availability.speech == .authorized else {
+            fail(id, "Permission revoked")
+            return
+        }
+        guard availability.ready, let instance = inspected else {
+            throw PreparationFailure(reason: availability.explanation)
+        }
+        try await prepare(instance, id: id)
+    }
+    private func prepare(_ instance: any LocalRecognizer, id: UInt64) async throws {
+        analyzer = instance
+        do { try await instance.prepare() }
+        catch {
+            retireAnalyzer(instance)
+            if error as? AudioFailure == .format {
+                throw PreparationFailure(reason: "Local speech has no compatible audio format")
+            }
+            throw error
+        }
+        if !valid(id) { retireAnalyzer(instance) }
+    }
+    private func retireAnalyzer(_ instance: any LocalRecognizer) {
         // close() may already have retired it during prepareToAnalyze.
         guard analyzer === instance else { return }
-        analyzer = nil; transcriber = nil; providerFormat = nil
+        analyzer = nil
         let previous = cleanupTask
         cleanupSerial &+= 1
         let serial = cleanupSerial
         cleanupTask = Task { [weak self] in
             await previous?.value
-            await instance.cancelAndFinishNow()
+            await instance.cancel()
             guard self?.cleanupSerial == serial else { return }
             self?.cleanupTask = nil
             self?.updated?()
@@ -609,8 +643,13 @@ extension NativeAudio: SpeechInput {}
     func capture(_ generation: UInt64) {
         guard admitted == generation else { return }
         do {
+            if recordingBackend == .apple && retention == .recoverable {
+                let input = DictationStream()
+                liveInput = input
+                audio.setPreviewTap { input.append($0, $1) }
+            }
             try audio.start(); running = true
-            if previewEnabled { audio.setPreviewTap(preview.begin()) }
+            if liveInput == nil && previewEnabled { audio.setPreviewTap(preview.begin()) }
         }
         catch { fail(generation, "Microphone capture could not start") }
     }
@@ -634,12 +673,14 @@ extension NativeAudio: SpeechInput {}
         guard admitted == generation, running else { return }
         running = false
         preview.end()
+        if liveInput == nil { audio.setPreviewTap(nil) }
         let batch: AudioBatch
         do { batch = try audio.finish(allowInterruptedInput: retention == .recoverable) }
         catch {
             fail(generation, "Audio capture could not be finalized; no transcript was produced")
             return
         }
+        liveInput?.finish()
         if batch.durationLimitReached { event?(.captureLimitReached(generation)) }
         let selected = recordingBackend
         let stoppedAt = ProcessInfo.processInfo.systemUptime
@@ -739,31 +780,25 @@ extension NativeAudio: SpeechInput {}
     }
     private func recognizeAppleOnDemand(_ source: AudioBatch, id: UInt64, inspected: SpeechTranscriber?) async throws -> String {
         if analyzer == nil {
-            guard valid(id), let module = inspected,
-                  let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [module]),
-                  valid(id) else { throw CancellationError() }
-            let analyzer = SpeechAnalyzer(modules: [module])
-            self.analyzer = analyzer; transcriber = module; providerFormat = format
-            do {
-                try await analyzer.prepareToAnalyze(in: format)
-            } catch {
-                retireAnalyzer(analyzer)
-                throw error
-            }
-            guard valid(id) else {
-                retireAnalyzer(analyzer)
-                throw CancellationError()
-            }
+            guard valid(id), let inspected else { throw CancellationError() }
+            try await prepare(AppleRecognizer(inspected), id: id)
         }
         return try await recognizeApple(source, id: id)
     }
     private func recognizeApple(_ source: AudioBatch, id: UInt64) async throws -> String {
-        guard valid(id), let analyzer, let transcriber, let providerFormat else { throw CancellationError() }
+        guard valid(id), let analyzer else { throw CancellationError() }
         var attempt = UsageEvent(recordingID: cleanupContext.recordingID, provider: "apple-local", model: "apple-speech", operation: .speech, charge: 0)
         usage?(attempt)
         defer { if attempt.outcome == .interrupted { attempt.outcome = Task.isCancelled ? .cancelled : .failed }; usage?(attempt) }
-        let text = try await BatchSpeechRecognition.transcribe(source, analyzer: analyzer,
-            transcriber: transcriber, format: providerFormat)
+        if let input = liveInput, liveStarted, input.covers(source.frames),
+           let text = try? await analyzer.finish(), valid(id), input.drained(source.frames),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            attempt.outcome = .succeeded
+            return text
+        }
+        guard valid(id) else { throw CancellationError() }
+        liveInput = nil
+        let text = try await analyzer.transcribe(source)
         guard valid(id) else { throw CancellationError() }
         attempt.outcome = .succeeded
         return text
@@ -851,6 +886,9 @@ extension NativeAudio: SpeechInput {}
             backupScribeRead?.cancel(); backupScribeRead = nil; backupScribeKey = nil
         }
         preparationFailure = nil
+        liveInput?.finish()
+        liveInput = nil
+        liveStarted = false
         pendingAudio = nil
         running = false
         preview.end()
@@ -864,7 +902,7 @@ extension NativeAudio: SpeechInput {}
         if let analyzer {
             retireAnalyzer(analyzer)
         }
-        analyzer = nil; transcriber = nil; providerFormat = nil
+        analyzer = nil
     }
     func shutdown() {
         stopped = true

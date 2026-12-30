@@ -7,7 +7,7 @@ import ObjectiveC
 // preview is never pasted, logged or kept: on release the selected engine's text
 // replaces it. Without on-device speech (no permission or no installed model)
 // there is simply no preview.
-@MainActor final class LivePreview {
+@MainActor class LivePreview {
     enum Unavailable: Equatable {
         case permission, localRecognizer, recognition
         var message: String {
@@ -39,6 +39,18 @@ import ObjectiveC
     nonisolated static let queueLimit = 1000
 
     var isEmpty: Bool { settled.isEmpty && volatile.isEmpty }
+
+    func report(_ text: String, final: Bool) {
+        let words = text.trimmingCharacters(in: .whitespaces)
+        if final {
+            let joined = settled.isEmpty || words.isEmpty ? settled + words : settled + " " + words
+            settled = String(joined.suffix(Self.characterLimit))
+            volatile = ""
+        } else {
+            volatile = String(words.suffix(Self.characterLimit))
+        }
+        changed?()
+    }
 
     // Returns the audio tap at once so no opening words are missed; the
     // recogniser catches up on the buffered audio once it is ready.
@@ -112,14 +124,7 @@ import ObjectiveC
             do {
                 for try await result in module.results {
                     guard let self, id == session else { return }
-                    let words = String(result.text.characters).trimmingCharacters(in: .whitespaces)
-                    if result.isFinal {
-                        let joined = settled.isEmpty || words.isEmpty ? settled + words : settled + " " + words
-                        settled = String(joined.suffix(Self.characterLimit)); volatile = ""
-                    } else {
-                        volatile = String(words.suffix(Self.characterLimit))
-                    }
-                    changed?()
+                    report(String(result.text.characters), final: result.isFinal)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
