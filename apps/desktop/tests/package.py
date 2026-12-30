@@ -32,8 +32,10 @@ class Packaging(unittest.TestCase):
             stub.write_text("#!/bin/sh\n" + command + "\n")
             stub.chmod(0o755)
         (self.app / "fixture.json").write_text(
-            '{"packages":[{"name":"example","version":"1","source":"registry",'
-            '"license":"MIT","manifest_path":"example/Cargo.toml"}]}'
+            '{"packages":[{"id":"example","name":"example","version":"1","source":"registry",'
+            '"license":"MIT","license_file":null,"targets":[{"kind":["lib"]}],'
+            '"manifest_path":"example/Cargo.toml"}],"resolve":{"root":"example",'
+            '"nodes":[{"id":"example","deps":[]}]}}'
         )
         (self.app / "example").mkdir()
         (self.app / "example/LICENSE").write_text("Example MIT text")

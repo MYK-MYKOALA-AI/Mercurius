@@ -18,8 +18,13 @@ rm -rf "${out:?}"
 mkdir -p "$out"
 for file in "${files[@]}"; do cp "target/$target/release/$file" "$out/"; done
 cp README.md ../../LICENSE "$out/"
+python3 scripts/package-licenses.py "$target" "$out/licenses"
 if [ "${1:-}" = windows ]; then
-    (cd dist && zip -qr "$name.zip" "$name")
+    # Updating a zip in place keeps obsolete entries from older builds.
+    tmp=$(mktemp -d dist/package.XXXXXXXX)
+    trap 'rm -rf "${tmp:?}"' EXIT
+    (cd dist && zip -qr "${tmp#dist/}/new.zip" "$name")
+    mv "$tmp/new.zip" "dist/$name.zip"
 else
     tar -C dist -czf "dist/$name.tar.gz" "$name"
 fi
