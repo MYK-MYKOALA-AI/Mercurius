@@ -91,33 +91,38 @@ fn listen(events: &Sender<Event>, ready: &Sender<()>, held: &ShortcutState) {
         runtime().and_then(|r| {
             let result = r.block_on(portal_shortcuts(events, ready, bound, held));
             held.release(u8::MAX);
-            // Do not repeatedly ask for permission after an explicit refusal.
-            match result {
-                Err(ashpd::Error::Response(_)) => Ok(()),
-                other => other.map_err(|e| e.to_string()),
-            }
+            result.map_err(|e| e.to_string())
         })
     });
 }
 
-fn supervise(events: &Sender<Event>, mut session: impl FnMut(&mut bool) -> Result<(), String>) {
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Missing,
+    Binding,
+    Bound,
+}
+
+fn supervise(events: &Sender<Event>, mut session: impl FnMut(&mut State) -> Result<(), String>) {
     let mut reconnecting = false;
     loop {
-        let mut bound = false;
-        let result = session(&mut bound);
-        if !bound && result.is_ok() {
-            return;
-        }
-        // Initial absence is already reported through Connection::limits. Only a
-        // previously bound session can interrupt dictation.
-        if bound {
-            let why = result.err().unwrap_or_else(|| "The shortcut service stopped.".into());
-            if events.send(Event::ShortcutLost(why)).is_err() {
+        let mut state = State::Missing;
+        let result = session(&mut state);
+        match state {
+            State::Missing if !reconnecting || result.is_ok() => return,
+            State::Missing => {}
+            State::Binding => {
+                // Never reopen a permission prompt after the user declines it.
+                let why = "Shortcut unavailable. Allow it in Settings or bind mercurius toggle.";
+                _ = events.send(Event::ShortcutLost(why.into()));
                 return;
             }
-        }
-        if !bound && !reconnecting {
-            return;
+            State::Bound => {
+                let why = result.err().unwrap_or_else(|| "The shortcut service stopped.".into());
+                if events.send(Event::ShortcutLost(why)).is_err() {
+                    return;
+                }
+            }
         }
         reconnecting = true;
         thread::sleep(Duration::from_secs(2));
@@ -127,7 +132,7 @@ fn supervise(events: &Sender<Event>, mut session: impl FnMut(&mut bool) -> Resul
 async fn portal_shortcuts(
     events: &Sender<Event>,
     ready: &Sender<()>,
-    bound: &mut bool,
+    bound: &mut State,
     held: &ShortcutState,
 ) -> ashpd::Result<()> {
     let bus = ashpd::zbus::Connection::session().await?;
@@ -140,9 +145,10 @@ async fn portal_shortcuts(
     )
     .await?;
     let mut owners = Box::pin(service.receive_owner_changed().await?).fuse();
-    let session = portal.create_session(Default::default()).await?;
+    *bound = State::Binding;
     // The desktop may now ask the user, which can take as long as it likes.
     let reconnecting = ready.send(()).is_err();
+    let session = portal.create_session(Default::default()).await?;
     let wanted = [
         NewShortcut::new(HOLD, "Hold to dictate").preferred_trigger("CTRL+ALT+space"),
         NewShortcut::new(HANDS_FREE, "Start or finish hands-free dictation")
@@ -152,7 +158,7 @@ async fn portal_shortcuts(
     let mut pressed = Box::pin(portal.receive_activated().await?).fuse();
     let mut released = Box::pin(portal.receive_deactivated().await?).fuse();
     portal.bind_shortcuts(&session, &wanted, None, Default::default()).await?.response()?;
-    *bound = true;
+    *bound = State::Bound;
     if reconnecting {
         _ = events.send(Event::ShortcutRestored);
     }
@@ -186,7 +192,7 @@ async fn portal_shortcuts(
             },
         };
         if events.send(event).is_err() {
-            *bound = false;
+            *bound = State::Missing;
             return Ok(());
         }
     }
@@ -420,7 +426,7 @@ fn closed_shortcut_session_reports_loss_and_reconnects() {
     let mut attempts = 0;
     supervise(&events, |bound| {
         attempts += 1;
-        *bound = attempts == 1;
+        *bound = if attempts == 1 { State::Bound } else { State::Missing };
         Ok(())
     });
     assert!(matches!(inbox.try_recv(), Ok(Event::ShortcutLost(_))));
@@ -430,7 +436,10 @@ fn closed_shortcut_session_reports_loss_and_reconnects() {
 #[test]
 fn present_portal_reports_binding_refusal() {
     let (events, inbox) = channel();
-    supervise(&events, |_| Err("permission refused".into()));
+    supervise(&events, |state| {
+        *state = State::Binding;
+        Err("permission refused".into())
+    });
     let lost = matches!(inbox.try_recv(), Ok(Event::ShortcutLost(msg)) if msg.contains("toggle"));
     assert!(lost);
 }
