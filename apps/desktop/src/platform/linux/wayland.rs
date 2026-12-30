@@ -176,6 +176,16 @@ async fn portal_shortcuts(
     }
 }
 
+fn release_delay(_elapsed: Duration) -> Duration {
+    Duration::from_millis(100)
+}
+
+#[test]
+fn transcription_counts_towards_release_delay() {
+    assert_eq!(release_delay(Duration::from_secs(1)), Duration::ZERO);
+    assert_eq!(release_delay(Duration::from_millis(80)), Duration::from_millis(20));
+}
+
 enum Writer {
     Wayland,
     X11(Clipboard),
@@ -208,7 +218,7 @@ impl Desktop for Wayland {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(release_delay(Duration::ZERO));
         if cancelled() {
             return Ok(Delivery::Copied("Cancelled.".into()));
         }
