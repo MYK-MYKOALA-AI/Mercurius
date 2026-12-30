@@ -1,9 +1,4 @@
 use super::{Event, Key, Keys, ModMask, SPACE, Shortcut};
-use x11rb::{
-    errors::ReplyError,
-    protocol::xproto::{ConnectionExt as _, GrabMode},
-    wrapper::ConnectionExt as _,
-};
 use crate::{
     platform::{Desktop, PasteGuard, Text, linux::X11, linux::clipboard::Clipboard},
     policy::{Action, Delivery, Policy},
@@ -13,6 +8,11 @@ use std::{
     sync::{Arc, Mutex, mpsc::channel},
     thread,
     time::{Duration, Instant},
+};
+use x11rb::{
+    errors::ReplyError,
+    protocol::xproto::{ConnectionExt as _, GrabMode},
+    wrapper::ConnectionExt as _,
 };
 
 fn key(args: &[&str]) {
