@@ -106,7 +106,7 @@ impl Window {
                 ctx.request_repaint();
             });
             // The running app is told by touching the settings it watches.
-            let result = result.and_then(|()| Settings::load()?.save());
+            let result = result.and_then(|()| Settings::downloaded());
             *download.lock().unwrap() = result.err().map(|why| (model.id, Download::Failed(why)));
             ctx.request_repaint();
         });
@@ -121,9 +121,9 @@ fn save_changes(
     if current == saved {
         return Ok(());
     }
-    let result = write(current);
+    write(current)?;
     *saved = current.clone();
-    result
+    Ok(())
 }
 
 #[test]
@@ -197,6 +197,13 @@ impl eframe::App for Window {
                 }
             });
         });
+        let had_problem = self.problem.is_some();
         self.save();
+        if had_problem != self.problem.is_some() {
+            ui.ctx().request_repaint();
+        }
+        if self.problem.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        }
     }
 }

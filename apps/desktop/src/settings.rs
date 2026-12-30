@@ -50,13 +50,18 @@ impl Settings {
         let path = path();
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         let write = || {
-            fs::create_dir_all(path.parent().unwrap_or(&path))?;
-            // Replaced in one step, so the running app never reads half a file.
-            let draft = path.with_extension("toml.new");
-            fs::write(&draft, text)?;
-            fs::rename(draft, &path)
+            let parent = path.parent().unwrap_or(&path);
+            fs::create_dir_all(parent)?;
+            let draft = tempfile::NamedTempFile::new_in(parent)?;
+            fs::write(draft.path(), text)?;
+            draft.persist(&path).map(|_| ()).map_err(|e| e.error)
         };
         write().map_err(|e| format!("Settings can't be saved: {e}"))
+    }
+
+    /// Signal a download without writing a potentially stale copy of the settings.
+    pub fn downloaded() -> Result<(), String> {
+        notify(&path()).map_err(|e| format!("Settings can't be notified: {e}"))
     }
 
     pub fn vocabulary(&self) -> Vocabulary {
@@ -64,9 +69,26 @@ impl Settings {
     }
 }
 
+fn notify(path: &std::path::Path) -> io::Result<()> {
+    fs::create_dir_all(path.parent().unwrap_or(path))?;
+    let file = fs::File::options().write(true).create(true).truncate(false).open(path)?;
+    file.set_modified(std::time::SystemTime::now())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_notification_preserves_newer_edits() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("settings.toml");
+        notify(&file).unwrap();
+        let edit = "microphone = 'USB'";
+        fs::write(&file, edit).unwrap();
+        notify(&file).unwrap();
+        assert_eq!(fs::read_to_string(file).unwrap(), edit);
+    }
 
     #[test]
     fn survives_a_round_trip_and_fills_gaps() {
