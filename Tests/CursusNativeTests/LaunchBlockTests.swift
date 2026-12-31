@@ -23,6 +23,11 @@ import Testing
     }
 }
 
+@Test func anAppWithoutAProcessIsNotAnotherCopy() {
+    let me = LaunchBlock.Copy(launched: .now, pid: 20)
+    #expect(LaunchBlock.earlier([.init(launched: nil, pid: -1), .init(launched: nil, pid: 0)], than: me).isEmpty)
+}
+
 @Test func aCopyThatIsQuittingDoesNotBlockItsReplacement() {
     var checks = 0
     #expect(!LaunchBlock.stays([7], alive: { _ in checks += 1; return checks < 10 }, wait: {}))

@@ -14,9 +14,10 @@ enum LaunchBlock: Equatable {
         readOnly && !path.hasPrefix("/Applications/")
     }
     // Two copies starting together at login agree on which came first, so exactly one stays.
+    // An app without a process reports -1, and kill(-1, 0) asks about every process at once.
     static func earlier(_ copies: [Copy], than me: Copy) -> [pid_t] {
         func order(_ copy: Copy) -> (Date, pid_t) { (copy.launched ?? .distantPast, copy.pid) }
-        return copies.filter { order($0) < order(me) }.map(\.pid)
+        return copies.filter { $0.pid > 0 && order($0) < order(me) }.map(\.pid)
     }
     // After a permission change macOS opens the new copy while the old one is still saving and quitting.
     static func stays(_ pids: [pid_t], tries: Int = 30, alive: (pid_t) -> Bool = { kill($0, 0) == 0 },
@@ -34,7 +35,7 @@ enum LaunchBlock: Equatable {
         if mustMove(path: bundle.path, readOnly: volume?.volumeIsReadOnly == true) { return .notInstalled }
         let me = NSRunningApplication.current
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.current.id)
-            .filter { $0.processIdentifier != me.processIdentifier }
+            .filter { $0.processIdentifier != me.processIdentifier && !$0.isTerminated }
             .map { Copy(launched: $0.launchDate, pid: $0.processIdentifier) }
         let first = earlier(others, than: Copy(launched: me.launchDate, pid: me.processIdentifier))
         return stays(first) ? .otherCopy : nil
@@ -63,6 +64,7 @@ enum LaunchBlock: Equatable {
         alert.messageText = message.title
         alert.informativeText = message.text
         alert.addButton(withTitle: "Quit")
+        alert.layout()
         alert.window.level = .floating
         NSApp.activate()
         alert.window.orderFrontRegardless()

@@ -421,7 +421,8 @@ class BuildBoundary(unittest.TestCase):
             log = Path(env['FIXTURE_LOG']).read_text()
             order = ['strip strip -S', '--options runtime --timestamp --entitlements Resources/Mercurius.entitlements',
                      'upload.zip --key', 'stapler staple -q', 'Mercurius.app\n', 'hdiutil create', 'codesign --sign Fixture identity --timestamp',
-                     'Mercurius-1.2.3.dmg --key', 'stapler staple -q', 'Mercurius-1.2.3.dmg\n', 'spctl --assess --type execute', 'spctl --assess --type open']
+                     'Mercurius-1.2.3.dmg --key', 'stapler staple -q', 'Mercurius-1.2.3.dmg\n', 'codesign --verify --strict', 'stapler validate -q', 'stapler validate -q',
+                     'spctl --assess --type execute', 'spctl --assess --type open']
             at = 0
             for step in order:
                 self.assertIn(step, log[at:])
