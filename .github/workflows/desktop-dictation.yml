@@ -41,6 +41,7 @@ jobs:
         run: |
           git rev-parse HEAD
           lscpu | grep -E 'Model name|^CPU\(s\)'
+          if grep -qw amx_tile /proc/cpuinfo; then echo 'AMX: yes'; else echo 'AMX: no'; fi
           input=$RUNNER_TEMP/input
           mkdir "$input"
           git archive --format=tar.gz --output="$input/source.tar.gz" HEAD -- \
