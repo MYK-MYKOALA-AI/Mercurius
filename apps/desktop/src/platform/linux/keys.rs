@@ -322,19 +322,40 @@ impl Shared {
         }
     }
 
-    /// Takes a key away from the app in front, or gives it back. If another program has
-    /// it already, that program keeps it and the shortcut still works.
+    /// Takes a key away from the app in front, or gives it back. Many desktops own Alt+Space,
+    /// and X11 refuses a grab for any modifier when another program has even one of them. So
+    /// ask for each combination with Ctrl, which both shortcuts hold. Where another program has
+    /// one, that program keeps it and the shortcut still works.
     fn grab(&self, keysym: u32, on: bool) {
         let Some(code) = self.layout.lock().unwrap().code(keysym) else { return };
-        let (root, any) = (self.root, ModMask::ANY);
-        let sent = if on {
+        if on {
             let mode = GrabMode::ASYNC;
-            self.conn.grab_key(false, root, any, code, mode, mode).map(|c| c.ignore_error())
+            for held in ctrl_combinations() {
+                let sent = self.conn.grab_key(false, self.root, held, code, mode, mode);
+                _ = sent.map(|request| request.ignore_error());
+            }
         } else {
-            self.conn.ungrab_key(code, root, any).map(|c| c.ignore_error())
-        };
-        _ = sent.and_then(|()| self.conn.flush());
+            let sent = self.conn.ungrab_key(code, self.root, ModMask::ANY);
+            _ = sent.map(|request| request.ignore_error());
+        }
+        _ = self.conn.flush();
     }
+}
+
+/// Ctrl alone and with every mix of the other seven modifiers, Caps Lock and Num Lock included.
+fn ctrl_combinations() -> impl Iterator<Item = ModMask> {
+    let ctrl = u16::from(ModMask::CONTROL);
+    (0..=0xff).filter(move |held| held & ctrl != 0).map(ModMask::from)
+}
+
+#[test]
+fn space_is_taken_with_ctrl_and_never_with_alt_alone() {
+    let all: Vec<u16> = ctrl_combinations().map(u16::from).collect();
+    let (ctrl, alt, lock) = (ModMask::CONTROL, ModMask::M1, ModMask::LOCK);
+    assert_eq!(all.len(), 128);
+    assert!(all.contains(&ctrl.into()));
+    assert!(all.contains(&(ctrl | alt | lock).into()));
+    assert!(!all.contains(&alt.into()));
 }
 
 #[test]
