@@ -372,6 +372,111 @@ class BuildBoundary(unittest.TestCase):
                 self.assertFalse((home / '.Trash').exists())
                 self.assertFalse(list((home / 'Applications').glob('.Mercurius-install*')))
 
+    def release_fixture(self, parent):
+        root, env = self.fixture(parent)
+        shutil.copyfile(REPO / 'scripts/release-mac.sh', root / 'scripts/release-mac.sh')
+        shutil.copyfile(REPO / 'Resources/Mercurius.entitlements', root / 'Resources/Mercurius.entitlements')
+        (root / 'Resources/Info.plist').write_bytes(plistlib.dumps({
+            'CFBundleIdentifier': 'au.com.mykoala.mercurius', 'CFBundleShortVersionString': '1.2.3'}))
+        subprocess.run(['git', 'init', '-q', str(root)], check=True)
+        subprocess.run(['git', 'add', '.'], cwd=root, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                        'commit', '-qm', 'fixture'], cwd=root, check=True)
+        tools = parent / 'tools'
+        for name, text in {
+            'xcrun': 'case "$*" in\n'
+                     '*--show-bin-path*) printf "%s\\n" "$FIXTURE_BIN";;\n'
+                     'strip*) printf "strip %s\\n" "$*" >> "$FIXTURE_LOG";;\n'
+                     'notarytool*) printf "%s\\n" "$*" >> "$FIXTURE_LOG"\n'
+                     '  case "$3" in *.zip) verdict=$FIXTURE_ZIP;; *) verdict=$FIXTURE_DMG;; esac\n'
+                     '  [ "$verdict" != silent ] || exit 1\n'
+                     '  printf \'{"id":"fixture-id","status":"%s"}\' "$verdict";;\n'
+                     'stapler*) printf "%s\\n" "$*" >> "$FIXTURE_LOG";;\nesac\n',
+            'codesign': 'printf "codesign %s\\n" "$*" >> "$FIXTURE_LOG"\n'
+                        'case "$*" in --display*) printf "%s\\n" "$FIXTURE_SIGNATURE" >&2;; esac\n',
+            'hdiutil': 'printf "hdiutil %s\\n" "$*" >> "$FIXTURE_LOG"\nfor last; do :; done\n'
+                       'printf image > "$last"\n',
+            'spctl': 'printf "spctl %s\\n" "$*" >> "$FIXTURE_LOG"\n[ -z "${FIXTURE_GATEKEEPER:-}" ] || exit 3\n',
+            'plutil': 'exec /usr/bin/plutil "$@"\n',
+        }.items():
+            (tools / name).write_text('#!/bin/sh\n' + text)
+            (tools / name).chmod(0o755)
+        (root / 'Resources/PrivacyInfo.xcprivacy').write_bytes(plistlib.dumps({}))
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                        'commit', '-qam', 'privacy'], cwd=root, check=True)
+        key = parent / 'fixture-key'
+        key.write_text('not a key')
+        env.update(FIXTURE_ZIP='Accepted', FIXTURE_DMG='Accepted', MERCURIUS_NOTARY_KEY=str(key),
+                   MERCURIUS_NOTARY_KEY_ID='FIXTUREID', MERCURIUS_NOTARY_ISSUER='fixture-issuer',
+                   FIXTURE_SIGNATURE='flags=0x10000(runtime)\nAuthority=Developer ID Application: Fixture')
+        return root, env
+
+    def test_release_notarises_the_app_then_the_disk_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, env = self.release_fixture(Path(directory))
+            result = subprocess.run(['sh', 'scripts/release-mac.sh'], cwd=root, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            log = Path(env['FIXTURE_LOG']).read_text()
+            order = ['strip strip -S', '--options runtime --timestamp --entitlements Resources/Mercurius.entitlements',
+                     'upload.zip --key', 'stapler staple -q', 'hdiutil create', 'codesign --sign Fixture identity --timestamp',
+                     'Mercurius-1.2.3.dmg --key', 'stapler staple -q', 'spctl --assess --type execute', 'spctl --assess --type open']
+            at = 0
+            for step in order:
+                self.assertIn(step, log[at:])
+                at = log.index(step, at) + len(step)
+            built = next((root / 'dist').iterdir())
+            self.assertEqual(sorted(p.name for p in built.iterdir()), ['Mercurius-1.2.3.dmg', 'Mercurius.app'])
+            self.assertIn('Nothing was published', result.stdout)
+
+    def test_release_stops_before_a_download_that_other_macs_refuse(self):
+        cases = {'dirty': 'must match one commit', 'no-key': 'key file is missing', 'development': 'Developer ID Application',
+                 'no-runtime': 'hardened runtime', 'app-refused': 'did not accept upload.zip: Invalid',
+                 'no-answer': 'did not accept upload.zip: no answer', 'image-refused': 'did not accept Mercurius-1.2.3.dmg: Invalid',
+                 'gatekeeper': '', 'private-path': 'private folder'}
+        for case, expected in cases.items():
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root, env = self.release_fixture(Path(directory))
+                if case == 'dirty':
+                    (root / 'extra').write_text('uncommitted')
+                elif case == 'no-key':
+                    Path(env['MERCURIUS_NOTARY_KEY']).unlink()
+                elif case == 'development':
+                    env['FIXTURE_SIGNATURE'] = 'flags=0x10000(runtime)\nAuthority=Apple Development: Fixture'
+                elif case == 'no-runtime':
+                    env['FIXTURE_SIGNATURE'] = 'flags=0x0(none)\nAuthority=Developer ID Application: Fixture'
+                elif case == 'app-refused':
+                    env['FIXTURE_ZIP'] = 'Invalid'
+                elif case == 'no-answer':
+                    env['FIXTURE_ZIP'] = 'silent'
+                elif case == 'image-refused':
+                    env['FIXTURE_DMG'] = 'Invalid'
+                elif case == 'gatekeeper':
+                    env['FIXTURE_GATEKEEPER'] = '1'
+                elif case == 'private-path':
+                    (Path(env['FIXTURE_BIN']) / 'CursusVox').write_bytes(b'\x00/Users' + b'/fixture/build\x00')
+                result = subprocess.run(['sh', 'scripts/release-mac.sh'], cwd=root, env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn('Built from', result.stdout)
+                log = Path(env['FIXTURE_LOG']).read_text() if Path(env['FIXTURE_LOG']).exists() else ''
+                if case in ['dirty', 'no-key', 'development', 'no-runtime', 'private-path']:
+                    self.assertNotIn('notarytool', log)
+                if case in ['app-refused', 'no-answer']:
+                    self.assertNotIn('hdiutil', log)
+
+    def test_ordinary_builds_keep_their_signing_and_beta_is_never_released(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, env = self.release_fixture(Path(directory))
+            subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env=env, check=True, capture_output=True)
+            log = Path(env['FIXTURE_LOG']).read_text()
+            self.assertNotIn('runtime', log)
+            self.assertNotIn('strip', log)
+            for change in [{'MERCURIUS_RELEASE': '1', 'MERCURIUS_CHANNEL': 'beta'}, {'MERCURIUS_RELEASE': 'yes'}]:
+                result = subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env={**env, **change},
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertRegex(result.stderr, 'stable channel|must be 0 or 1')
+
 
 if __name__ == '__main__':
     unittest.main()
