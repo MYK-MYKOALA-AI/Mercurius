@@ -8,19 +8,21 @@
 
 ## Install
 
-[Download the source ZIP](https://github.com/MYK-MYKOALA-AI/Mercurius/archive/refs/heads/main.zip) from the [GitHub repository](https://github.com/MYK-MYKOALA-AI/Mercurius) and extract it. Open Terminal or PowerShell in the folder containing this README. Review the installer first, then copy the command for your system. This is a source release. No ready-to-run download is available.
-
-Have a [verified Windows or Linux package](apps/desktop/README.md#install-from-a-package)? Check the SHA-256 against the maintainer’s separate checksum before extracting. Stop if it’s missing or different. Use the shorter package instructions. Windows and Linux use a downloaded speech model and lack the Mac popup, password-field checks and clipping. **Avoid dictating secrets.**
-
 ### Mac
 
-Apple Silicon, macOS 26+, Xcode with Swift 6.2+ and an Apple Development or Developer ID Application identity.
-Quit Mercurius before installing. This replaces the existing app with the same name in `~/Applications`.
-For a separate copy, see [Mac setup](#mac-setup).
+[**Download Mercurius for Mac**](https://github.com/MYK-MYKOALA-AI/Mercurius/releases/latest/download/Mercurius.dmg) (5 MB). You need Apple Silicon and macOS 26 or later.
 
-```sh
-sh scripts/install.sh
-```
+1. Open the download and drag Mercurius onto **Applications**.
+2. Open Mercurius from Applications. Choose **Open** when macOS asks. The app is signed and checked by Apple.
+3. Follow [First dictation](#first-dictation), then hold **Fn** in an editor.
+
+Prefer to build it yourself, or built it before? See [Mac setup](#mac-setup).
+
+### Windows and Linux
+
+These are experimental and built from source. [Download the source ZIP](https://github.com/MYK-MYKOALA-AI/Mercurius/archive/refs/heads/main.zip) from the [GitHub repository](https://github.com/MYK-MYKOALA-AI/Mercurius) and extract it. Open Terminal or PowerShell in the folder containing this README. Review the installer first, then copy the command for your system.
+
+Have a [verified Windows or Linux package](apps/desktop/README.md#install-from-a-package)? Check the SHA-256 against the maintainer’s separate checksum before extracting. Stop if it’s missing or different. Use the shorter package instructions. Windows and Linux use a downloaded speech model and lack the Mac popup, password-field checks and clipping. **Avoid dictating secrets.**
 
 ### Windows
 
@@ -44,8 +46,8 @@ python3 apps/desktop/scripts/install.py
 
 ### First launch
 
-**Mac** opens `~/Applications/Mercurius.app`. Follow [Mac setup](#mac-setup)
-and hold **Fn** in an editor. Apple may need to download your speech language.
+**Mac** asks for each permission in turn. Follow [First dictation](#first-dictation).
+Apple may need to download your speech language.
 
 **Linux** installs under `~/.local/opt/mercurius`. Start it with `~/.local/bin/mercurius`.
 **Windows** installs under `%LOCALAPPDATA%\Programs\Mercurius`. Open **Mercurius**
@@ -54,8 +56,9 @@ Build dependencies and model downloads need internet access. Dictation stays on
 your computer. Hold **Ctrl + Alt** on X11 or Windows. See the
 [Wayland shortcuts, package installs and platform limits](apps/desktop/README.md).
 
-**Update or retry** by quitting the app and repeating your command from a fresh
-trusted snapshot. Keep the same Mac signing identity and channel.
+**Update** a Mac download by quitting Mercurius, downloading it again and replacing the
+copy in Applications. It doesn’t update itself. For a source build, quit the app and
+repeat your command from a fresh trusted snapshot.
 See [Mac updates](#update-an-existing-install) or
 [Linux and Windows updates and removal](apps/desktop/README.md#update-retry-or-uninstall).
 
@@ -89,6 +92,10 @@ The public app uses bundle ID `au.com.mykoala.mercurius`. Internal Swift target 
 
 ## Mac setup
 
+This section builds Mercurius from source. Most people only need the [download](#mac).
+
+Use one copy at a time. When you move from a source build to the download, quit the old copy and move `~/Applications/Mercurius.app` to the Trash. If the shortcut or pasting then stops working, remove Mercurius from **Accessibility** and **Input Monitoring** in System Settings and allow it again.
+
 You need an Apple Silicon Mac running macOS 26 or later, Xcode with Swift 6.2 or later and a valid Apple Development or Developer ID Application signing identity. Open Xcode once to finish setup. To create a development identity, go to **Xcode → Settings → Accounts**, add your Apple Account and choose **Manage Certificates → + → Apple Development**. If you already have a suitable identity, reuse it.
 
 Read [the installer](scripts/install.sh) before running the command below. It builds and signs Mercurius locally, verifies the staged copy, installs it in `~/Applications/Mercurius.app` and opens it. Set `MERCURIUS_NO_OPEN=1` to skip launching. Set `MERCURIUS_CHANNEL=beta` to install **Mercurius Beta** instead, a separate app with its own settings and permissions. Quit one before using the other because both listen for the same shortcut.
@@ -117,7 +124,7 @@ sh scripts/install.sh
 
 The installer checks for a running installed copy before the build and again before replacement. If the swap fails, it attempts to restore the previous app. After a successful swap it moves the previous app to the Trash. Keep that copy until you have tested the update.
 
-To uninstall on Mac, quit the app and move just `~/Applications/Mercurius.app` (or the separate `Mercurius Beta.app`) to the Trash. This leaves your settings and saved notes alone.
+To uninstall on Mac, quit the app and move just `Mercurius.app` to the Trash. The download lives in Applications. A source build lives in `~/Applications`, beside any separate `Mercurius Beta.app`. This leaves your settings and saved notes alone.
 
 ## Build from source
 
@@ -140,7 +147,7 @@ Set `MERCURIUS_SIGNING_IDENTITY` to your own identity, then run the build script
 sh scripts/build-app.sh
 ```
 
-The script prints a new `dist/Mercurius.XXXXXXXX/Mercurius.app` path. It does not install or launch the app, read API keys, unlock a Keychain or overwrite an existing installation. If your signing identity is in a separate unlocked Keychain, set `MERCURIUS_SIGNING_KEYCHAIN` to its path. Ad-hoc signing is not supported. It bundles the code, artwork and third-party licence notices in `Contents/Resources/Licences.txt`. This contributor build is not a notarised public release.
+The script prints a new `dist/Mercurius.XXXXXXXX/Mercurius.app` path. It does not install or launch the app, read API keys, unlock a Keychain or overwrite an existing installation. If your signing identity is in a separate unlocked Keychain, set `MERCURIUS_SIGNING_KEYCHAIN` to its path. Ad-hoc signing is not supported. It bundles the code, artwork and third-party licence notices in `Contents/Resources/Licences.txt`. This contributor build is not a notarised public release. Maintainers make that with `scripts/release-mac.sh`.
 
 Open that built app yourself, then follow setup. Microphone is needed for recording. Accessibility lets Mercurius paste. The shortcut also needs Input Monitoring. Speech Recognition supports Apple speech and live preview. Browser automation and Screen Recording are only for the associated capture tools. Permissions after a rebuild can depend on your signing identity.
 
