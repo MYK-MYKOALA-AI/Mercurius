@@ -29,11 +29,12 @@ fn virtual_shortcut_and_paste() {
     let shared = &keys.0;
     let space = shared.layout.lock().unwrap().code(SPACE).unwrap();
     let (probe, _) = x11rb::connect(None).unwrap();
+    let ctrl = ModMask::CONTROL;
     let grab = || {
         let mode = GrabMode::ASYNC;
-        probe.grab_key(false, shared.root, ModMask::ANY, space, mode, mode).unwrap().check()
+        probe.grab_key(false, shared.root, ctrl, space, mode, mode).unwrap().check()
     };
-    let release = || probe.ungrab_key(space, shared.root, ModMask::ANY).unwrap().check().unwrap();
+    let release = || probe.ungrab_key(space, shared.root, ctrl).unwrap().check().unwrap();
     let receive = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
 
     // #125. Seed just the missing key-up condition. The real server has no key

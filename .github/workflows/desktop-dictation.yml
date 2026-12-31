@@ -12,6 +12,11 @@ on:
       - '.github/workflows/desktop-dictation.yml'
   push:
     branches: [staging]
+    paths:
+      - 'apps/desktop/**'
+      - 'Tests/Shared/**'
+      - 'Sources/CursusCore/OrdinaryWords.txt'
+      - '.github/workflows/desktop-dictation.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -35,7 +40,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Start a disposable Ubuntu container
         run: |
