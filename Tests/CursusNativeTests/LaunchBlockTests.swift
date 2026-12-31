@@ -2,16 +2,31 @@ import Foundation
 import Testing
 @testable import CursusVox
 
-@Test func onlyAnInstalledSingleCopyStarts() {
-    let now = Date(timeIntervalSinceReferenceDate: 1_000)
-    #expect(LaunchBlock.find(readOnly: false, launched: now, others: []) == nil)
-    #expect(LaunchBlock.find(readOnly: true, launched: now, others: []) == .notInstalled)
-    #expect(LaunchBlock.find(readOnly: false, launched: now, others: [now - 60]) == .otherCopy)
-    #expect(LaunchBlock.find(readOnly: false, launched: now, others: [nil]) == .otherCopy)
+@Test func diskImageCopyMustMoveButAnInstalledOneStarts() {
+    #expect(LaunchBlock.mustMove(path: "/Volumes/Mercurius/Mercurius.app", readOnly: true))
+    #expect(LaunchBlock.mustMove(path: "/private/var/folders/x/AppTranslocation/y/d/Mercurius.app", readOnly: true))
+    #expect(!LaunchBlock.mustMove(path: "/Applications/Mercurius.app", readOnly: true))
+    #expect(!LaunchBlock.mustMove(path: "/Volumes/External/Mercurius.app", readOnly: false))
 }
 
-@Test func twoCopiesOpenedTogetherLeaveOneRunning() {
-    let first = Date(timeIntervalSinceReferenceDate: 1_000), second = first + 0.2
-    #expect(LaunchBlock.find(readOnly: false, launched: first, others: [second]) == nil)
-    #expect(LaunchBlock.find(readOnly: false, launched: second, others: [first]) == .otherCopy)
+@Test func twoCopiesOpenedTogetherLeaveExactlyOneRunning() {
+    let now = Date(timeIntervalSinceReferenceDate: 1_000)
+    let pairs: [(LaunchBlock.Copy, LaunchBlock.Copy)] = [
+        (.init(launched: now - 60, pid: 900), .init(launched: now, pid: 20)),
+        (.init(launched: now, pid: 20), .init(launched: now, pid: 21)),
+        (.init(launched: nil, pid: 20), .init(launched: nil, pid: 21)),
+        (.init(launched: nil, pid: 900), .init(launched: now, pid: 20))
+    ]
+    for (first, second) in pairs {
+        #expect(LaunchBlock.earlier([second], than: first).isEmpty)
+        #expect(LaunchBlock.earlier([first], than: second) == [first.pid])
+    }
+}
+
+@Test func aCopyThatIsQuittingDoesNotBlockItsReplacement() {
+    var checks = 0
+    #expect(!LaunchBlock.stays([7], alive: { _ in checks += 1; return checks < 10 }, wait: {}))
+    #expect(checks == 10)
+    #expect(LaunchBlock.stays([7], alive: { _ in true }, wait: {}))
+    #expect(!LaunchBlock.stays([], alive: { _ in true }, wait: {}))
 }

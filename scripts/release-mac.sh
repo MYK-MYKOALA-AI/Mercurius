@@ -18,12 +18,17 @@ stop() { printf '%s\n' "$*" >&2; exit 1; }
 : "${MERCURIUS_NOTARY_ISSUER:?Set the issuer ID.}"
 [ -f "$MERCURIUS_NOTARY_KEY" ] || stop 'The App Store Connect API key file is missing.'
 [ "$(git rev-parse --show-toplevel 2>/dev/null || true)" = "$TASK_ROOT" ] || stop 'Release from a git clone.'
-[ -z "$(git status --porcelain --untracked-files=normal)" ] || stop 'Commit or remove your changes first. A release must match one commit.'
+TASK_CHANGES=$(git status --porcelain --untracked-files=normal)
+[ -z "$TASK_CHANGES" ] || stop 'Commit or remove your changes first. A release must match one commit.'
 
 TASK_BUILT=$(MERCURIUS_CHANNEL=stable MERCURIUS_RELEASE=1 sh scripts/build-app.sh)
 TASK_APP=$(printf '%s\n' "$TASK_BUILT" | tail -n 1)
 [ -d "$TASK_APP" ] || stop 'The build did not produce an app.'
 TASK_OUT=$(dirname -- "$TASK_APP")
+case "$TASK_OUT" in *..*|"$TASK_ROOT/dist/Mercurius."*/*) stop "Unexpected build output: $TASK_APP" ;; "$TASK_ROOT/dist/Mercurius."?*) ;; *) stop "Unexpected build output: $TASK_APP" ;; esac
+# A refused disk image looks just like a good one, so nothing survives a failed release.
+trap 'rm -rf "$TASK_OUT"' EXIT
+trap 'exit 1' HUP INT TERM
 TASK_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$TASK_APP/Contents/Info.plist")
 TASK_DMG="$TASK_OUT/Mercurius-$TASK_VERSION.dmg"
 
@@ -31,7 +36,9 @@ TASK_DMG="$TASK_OUT/Mercurius-$TASK_VERSION.dmg"
 TASK_SIGNATURE=$(codesign --display --verbose=2 "$TASK_APP" 2>&1)
 case "$TASK_SIGNATURE" in *'Authority=Developer ID Application: '*) ;; *) stop 'Sign with a Developer ID Application identity.' ;; esac
 case "$TASK_SIGNATURE" in *'(runtime)'*) ;; *) stop 'The app is missing the hardened runtime.' ;; esac
-TASK_RIGHTS=$(codesign --display --entitlements - --xml "$TASK_APP" 2>/dev/null | plutil -convert json -o - -)
+codesign --display --entitlements - --xml "$TASK_APP" > "$TASK_OUT/rights.plist" 2>/dev/null
+TASK_RIGHTS=$(plutil -convert json -o - "$TASK_OUT/rights.plist")
+rm -f "$TASK_OUT/rights.plist"
 [ "$TASK_RIGHTS" = '{"com.apple.security.device.audio-input":true}' ] || stop "The app asks for the wrong rights: $TASK_RIGHTS"
 
 # notarytool can exit 0 for a refused upload, so read the verdict itself.
@@ -64,7 +71,11 @@ xcrun stapler staple -q "$TASK_DMG"
 
 # Ask Gatekeeper the question every downloader's Mac will ask.
 codesign --verify --deep --strict "$TASK_APP"
+codesign --verify --strict "$TASK_DMG"
+xcrun stapler validate -q "$TASK_APP"
+xcrun stapler validate -q "$TASK_DMG"
 spctl --assess --type execute "$TASK_APP"
 spctl --assess --type open --context context:primary-signature "$TASK_DMG"
+trap - EXIT HUP INT TERM
 printf 'Built from %s. Nothing was published.\n' "$(git rev-parse HEAD)"
 shasum -a 256 "$TASK_DMG"

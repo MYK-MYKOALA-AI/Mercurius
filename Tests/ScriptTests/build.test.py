@@ -420,8 +420,8 @@ class BuildBoundary(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             log = Path(env['FIXTURE_LOG']).read_text()
             order = ['strip strip -S', '--options runtime --timestamp --entitlements Resources/Mercurius.entitlements',
-                     'upload.zip --key', 'stapler staple -q', 'hdiutil create', 'codesign --sign Fixture identity --timestamp',
-                     'Mercurius-1.2.3.dmg --key', 'stapler staple -q', 'spctl --assess --type execute', 'spctl --assess --type open']
+                     'upload.zip --key', 'stapler staple -q', 'Mercurius.app\n', 'hdiutil create', 'codesign --sign Fixture identity --timestamp',
+                     'Mercurius-1.2.3.dmg --key', 'stapler staple -q', 'Mercurius-1.2.3.dmg\n', 'spctl --assess --type execute', 'spctl --assess --type open']
             at = 0
             for step in order:
                 self.assertIn(step, log[at:])
@@ -466,9 +466,12 @@ class BuildBoundary(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(expected, result.stderr)
                 self.assertNotIn('Built from', result.stdout)
+                self.assertEqual(list((root / 'dist').glob('*')), [], 'a refused download must not be left behind')
                 log = Path(env['FIXTURE_LOG']).read_text() if Path(env['FIXTURE_LOG']).exists() else ''
                 if case in ['dirty', 'no-key', 'development', 'no-runtime', 'extra-right', 'private-resource', 'private-path']:
                     self.assertNotIn('notarytool', log)
+                if case == 'gatekeeper':
+                    self.assertIn('spctl --assess', log)
                 if case in ['app-refused', 'no-answer']:
                     self.assertNotIn('hdiutil', log)
 
