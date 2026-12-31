@@ -40,9 +40,6 @@ cp "$TASK_BIN/CursusVox" "$TASK_APP/Contents/MacOS/CursusVox"
 if [ "${MERCURIUS_RELEASE:-0}" = 1 ]; then
     # Debug symbols name the build folder of whoever made the release. Function names stay for crash reports.
     xcrun strip -S "$TASK_APP/Contents/MacOS/CursusVox"
-    TASK_PATHS=0
-    LC_ALL=C /usr/bin/grep -aFq -e /Users/ -e "$TASK_ROOT" "$TASK_APP/Contents/MacOS/CursusVox" || TASK_PATHS=$?
-    [ "$TASK_PATHS" -eq 1 ] || { printf '%s\n' 'Release binary still names a private folder, or could not be read.' >&2; exit 1; }
 fi
 cp Resources/Info.plist "$TASK_APP/Contents/Info.plist"
 if [ "$TASK_NAME" != Mercurius ]; then
@@ -59,6 +56,11 @@ fi
 for TASK_RESOURCE in PrivacyInfo.xcprivacy AppIcon.icns Licences.txt cursus-clip.js PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
     cp "Resources/$TASK_RESOURCE" "$TASK_APP/Contents/Resources/$TASK_RESOURCE"
 done
+if [ "${MERCURIUS_RELEASE:-0}" = 1 ]; then
+    TASK_PATHS=0
+    LC_ALL=C /usr/bin/grep -raFq -e /Users/ -e "$TASK_ROOT" "$TASK_APP" || TASK_PATHS=$?
+    [ "$TASK_PATHS" -eq 1 ] || { printf '%s\n' 'The app still names a private folder, or could not be read.' >&2; exit 1; }
+fi
 plutil -lint "$TASK_APP/Contents/Info.plist" "$TASK_APP/Contents/Resources/PrivacyInfo.xcprivacy"
 set -- --force --sign "$MERCURIUS_SIGNING_IDENTITY"
 [ -z "${MERCURIUS_SIGNING_KEYCHAIN:-}" ] || set -- "$@" --keychain "$MERCURIUS_SIGNING_KEYCHAIN"

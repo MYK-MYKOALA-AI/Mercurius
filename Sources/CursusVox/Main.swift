@@ -45,6 +45,7 @@ import AppKit
             app.run()
             return
         }
+        if let block = LaunchBlock.current { block.show(); return }
         let delegate = Application()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }

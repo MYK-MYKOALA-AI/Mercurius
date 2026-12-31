@@ -31,6 +31,8 @@ TASK_DMG="$TASK_OUT/Mercurius-$TASK_VERSION.dmg"
 TASK_SIGNATURE=$(codesign --display --verbose=2 "$TASK_APP" 2>&1)
 case "$TASK_SIGNATURE" in *'Authority=Developer ID Application: '*) ;; *) stop 'Sign with a Developer ID Application identity.' ;; esac
 case "$TASK_SIGNATURE" in *'(runtime)'*) ;; *) stop 'The app is missing the hardened runtime.' ;; esac
+TASK_RIGHTS=$(codesign --display --entitlements - --xml "$TASK_APP" 2>/dev/null | plutil -convert json -o - -)
+[ "$TASK_RIGHTS" = '{"com.apple.security.device.audio-input":true}' ] || stop "The app asks for the wrong rights: $TASK_RIGHTS"
 
 # notarytool can exit 0 for a refused upload, so read the verdict itself.
 notarise() {

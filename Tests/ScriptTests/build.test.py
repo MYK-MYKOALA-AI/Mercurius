@@ -393,7 +393,8 @@ class BuildBoundary(unittest.TestCase):
                      '  printf \'{"id":"fixture-id","status":"%s"}\' "$verdict";;\n'
                      'stapler*) printf "%s\\n" "$*" >> "$FIXTURE_LOG";;\nesac\n',
             'codesign': 'printf "codesign %s\\n" "$*" >> "$FIXTURE_LOG"\n'
-                        'case "$*" in --display*) printf "%s\\n" "$FIXTURE_SIGNATURE" >&2;; esac\n',
+                        'case "$*" in *--entitlements\\ -*) printf "%s" "$FIXTURE_RIGHTS";; '
+                        '--display*) printf "%s\\n" "$FIXTURE_SIGNATURE" >&2;; esac\n',
             'hdiutil': 'printf "hdiutil %s\\n" "$*" >> "$FIXTURE_LOG"\nfor last; do :; done\n'
                        'printf image > "$last"\n',
             'spctl': 'printf "spctl %s\\n" "$*" >> "$FIXTURE_LOG"\n[ -z "${FIXTURE_GATEKEEPER:-}" ] || exit 3\n',
@@ -406,6 +407,7 @@ class BuildBoundary(unittest.TestCase):
                         'commit', '-qam', 'privacy'], cwd=root, check=True)
         key = parent / 'fixture-key'
         key.write_text('not a key')
+        env['FIXTURE_RIGHTS'] = (REPO / 'Resources/Mercurius.entitlements').read_text()
         env.update(FIXTURE_ZIP='Accepted', FIXTURE_DMG='Accepted', MERCURIUS_NOTARY_KEY=str(key),
                    MERCURIUS_NOTARY_KEY_ID='FIXTUREID', MERCURIUS_NOTARY_ISSUER='fixture-issuer',
                    FIXTURE_SIGNATURE='flags=0x10000(runtime)\nAuthority=Developer ID Application: Fixture')
@@ -432,7 +434,7 @@ class BuildBoundary(unittest.TestCase):
         cases = {'dirty': 'must match one commit', 'no-key': 'key file is missing', 'development': 'Developer ID Application',
                  'no-runtime': 'hardened runtime', 'app-refused': 'did not accept upload.zip: Invalid',
                  'no-answer': 'did not accept upload.zip: no answer', 'image-refused': 'did not accept Mercurius-1.2.3.dmg: Invalid',
-                 'gatekeeper': '', 'private-path': 'private folder'}
+                 'gatekeeper': '', 'extra-right': 'wrong rights', 'private-resource': 'private folder', 'private-path': 'private folder'}
         for case, expected in cases.items():
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
                 root, env = self.release_fixture(Path(directory))
@@ -452,6 +454,12 @@ class BuildBoundary(unittest.TestCase):
                     env['FIXTURE_DMG'] = 'Invalid'
                 elif case == 'gatekeeper':
                     env['FIXTURE_GATEKEEPER'] = '1'
+                elif case == 'extra-right':
+                    env['FIXTURE_RIGHTS'] = env['FIXTURE_RIGHTS'].replace('</dict>', '<key>com.apple.security.get-task-allow</key><true/></dict>')
+                elif case == 'private-resource':
+                    (root / 'Resources/cursus-clip.js').write_bytes(b'/Users' + b'/fixture/build')
+                    subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                                    'commit', '-qam', 'resource'], cwd=root, check=True)
                 elif case == 'private-path':
                     (Path(env['FIXTURE_BIN']) / 'CursusVox').write_bytes(b'\x00/Users' + b'/fixture/build\x00')
                 result = subprocess.run(['sh', 'scripts/release-mac.sh'], cwd=root, env=env, capture_output=True, text=True)
@@ -459,7 +467,7 @@ class BuildBoundary(unittest.TestCase):
                 self.assertIn(expected, result.stderr)
                 self.assertNotIn('Built from', result.stdout)
                 log = Path(env['FIXTURE_LOG']).read_text() if Path(env['FIXTURE_LOG']).exists() else ''
-                if case in ['dirty', 'no-key', 'development', 'no-runtime', 'private-path']:
+                if case in ['dirty', 'no-key', 'development', 'no-runtime', 'extra-right', 'private-resource', 'private-path']:
                     self.assertNotIn('notarytool', log)
                 if case in ['app-refused', 'no-answer']:
                     self.assertNotIn('hdiutil', log)
