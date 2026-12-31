@@ -13,7 +13,9 @@ openbox >"$work/wm.log" 2>&1 & wm=$!
 python3 tests/linux/editor.py "$work/text" >"$work/editor.log" 2>&1 & editor=$!
 trap 'kill "$editor" "$wm" 2>/dev/null || true; wait || true; rm -rf "$work"' EXIT
 for _ in {1..100}; do
-    if xdotool search --onlyvisible --name '^Test editor$' windowactivate --sync 2>/dev/null; then break; fi
+    # The editor can appear before Openbox is ready to activate it, so ask which window is active.
+    xdotool search --onlyvisible --name '^Test editor$' windowactivate 2>/dev/null || true
+    if [[ $(xdotool getactivewindow getwindowname 2>/dev/null) == 'Test editor' ]]; then break; fi
     sleep .1
 done
 xdotool getactivewindow getwindowname | grep -Fx 'Test editor'
