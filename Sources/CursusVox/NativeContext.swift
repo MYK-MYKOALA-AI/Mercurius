@@ -65,6 +65,7 @@ actor NativeContext {
     init(observation: (@Sendable (ObservationDeadline) -> Context)? = nil) { self.observation = observation }
     private var identities = ElementIdentities<AXUIElement>(equal: { CFEqual($0, $1) })
     private var processKey = ""
+    private var retriedFocus = ""
     private var observer: AXObserver?
     private var observedApp: AXUIElement?
     private var registeredNotifications: [String] = []
@@ -214,7 +215,8 @@ actor NativeContext {
             attach(axApp, pid: app.processIdentifier, deadline: deadline)
         }
         var observed = focus(axApp, pid: app.processIdentifier, deadline)
-        if case .absent = observed {
+        if case .absent = observed, retriedFocus != key {
+            retriedFocus = key
             // Chromium builds its tree on demand after the switch; ask once more.
             enableManualAccessibility(axApp, deadline)
             Thread.sleep(forTimeInterval: min(0.05, max(0, deadline.remaining() - 0.05)))
