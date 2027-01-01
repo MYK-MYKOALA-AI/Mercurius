@@ -21,6 +21,8 @@ final class DictationStream: AsyncSequence, @unchecked Sendable {
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     private var accepted = 0
     private var read = 0
+    private var loudness = Loudness()
+    var heard: (loudness: Loudness, frames: Int) { lock.withLock { (loudness, read) } }
     private var ended = false
     private var dropped = false
 
@@ -63,8 +65,17 @@ final class DictationStream: AsyncSequence, @unchecked Sendable {
     }
     private func consumed(_ input: AnalyzerInput?) {
         let sink = lock.withLock {
-            if let input { read += Int(input.buffer.frameLength) }
-            else { ended = true }
+            if let input {
+                // Each read of `buffer` can be a new object that owns these samples.
+                let buffer = input.buffer
+                withExtendedLifetime(buffer) {
+                    let frames = Int(buffer.frameLength)
+                    read += frames
+                    if let samples = buffer.int16ChannelData {
+                        loudness.add(UnsafeBufferPointer(start: samples[0], count: frames))
+                    }
+                }
+            } else { ended = true }
             return preview
         }
         guard let sink else { return }
@@ -260,15 +271,24 @@ struct DictationTranscript {
               format.channelCount == 1, format.sampleRate == 16_000 else { throw AudioFailure.format }
         results = Task { [weak self, module] in
             var transcript = DictationTranscript()
+            var coverage = LiveCoverage()
             for try await result in module.results {
                 try Task.checkCancellation()
                 let words = String(result.text.characters)
+                coverage.receive(words, range: result.range, final: result.isFinal)
                 transcript.receive(words, range: result.range, final: result.isFinal,
                                    finalizedThrough: result.resultsFinalizationTime, report: report)
             }
             guard self?.finishing == true else { throw AudioFailure.conversion }
             do { return try transcript.complete() }
-            catch { self?.transcriptFailure = transcript.completionFailure; throw error }
+            catch {
+                let failure = transcript.completionFailure
+                let heard = audio.heard
+                if failure == .unfinished || failure == .skippedInterval,
+                   let text = coverage.text(heard.loudness, frames: heard.frames) { return text }
+                self?.transcriptFailure = failure
+                throw error
+            }
         }
         try await analyzer.start(inputSequence: audio)
     }
