@@ -657,6 +657,7 @@ import ServiceManagement
                                    row: historyIDs[id])
                     refreshTotals()
                 case let .commitReady(token): pendingDeliveries.append(token)
+                case .recoveryCleared: speech.dropCheckpoint()
                 default: break
                 }
             }
@@ -687,6 +688,8 @@ import ServiceManagement
                 deliveryTask = nil; deliveringGeneration = nil
                 for (generation, entry) in ledger.delivered(inFlight: inFlight) { writeLog(generation, entry, failure: entry.failure) }
                 pump()
+                // The pump starts the paste that follows a copy, which still needs the saved clipboard.
+                if deliveryTask == nil { Task { [destination] in await destination.forgetClipboard() } }
             }
             var context = await Self.deliveryContext(token, policy: policy, read: { await destination.snapshot() }, observed: pump)
             guard !quitting, !Task.isCancelled,

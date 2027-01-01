@@ -635,6 +635,23 @@ func onlyTheRecognizedGenerationHandsOffAudioToHistory(timeout: Bool) async thro
     #expect(rig.commits == 1)
 }
 
+@MainActor @Test func clearedTextNeverComesBackAsAFailedRecording() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let rig = DictationRig(outbox: AudioOutbox(directory: root))
+    defer { rig.speech.shutdown() }
+    let spool = RecordingSpool(outboxDirectory: root)
+    rig.input.spool = spool
+    try await rig.start()
+    for _ in 0..<40 { try rig.input.append(4000) }
+    try await rig.stop()
+    let file = root.appendingPathComponent("in-progress").appendingPathComponent(spool.name)
+    #expect(FileManager.default.fileExists(atPath: file.path))
+    rig.speech.dropCheckpoint()
+    #expect(!FileManager.default.fileExists(atPath: file.path))
+    #expect(AudioOutbox(directory: root).list().isEmpty)
+}
+
 @MainActor private final class DisplayProbe {
     var begins = 0
     var ends = 0
