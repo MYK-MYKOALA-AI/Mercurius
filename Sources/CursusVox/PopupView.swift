@@ -41,14 +41,23 @@ struct PopupState: Equatable {
     var levels = Array(repeating: 0.0, count: 8)
     var koa = false
     var blink = false
-    static let peekHeight: CGFloat = 19
-    var peek: CGFloat = Self.peekHeight
+    static let peekHeight: CGFloat = 28
+    let peek: CGFloat = Self.peekHeight
     var dim: Double = 1
     var retryID: UUID?
     var correction: Correction?
     struct Correction: Equatable {
         let prefix, removed, replacement, suffix: String
         var elapsed: Double = 0
+    }
+    // The level meter, blink and opacity change pixels only. Text, including
+    // animated deletions, can change wrapping and needs measurement.
+    func needsLayout(after prior: Self) -> Bool {
+        var comparable = prior
+        comparable.levels = levels
+        comparable.blink = blink
+        comparable.dim = dim
+        return comparable != self
     }
     var voiceLabel: String {
         guard let seconds else { return label }
@@ -75,8 +84,7 @@ struct PopupView: View {
             if state.koa && isLive {
                 HStack {
                     PixelKoa(mood: state.blink ? .blink : .listen)
-                        .offset(y: PopupState.peekHeight - state.peek)
-                        .frame(width: 46, height: PopupState.peekHeight + 1, alignment: .top)
+                        .frame(width: 46, height: state.peek, alignment: .top)
                         .clipped().contentShape(Rectangle())
                         .contextMenu { Button("Hide Koa", action: hideKoa) }
                     Spacer()

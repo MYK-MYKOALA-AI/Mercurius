@@ -83,13 +83,65 @@ extension NativeAudio: SpeechInput {}
     var level: Float { audio.level }
     // Rough on-device text shown while the user talks; never delivered.
     let preview: LivePreview
-    var liveTranscript: LiveTranscript {
-        let heard = [preview.settled, preview.volatile].filter { !$0.isEmpty }.joined(separator: " ")
-        let words = cleanupContext.vocabulary ?? Vocabulary(terms: [])
-        return TranscriptCleanup.live(heard, vocabulary: words, language: analyzer?.language,
-                                      spokenBreaks: cleanupContext.spokenBreaks)
+    private struct Draft: Sendable {
+        let heard: String
+        let vocabulary: Vocabulary
+        let language: String?
+        let spokenBreaks: Bool
+
+        var result: LiveTranscript {
+            TranscriptCleanup.live(heard, vocabulary: vocabulary, language: language, spokenBreaks: spokenBreaks)
+        }
+
+        @concurrent func corrected() async -> LiveTranscript { result }
     }
-    var previewEnabled = true
+
+    private var draft: Draft {
+        Draft(heard: preview.draftText,
+              vocabulary: cleanupContext.vocabulary ?? Vocabulary(terms: []),
+              language: analyzer?.language, spokenBreaks: cleanupContext.spokenBreaks)
+    }
+    var liveTranscript: LiveTranscript { draft.result }
+
+    // The preview holds the latest hypothesis. Only one cleanup can run, and
+    // an update during cleanup supersedes its result without queuing more work.
+    private var previewRevision: UInt64 = 0
+    private var previewDirty = false
+    private var updatingPreview = false
+
+    func observePreview(allowed: @escaping (UInt64) -> Bool = { _ in true },
+                        _ show: @escaping (UInt64, LiveTranscript, Bool, LivePreview.Unavailable?) -> Void) {
+        preview.changed = { [weak self] in
+            guard let self else { return }
+            previewRevision &+= 1
+            previewDirty = running && previewEnabled && admitted.map(allowed) == true
+            if running, !previewEnabled, let id = admitted, allowed(id) {
+                show(id, LiveTranscript(text: ""), false, nil)
+            }
+            guard previewDirty, !updatingPreview else { return }
+            updatingPreview = true
+            Task { [weak self] in
+                guard let self else { return }
+                defer { self.updatingPreview = false }
+                while previewDirty, running, previewEnabled, let id = admitted {
+                    previewDirty = false
+                    let revision = previewRevision
+                    let live = await draft.corrected()
+                    guard valid(id), running, previewEnabled, revision == previewRevision, allowed(id) else { continue }
+                    show(id, live, preview.isPending, preview.unavailable)
+                }
+            }
+        }
+    }
+    var quickPreview: QuickPreview? = QuickPreview()
+    var previewEnabled = true {
+        didSet {
+            if oldValue && !previewEnabled {
+                quickPreview?.stop()
+                preview.end()
+            }
+        }
+    }
     @MainActor struct DisplayActivity {
         let begin: (ProcessInfo.ActivityOptions, String) -> any NSObjectProtocol
         let end: (any NSObjectProtocol) -> Void
@@ -108,7 +160,7 @@ extension NativeAudio: SpeechInput {}
         displayActivity?.end(token)
     }
 
-    isolated deinit { releaseDisplay() }
+    isolated deinit { quickPreview?.stop(); releaseDisplay() }
 
     private let audio: any SpeechInput
     private let microphoneStatus: @MainActor () -> Authorization
@@ -148,6 +200,7 @@ extension NativeAudio: SpeechInput {}
             if running {
                 displayToken = displayActivity?.begin(.idleDisplaySleepDisabled, "Active voice dictation")
             } else {
+                quickPreview?.stop()
                 releaseDisplay()
             }
         }
@@ -297,15 +350,27 @@ extension NativeAudio: SpeechInput {}
                     guard valid(generation), let module = analyzer else { return }
                     if running, let input = liveInput {
                         do {
+                            if previewEnabled, let locale = module.previewLocale {
+                                quickPreview?.start(input, locale: locale, accurateAhead: { [weak self] in
+                                    self?.preview.accurateAhead == true
+                                }) { [weak self] words in
+                                    guard let self, self.admitted == generation, self.running, self.previewEnabled else { return }
+                                    self.preview.showQuick(words)
+                                }
+                            }
                             try await module.start(input) { [weak self] text, final in
                                 guard let self, self.valid(generation), self.running, self.previewEnabled else { return }
                                 self.preview.report(text, final: final)
+                                self.quickPreview?.checkForStall()
                             }
                             guard valid(generation) else { return }
                             liveStarted = running
                         } catch {
                             input.finish()
-                            if valid(generation) { audio.setPreviewTap(nil) }
+                            if valid(generation) {
+                                quickPreview?.stop()
+                                audio.setPreviewTap(nil)
+                            }
                         }
                     }
                 }

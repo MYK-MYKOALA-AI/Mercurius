@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CursusCore
 import Foundation
@@ -14,7 +15,8 @@ import Testing
     private var samples: AudioAccumulator?
     private(set) var started = false
     private(set) var frames = 0
-    func prepare() {}
+    var mark: (String) -> Void = { _ in }
+    func prepare() { mark("prepare") }
     func start() throws {
         let format = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16,
             sampleRate: 16_000, channels: 1, interleaved: true))
@@ -23,6 +25,7 @@ import Testing
         chunk.int16ChannelData?[0].update(repeating: 123, count: 4000)
         samples = try AudioAccumulator(source: format, budget: budget)
         samples?.append(chunk)
+        mark("first synthetic PCM")
         started = true
     }
     func setPreviewTap(_ tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?) {}
@@ -144,4 +147,41 @@ func deniedPermissionPreventsEarlyCapture(denyMic: Bool) async throws {
     #expect(speech.saveBeforeQuit() == .saved)
     speech.shutdown()
     #expect(AudioOutbox(directory: directory).list().count == 1)
+}
+
+@MainActor @Test func opaqueStartingPanelPrecedesSyntheticCaptureWithoutWaitingForRecognition() async throws {
+    _ = NSApplication.shared
+    let input = SyntheticInput()
+    let pill = RecordingPill()
+    let clock = ContinuousClock()
+    var events: [(String, ContinuousClock.Instant)] = []
+    let mark: (String) -> Void = { events.append(($0, clock.now)) }
+    input.mark = mark
+    pill.orderPanel = { panel in
+        #expect(panel.alphaValue == 1 && !panel.isVisible)
+        #expect(pill.state.sign == .ready)
+        mark("ordered")
+    }
+    let speech = LocalSpeech(audio: input, microphoneStatus: { .authorized }, speechStatus: { .authorized },
+                             prepareLocalSpeech: { _ in
+        mark("inspect")
+        throw AudioFailure.conversion
+    })
+    speech.previewEnabled = false
+    defer { speech.shutdown(); pill.hide(); pill.orderPanel = { _ in } }
+    speech.event = { [weak speech] event in
+        if case let .inputReady(id) = event {
+            speech?.capture(id)
+            mark("start returned")
+            #expect(input.started)
+            pill.show(.listening, now: 0)
+        }
+    }
+    mark("request")
+    speech.startup(1)
+    pill.show(.starting, now: 0)
+    try await waitForStartup { events.last?.0 == "inspect" }
+    #expect(events.map(\.0) == ["request", "ordered", "prepare", "first synthetic PCM", "start returned", "inspect"])
+    #expect(pill.state.sign == .live)
+    for (step, time) in events { print("Synthetic capture", step, events[0].1.duration(to: time)) }
 }
