@@ -16,6 +16,27 @@ use std::{
     thread,
 };
 
+/// What a model writes for sound it has no word for.
+const UNKNOWN: &str = "<unk>";
+/// What the user sees there instead, so that missing words don't go unnoticed.
+const GAP: &str = "…";
+
+fn mark_unknown(text: String) -> Result<String, String> {
+    if !text.contains(UNKNOWN) {
+        return Ok(text);
+    }
+    let mut text = text.replace(UNKNOWN, GAP);
+    for gaps in ["… …", "……"] {
+        while text.contains(gaps) {
+            text = text.replace(gaps, GAP);
+        }
+    }
+    if !text.contains(char::is_alphanumeric) {
+        return Err("Couldn't make out the words. Try again.".into());
+    }
+    Ok(text)
+}
+
 pub enum Job {
     Settings(Box<Settings>),
     Audio(Id, u32, Vec<f32>),
@@ -53,7 +74,12 @@ impl Take {
     fn add(&mut self, rate: u32, samples: &[f32]) -> Result<(), String> {
         if self.resampler.is_none() {
             let made = LinearResampler::create(rate as i32, split::RATE as i32);
-            self.resampler = Some(made.ok_or("This microphone's sound can't be used.")?);
+            let made = made.ok_or("This microphone's sound can't be used.")?;
+            // shortcut: sherpa-onnx 2.0.4 leaves its history uncleared when the first delivery is
+            // shorter than its filter, and mixes that memory into the recording. 10 ms of silence
+            // fills it. Remove once it ships kaldi-native-fbank 1.24.0.
+            self.samples.extend(made.resample(&vec![0.0; rate as usize / 100], false));
+            self.resampler = Some(made);
         }
         let resampler = self.resampler.as_ref().expect("just made");
         self.samples.extend(resampler.resample(samples, false));
@@ -120,7 +146,7 @@ impl Transcriber {
     fn complete(&self, mut take: Take) -> Result<String, String> {
         let resampler = take.resampler.as_ref().ok_or("The microphone sent no sound.")?;
         take.samples.extend(resampler.resample(&[], true));
-        let text = take.finish(|samples| self.hear(samples))?;
+        let text = mark_unknown(take.finish(|samples| self.hear(samples))?)?;
         let language = (self.model == "moonshine-tiny").then_some("en");
         Ok(cleanup::clean(&text, &self.words, language))
     }
@@ -216,4 +242,31 @@ fn finishing_a_backlog_preserves_every_sample_in_bounded_chunks() {
     assert_eq!(seen, 61 * split::RATE);
     assert!(result.starts_with("prefix "));
     assert!(result.ends_with(&seen.to_string()));
+}
+
+#[test]
+fn unknown_sound_is_a_visible_gap() {
+    let shown = |text: &str| mark_unknown(text.into());
+    assert_eq!(shown("Wait…… what?").unwrap(), "Wait…… what?");
+    assert_eq!(shown("Meet me <unk><unk><unk> nine.").unwrap(), "Meet me … nine.");
+    assert_eq!(shown("Meet me. <unk> <unk><unk> <unk>").unwrap(), "Meet me. …");
+    assert!(shown(&UNKNOWN.repeat(42)).is_err());
+    assert!(shown("<unk> <unk>.").is_err());
+}
+
+#[test]
+fn a_tiny_first_delivery_brings_nothing_but_its_own_sound() {
+    for rate in [8_000, 16_000, 44_100, 48_000, 96_000] {
+        for first in 1..40 {
+            // Memory the resampler is about to be given must not reach the recording.
+            for size in 1..160 {
+                drop(std::hint::black_box(vec![1.0e30_f32; size]));
+            }
+            let mut take = Take::default();
+            take.add(rate, &vec![0.0; first]).unwrap();
+            take.add(rate, &vec![0.0; rate as usize / 50]).unwrap();
+            let heard = take.samples.iter().all(|&s| s == 0.0);
+            assert!(heard, "{first} samples at {rate} Hz: {:?}", &take.samples[..8]);
+        }
+    }
 }
