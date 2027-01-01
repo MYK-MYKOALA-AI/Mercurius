@@ -2,7 +2,7 @@
 
 Do not post credentials, transcripts, recordings or exploitable security details in a public issue. Use this repository's private vulnerability reporting feature when available. If it is unavailable, contact MyKoala through [mykoala.com.au](https://mykoala.com.au/) and ask for a private reporting channel before sending sensitive details. There is no promised response deadline.
 
-This is a source preview under validation. There is no verified public installer or production security certification. Treat microphone, Accessibility, browser automation, local history and API access as sensitive permissions. Grant only what you use.
+The Mac download is signed with a Developer ID and notarised by Apple, which scans for known malware. That is not a security certification. Get it only from this repository’s releases. Windows and Linux are source previews with no public installer. Treat microphone, Accessibility, browser automation, local history and API access as sensitive permissions. Grant only what you use.
 
 Mac dictation, retries and optional polish run locally. Existing provider Keychain items stay untouched. Dictation history lasts seven days unless pinned. Failed recordings expire after ten minutes. Secure fields and known password managers are excluded. Never include personal speech or history in a bug report.
 
