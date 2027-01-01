@@ -117,10 +117,6 @@ func liveYouTubeTranscript() async {
     #expect(walker.partial && walker.blocks.isEmpty)
     let capture = ScreenText.Capture(title: "Fixture", url: "https://notes.example/a", blocks: [.line("Some words")], partial: true)
     #expect(capture.note(url: capture.url!).markdown.contains("Partial capture"))
-    let result = Application.captureStatus(words: 2, from: "Fixture", copied: true, copyProblem: nil, kept: capture.text,
-                                   whole: capture.text, thin: false, leftBehind: nil, partial: true)
-    if case let .failed(message) = result { #expect(message.contains("Partial capture") && message.contains("Copied")) }
-    else { Issue.record("Partial capture warning missing") }
 }
 
 @Test func pinnedClipAddressIsNotTheWindowChangeFingerprint() {

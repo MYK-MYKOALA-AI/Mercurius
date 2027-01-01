@@ -27,8 +27,6 @@ import ServiceManagement
     static let clipDeadline: TimeInterval = 20
     var clipStartedAt = Date.distantPast
     var clipRun: UUID?
-    // Retry on the clip card re-runs whichever shortcut made the draft (Fn+W or Fn+T).
-    var lastClipAction: (() -> Void)?
     // The clip store and the review card, made on first use.
     let clipboard = ClipboardStore(defaults: .standard)
     var cardStorage: ClipCard?
@@ -193,8 +191,8 @@ import ServiceManagement
         // Dispatched asynchronously off the CGEventTap callback so AppKit/Clipboard work never blocks the tap.
         keys.chord = { [weak self] code, claim in
             guard let self, !quitting, !shortcutsSuspended else { return false }
-            if let route = CaptureRoute(keyCode: code), code == Int64(home.clipKey), claim() {
-                DispatchQueue.main.async { [weak self] in self?.captureScreen(route: route) }
+            if CaptureRoute(keyCode: code) != nil, code == Int64(home.clipKey), claim() {
+                DispatchQueue.main.async { [weak self] in self?.captureScreen() }
                 return true
             }
             return false

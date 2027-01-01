@@ -63,12 +63,6 @@ enum ScreenText {
                 }
             }.joined(separator: "\n")
         }
-        // Keep every extracted word without Markdown headings or source metadata.
-        var plainText: String {
-            blocks.map { block in
-                switch block { case let .heading(words), let .line(words): return words }
-            }.joined(separator: "\n")
-        }
         var words: Int {
             blocks.reduce(0) { total, block in
                 switch block {
