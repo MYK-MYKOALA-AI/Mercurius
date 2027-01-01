@@ -177,12 +177,6 @@ private func compare(_ before: String, _ pasted: String, _ now: String,
     #expect(DictionaryImport.applyEdit(from: "", to: "Extraname", builtIn: builtIn, saved: full) == nil)
 }
 
-@Test func theFastPathSeesALongRepeat() {
-    // A nine-word repeat in one sentence must still reach the AI pass.
-    #expect(TranscriptCleanup.hasRemovable(
-        "Please send the final invoice to our Australian customer, Please send the final invoice to our Australian customer."))
-}
-
 @Test func namesOutliveTheTextTheyCameFrom() {
     #expect(RepeatedTerms.textLifetime == 600)
     #expect(RepeatedTerms.names(in: "Ping Maelah about the Vercel deploy, OK?") == ["Ping", "Maelah", "Vercel"])

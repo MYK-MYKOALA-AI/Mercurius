@@ -77,14 +77,8 @@ struct VocabularyInboxTests {
     let hints = Vocabulary.effective(terms: saved.terms, replacements: saved.replacements, recognitionOnly: ["FixtureName"])
     #expect(hints.terms == ["FixtureName"]); #expect(hints.cleanupTerms.isEmpty)
     #expect(TranscriptCleanup.rules("use fixture name", vocabulary: hints) == "use fixture name")
-    #expect(TranscriptCleanup.judgeSmart(raw: "use fixture name", output: "Use FixtureName.", vocabulary: hints) != .accepted)
     let replacement = Vocabulary.effective(terms: saved.terms, replacements: ["fixture name":"FixtureName"])
     #expect(TranscriptCleanup.rules("use fixture name", vocabulary: replacement) == "use FixtureName")
-}
-
-@Test func recognitionOnlyExactIdentityCannotSupplyAnotherCleanupName() {
-    let vocabulary = Vocabulary(terms: ["Alice", "Alicia"], takeBacks: [], recognitionOnly: ["Alice"])
-    #expect(TranscriptCleanup.judgeSmart(raw: "Ask Alice.", output: "Ask Alicia.", vocabulary: vocabulary) != .accepted)
 }
 
 @Test func undoReplacementApprovalRestoresThePriorHintOnlyMode() throws {

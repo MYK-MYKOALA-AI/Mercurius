@@ -36,23 +36,8 @@ public enum TakeBack {
             .split(whereSeparator: { $0.isWhitespace || ",.!?;:…—–".contains($0) }).map(String.init)
     }
 
-    public static func mentioned(_ text: String, phrases: [String]) -> Bool {
-        mentioned(in: TranscriptCleanup.tokens(text), phrases: phrases)
-    }
     // A one-word phrase ("oops") is weak evidence, so it may take back only a couple of words.
     public static let maxDroppedForOneWord = 2
-
-    // Does the text say one of the phrases? Then the AI pass has something to do.
-    static func mentioned(in raw: [TranscriptCleanup.Token], phrases: [String], deleting: Range<Int>? = nil) -> Bool {
-        let spoken = raw.map(\.word)
-        return phrases.map(words).contains { phrase in
-            !phrase.isEmpty && spoken.count >= phrase.count
-                && (0...(spoken.count - phrase.count)).contains { start in
-                    let range = start..<(start + phrase.count)
-                    return (deleting.map { $0.overlaps(range) } ?? true) && Array(spoken[range]) == phrase
-                }
-        }
-    }
 
     // A deleted run the guard may accept: up to eight words, then a take-back
     // phrase set off by a pause, then something said instead. The dropped words
