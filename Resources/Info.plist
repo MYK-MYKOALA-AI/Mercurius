@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-	<key>NSAppleEventsUsageDescription</key>
-	<string>Mercurius uses your browser to clip the current page and, with your permission, export a Google document.</string>
 <key>CFBundleDevelopmentRegion</key><string>en_AU</string>
 <key>CFBundleExecutable</key><string>CursusVox</string>
 <key>CFBundleIdentifier</key><string>au.com.mykoala.mercurius</string>

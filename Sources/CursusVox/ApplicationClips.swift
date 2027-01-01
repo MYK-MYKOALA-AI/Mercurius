@@ -38,7 +38,7 @@ extension Application {
         if let token { return clipCard.model.token == token && clipCard.dismissedToken != token }
         return true
     }
-    func finishCapture(_ note: WebClipper.Note, origin: ScreenText.Origin, token: Int,
+    func finishCapture(_ note: ClipNote, origin: ScreenText.Origin, token: Int,
                                source: String, notice: String?) async {
         guard await captureStillCurrent(origin, token: token) else { return }
         var draft = ClipDraft(note: note)
@@ -384,16 +384,6 @@ extension Application {
         case .delete:
             clipboard.delete(item.id)
             return (true, item.saved == nil ? "Deleted" : "Removed from the list. The saved note stays in Clips.")
-        }
-    }
-    static func clipProblem(_ problem: FrontPage.Problem, browser: String) -> String {
-        switch problem {
-        case .noWindow: return "Open a web page in \(browser) first"
-        case .timedOut, .browserNotResponding: return "\(browser) didn't answer; try again"
-        case .notAWebPage: return "This tab isn't a web page Mercurius can clip"
-        case .tooLarge: return "This page is too large to clip (over 16 MB)"
-        case .automationDenied, .noPageAccess:
-            return "Couldn't read this \(browser) page. Check \(AppIdentity.current.name) is on in System Settings › Privacy & Security › Accessibility."
         }
     }
     // Clip progress and results own the pill: posted after the cancelled dictation (fn+W cancels the

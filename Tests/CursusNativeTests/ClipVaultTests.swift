@@ -58,13 +58,13 @@ private func mode(_ url: URL) throws -> Int? {
 
     We ship every **Friday**.
     """
-    let draft = ClipDraft(note: WebClipper.Note(name: "Ship it Friday", markdown: markdown, title: "Ship it Friday"))
+    let draft = ClipDraft(note: ClipNote(name: "Ship it Friday", markdown: markdown, title: "Ship it Friday"))
     #expect(draft.title == "Ship it Friday")
     #expect(draft.properties.map(\.name) == ["source", "author", "published", "created", "description", "tags"])
     #expect(draft.properties.map(\.kind) == [.text, .list, .date, .datetime, .text, .list])
     #expect(draft.site == "notes.example.com")
     #expect(draft.body.hasPrefix("# Ship it Friday"))
-    let again = ClipDraft(note: WebClipper.Note(name: "x", markdown: draft.markdown, title: draft.title))
+    let again = ClipDraft(note: ClipNote(name: "x", markdown: draft.markdown, title: draft.title))
     #expect(again == draft)
     #expect(draft.plainText == "Ship it Friday\n\nShip it Friday\n\nWe ship every Friday.")
 }
@@ -73,7 +73,7 @@ private func mode(_ url: URL) throws -> Int? {
 @Test func longPagesAreCutToTheBudgetWithANotice() {
     let paragraph = String(repeating: "word ", count: 200) + "\n\n"
     let body = String(repeating: paragraph, count: 1000)
-    let draft = ClipDraft(note: WebClipper.Note(name: "Long", markdown: body, title: "Long"))
+    let draft = ClipDraft(note: ClipNote(name: "Long", markdown: body, title: "Long"))
     #expect(draft.body.utf8.count <= ClipDraft.budget)
     #expect(draft.originalBytes == body.trimmingCharacters(in: .newlines).utf8.count)
     #expect(draft.truncationNotice?.hasPrefix("Long page: kept the first") == true)
@@ -203,11 +203,11 @@ private func mode(_ url: URL) throws -> Int? {
     ---
     Body
     """
-    let draft = ClipDraft(note: WebClipper.Note(name: "Paper", markdown: markdown, title: "Paper"))
+    let draft = ClipDraft(note: ClipNote(name: "Paper", markdown: markdown, title: "Paper"))
     let author = try #require(draft.properties.first { $0.name == "author" })
     #expect(author.kind == .list && author.items == ["Doe, Jane", "Turing, Alan"])
     #expect(draft.markdown.contains("author:\n  - \"Doe, Jane\"\n  - \"Turing, Alan\""))
-    #expect(ClipDraft(note: WebClipper.Note(name: "x", markdown: draft.markdown, title: draft.title)) == draft)
+    #expect(ClipDraft(note: ClipNote(name: "x", markdown: draft.markdown, title: draft.title)) == draft)
     let stored = try JSONDecoder().decode(ClipDraft.self, from: JSONEncoder().encode(draft))
     #expect(stored == draft)
     // The card's one-line field shows and reads back the same items, quotes and all.
@@ -319,9 +319,9 @@ private func mode(_ url: URL) throws -> Int? {
     #expect(fields.first { $0.key == "author" }?.values == ["Doe, Jane", "x"])
     #expect(fields.first { $0.key == "tags" }?.values == ["it's, ok", "a \"b, c\"", "plain", "don't"])
     #expect(fields.first { $0.key == "aliases" }.map { $0.values.isEmpty && $0.isList } == true)
-    let draft = ClipDraft(note: WebClipper.Note(name: "Paper", markdown: markdown, title: "Paper"))
+    let draft = ClipDraft(note: ClipNote(name: "Paper", markdown: markdown, title: "Paper"))
     #expect(draft.properties.first { $0.name == "author" }?.items == ["Doe, Jane", "x"])
-    #expect(ClipDraft(note: WebClipper.Note(name: "x", markdown: draft.markdown, title: draft.title)) == draft)
+    #expect(ClipDraft(note: ClipNote(name: "x", markdown: draft.markdown, title: draft.title)) == draft)
     #expect(Frontmatter.flowItems(#" "a,b" , 'c' ,, d "#) == ["a,b", "c", "d"])
 }
 

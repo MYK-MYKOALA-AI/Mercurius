@@ -2,14 +2,12 @@
 import AppKit
 
 // `CursusVox --self-test-capture <file>`: for every running browser and the frontmost app, tries the
-// direct page read, the Accessibility read and a full clip, and writes one JSON line per app with
-// counts and outcomes only (no page text, no URLs beyond the host).
+// Accessibility read and writes one JSON line per app with counts and outcomes only (no page text,
+// no URLs beyond the host).
 @MainActor enum CaptureSelfTest {
     static func run(writingTo path: String, also extra: [String] = []) async {
-        let clipper = WebClipper()
         var lines: [String] = []
-        let browsers = Set(FrontPage.chromium + FrontPage.safari + ["org.mozilla.firefox"])
-        var apps = NSWorkspace.shared.runningApplications.filter { $0.bundleIdentifier.map(browsers.contains) == true }
+        var apps = NSWorkspace.shared.runningApplications.filter { FrontPage.isBrowser($0.bundleIdentifier) }
         if let front = NSWorkspace.shared.frontmostApplication, !apps.contains(front) { apps.append(front) }
         for app in NSWorkspace.shared.runningApplications where app.bundleIdentifier.map(extra.contains) == true && !apps.contains(app) {
             apps.append(app)
@@ -17,14 +15,7 @@ import AppKit
         for app in apps {
             guard let bundle = app.bundleIdentifier else { continue }
             var row: [String: Any] = ["app": bundle, "accessibilityTrusted": AXIsProcessTrusted()]
-            if browsers.contains(bundle), bundle != "org.mozilla.firefox" {
-                switch await FrontPage.read(bundle: bundle, timeout: 8) {
-                case let .success(page): row["direct"] = "ok"; row["directHTMLChars"] = page.html.count
-                    row["host"] = URL(string: page.url)?.host ?? "-"
-                case let .failure(problem): row["direct"] = String(describing: problem)
-                }
-            }
-            if let seen = await ScreenText.read(pid: app.processIdentifier, wantPage: browsers.contains(bundle)) {
+            if let seen = await ScreenText.read(pid: app.processIdentifier, wantPage: FrontPage.isBrowser(bundle)) {
                 row["axWords"] = seen.words; row["axBlocks"] = seen.blocks.count
                 row["axHost"] = seen.url.flatMap { URL(string: $0)?.host } ?? "-"
                 row["axTitleChars"] = seen.title.count
@@ -35,9 +26,6 @@ import AppKit
                 }
                 if let url = seen.url, url.hasPrefix("http"), seen.words > 0 {
                     row["axNoteChars"] = seen.note(url: url).markdown.count
-                    if let copy = try? await clipper.clip(html: seen.html, url: url, timeout: 20) {
-                        row["axViaClipperChars"] = copy.markdown.count
-                    }
                 }
             } else { row["ax"] = "no window" }
             if let data = try? JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]),

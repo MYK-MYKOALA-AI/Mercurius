@@ -19,7 +19,7 @@ esac
 [ "$(uname -m)" = arm64 ] || { printf '%s\n' 'Requires an Apple Silicon Mac.' >&2; exit 1; }
 : "${MERCURIUS_SIGNING_IDENTITY:?Set your own Apple Development or Developer ID Application signing identity.}"
 [ "$MERCURIUS_SIGNING_IDENTITY" != - ] || { printf '%s\n' 'Use your own Apple signing identity; ad-hoc signing is not supported.' >&2; exit 1; }
-for TASK_RESOURCE in Info.plist PrivacyInfo.xcprivacy AppIcon.icns Licences.txt cursus-clip.js PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
+for TASK_RESOURCE in Info.plist PrivacyInfo.xcprivacy AppIcon.icns Licences.txt PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
     [ -f "Resources/$TASK_RESOURCE" ] && [ ! -L "Resources/$TASK_RESOURCE" ] || { printf '%s\n' "Missing or symlinked resource: $TASK_RESOURCE" >&2; exit 1; }
 done
 [ ! -L dist ] || { printf '%s\n' 'dist must not be a symlink.' >&2; exit 1; }
@@ -53,7 +53,7 @@ if [ "$(git rev-parse --show-toplevel 2>/dev/null || true)" = "$TASK_ROOT" ]; th
     if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then TASK_REVISION="$TASK_REVISION-dirty"; fi
 fi
 /usr/libexec/PlistBuddy -c "Add :CursusSourceRevision string $TASK_REVISION" "$TASK_APP/Contents/Info.plist"
-for TASK_RESOURCE in PrivacyInfo.xcprivacy AppIcon.icns Licences.txt cursus-clip.js PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
+for TASK_RESOURCE in PrivacyInfo.xcprivacy AppIcon.icns Licences.txt PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
     cp "Resources/$TASK_RESOURCE" "$TASK_APP/Contents/Resources/$TASK_RESOURCE"
 done
 if [ "${MERCURIUS_RELEASE:-0}" = 1 ]; then

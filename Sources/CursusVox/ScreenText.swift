@@ -5,9 +5,17 @@ import CursusCore
 import CursusPlatform
 import os
 
+// Browsers pin a page as well as its window.
+enum FrontPage {
+    private static let browsers: Set<String> = ["ai.perplexity.comet", "com.google.Chrome", "com.google.Chrome.canary", "com.brave.Browser",
+        "com.microsoft.edgemac", "company.thebrowser.Browser", "com.vivaldi.Vivaldi", "com.operasoftware.Opera",
+        "company.thebrowser.dia", "com.openai.atlas", "com.apple.Safari", "com.apple.SafariTechnologyPreview", "org.mozilla.firefox"]
+    static func isBrowser(_ bundle: String?) -> Bool { bundle.map(browsers.contains) == true }
+}
+
 // The words in an app's front window, read through Accessibility (which CursusVox already has for
 // pasting). Works in any browser without "Allow JavaScript from Apple Events" or Automation, and in
-// ordinary apps. Password fields are never read. Used by fn+T (structured clip) and as fn+W's fallback.
+// ordinary apps. Password fields are never read. Used by the clip shortcut.
 // Every Accessibility call runs on its own serial queue, never the main thread, inside a deadline.
 enum ScreenText {
     enum Problem: Error, Equatable, Sendable {
@@ -61,16 +69,6 @@ enum ScreenText {
                 switch block { case let .heading(words), let .line(words): return words }
             }.joined(separator: "\n")
         }
-        // Simple HTML for the web clipper, so a fallback clip becomes the same kind of note.
-        var html: String {
-            let body = blocks.map { block -> String in
-                switch block {
-                case let .heading(words): return "<h2>\(escape(words))</h2>"
-                case let .line(words): return "<p>\(escape(words))</p>"
-                }
-            }.joined(separator: "\n")
-            return "<!doctype html><html><head><title>\(escape(title))</title></head><body><article>\n\(body)\n</article></body></html>"
-        }
         var words: Int {
             blocks.reduce(0) { total, block in
                 switch block {
@@ -83,10 +81,9 @@ enum ScreenText {
             guard words == 0 else { return nil }
             return readFailed ? .readFailed : partial ? .timedOut : .empty
         }
-        // A clip note with the same properties as the web clipper's, keeping every word read:
-        // the clipper's article detection drops most of a page seen this way (YouTube kept 270 characters).
+        // A clip note that keeps every word read.
         // Non-web windows use `site` (app name) and `app://bundleID` as source when there is no http(s) URL.
-        func note(url: String? = nil, site: String? = nil, bundleID: String? = nil, now: Date = Date()) -> WebClipper.Note {
+        func note(url: String? = nil, site: String? = nil, bundleID: String? = nil, now: Date = Date()) -> ClipNote {
             let body = blocks.map { block -> String in
                 switch block { case let .heading(words): return "## " + words; case let .line(words): return words }
             }.joined(separator: "\n\n")
@@ -127,10 +124,10 @@ enum ScreenText {
         if let bundleID, !bundleID.isEmpty { return "app://\(bundleID)" }
         return "app://"
     }
-    // One clip note: the web clipper's properties above `body` (Markdown), named after `title`
+    // One clip note: its properties above `body` (Markdown), named after `title`
     // or, without one, the page's host / app site. Google Docs exports become notes through this too.
     // `site` is the app or host name shown in frontmatter (app name for non-web windows).
-    static func note(title: String, url: String, body: String, site: String? = nil, now: Date = Date()) -> WebClipper.Note {
+    static func note(title: String, url: String, body: String, site: String? = nil, now: Date = Date()) -> ClipNote {
         let host = URL(string: url)?.host
         let siteName = site?.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedSite = (siteName?.isEmpty == false ? siteName! : (host ?? ""))
@@ -152,7 +149,7 @@ enum ScreenText {
         \(body)
 
         """
-        return WebClipper.Note(name: name, markdown: markdown, title: name)
+        return ClipNote(name: name, markdown: markdown, title: name)
     }
     enum Block: Equatable, Sendable { case heading(String), line(String) }
 
@@ -207,10 +204,6 @@ enum ScreenText {
         return (origin.address, origin.title)
     }
 
-    nonisolated static func escape(_ text: String) -> String {
-        text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-    }
     nonisolated static func role(_ element: AXUIElement) -> String? { value(element, "AXRole") }
     // The address an AXWebArea reports. The one place the address of a page element is read.
     nonisolated static func pageAddress(_ web: AXUIElement) -> String? {
