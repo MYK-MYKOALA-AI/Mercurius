@@ -13,7 +13,7 @@
 [**Download Mercurius for Mac**](https://github.com/MYK-MYKOALA-AI/Mercurius/releases/latest/download/Mercurius.dmg) (5 MB). You need Apple Silicon and macOS 26 or later.
 
 1. Open the download and drag Mercurius onto **Applications**.
-2. Open Mercurius from Applications. Choose **Open** when macOS asks. The app is signed and checked by Apple.
+2. Open Mercurius from Applications. Choose **Open** when macOS asks. MyKoala signs the app, and Apple scans it for known malware.
 3. Follow [First dictation](#first-dictation), then hold **Fn** in an editor.
 
 Prefer to build it yourself, or built it before? See [Mac setup](#mac-setup).
@@ -59,7 +59,7 @@ your computer. Hold **Ctrl + Alt** on X11 or Windows. See the
 **Update** a Mac download by quitting Mercurius, downloading it again and replacing the
 copy in Applications. It doesn’t update itself. For a source build, quit the app and
 repeat your command from a fresh trusted snapshot.
-See [Mac updates](#update-an-existing-install) or
+See [Mac source updates](#update-a-source-build) or
 [Linux and Windows updates and removal](apps/desktop/README.md#update-retry-or-uninstall).
 
 [Website](https://mercurius.mykoala.com.au/) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT code licence](LICENSE)
@@ -114,7 +114,9 @@ If you have multiple identities, set `MERCURIUS_SIGNING_IDENTITY` to the fingerp
 
 Shortcuts pause during a permission handoff and while System Settings is in front. If a permission is missing, use **Finish setup** from the menu bar list.
 
-## Update an existing install
+## Update a source build
+
+These steps are only for a copy you built yourself. To update the download, [replace it in Applications](#first-launch). To switch from the download to a source build, quit Mercurius and move the copy in Applications to the Trash first.
 
 Save any recovered dictation and quit Mercurius from the menu bar. Extract the new trusted source snapshot and run the installer from its root.
 
@@ -155,7 +157,7 @@ Some Command Line Tools installations fail to find Swift's TestingMacros plugin.
 
 ## Testing and current limits
 
-This preview is intended for local developer testing. Automated policy, cleanup, capture, upgrade, UI and asset fixtures are included. AppKit fixtures must run serially. Unit tests do not prove microphone recording, physical shortcuts, focus safety, editor delivery, login startup or recognition quality on another Mac.
+Only the Mac download is offered as a ready-to-run app. Windows and Linux are experimental. Automated policy, cleanup, capture, upgrade, UI and asset fixtures are included. AppKit fixtures must run serially. Unit tests do not prove microphone recording, physical shortcuts, focus safety, editor delivery, login startup or recognition quality on another Mac.
 
 Apple speech needs an installed, supported language. Paste behaviour depends on editor accessibility support.
 

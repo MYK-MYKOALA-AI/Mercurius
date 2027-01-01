@@ -24,7 +24,7 @@
     <link rel="preload" href="assets/fonts/InstrumentSans.woff2?v=a9e243f6" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="styles.css?v=7042fa1a" />
     <script src="assets/visits.js?v=0bafaa32" defer></script>
-    <script src="assets/site.js?v=0d76b3f6" defer></script>
+    <script src="assets/site.js?v=cbd77f71" defer></script>
   </head>
   <body id="top">
     <a class="skip" href="#main">Skip to content</a>
@@ -95,9 +95,11 @@
               <details class="guide">
                 <summary>First launch, updates and switching from a source build</summary>
                 <p>
-                  Open Mercurius from Applications and choose Open when macOS asks. The app is signed and
-                  checked by Apple. Setup asks for Microphone, Speech Recognition, Accessibility and Input
-                  Monitoring one at a time. Then focus an editor and hold Fn to talk.
+                  Open Mercurius from Applications and choose Open when macOS asks. MyKoala signs the app,
+                  and Apple scans it for known malware. Setup asks for Microphone, Speech Recognition,
+                  Accessibility and Input Monitoring one at a time. Download your speech language if it
+                  asks, try the shortcut, then choose Finish setup. After that, hold Fn in any editor to
+                  talk.
                 </p>
                 <p>
                   Mercurius doesn’t update itself. To update, quit it from the menu bar, download it again and
@@ -120,8 +122,9 @@
                   <button class="btn" hidden>Copy command</button>
                 </div>
                 <p>
-                  Quit Mercurius first. The default build replaces ~/Applications/Mercurius.app and opens the
-                  new copy. Read the installer before running it as a regular user.
+                  Quit Mercurius first. If you used the download, move the copy in Applications to the Trash.
+                  The default build replaces ~/Applications/Mercurius.app and opens the new copy. Read the
+                  installer before running it as a regular user.
                 </p>
                 <p>
                   Open Xcode once. Under Settings → Accounts, add your Apple Account. Choose Manage
@@ -252,7 +255,8 @@
           </div>
           <p role="status" id="copyStatus"></p>
           <p class="sourceNote">
-            Windows and Linux are experimental and built from source.
+            Windows and Linux are experimental and built from source. No public app package is available for
+            either yet.
           </p>
         </div>
       </section>

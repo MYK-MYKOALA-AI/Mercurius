@@ -27,7 +27,7 @@ function setupInstall() {
     const selected = os.dataset.os + "-" + method.dataset.mode;
     for (const panel of panels) {
       panel.hidden = panel.dataset.install !== selected;
-      panel.querySelector("details").open = false;
+      for (const guide of panel.querySelectorAll("details")) guide.open = false;
     }
   }
 
