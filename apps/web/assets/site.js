@@ -82,10 +82,10 @@ const missions = [
     result: "Meet this Monday?",
   },
   {
-    question: "Send the designs on Monday. No, Tuesday. Actually, Thursday.",
-    options: ["Tuesday", "Monday", "Thursday"],
-    answer: "Thursday",
-    result: "Send the designs on Thursday.",
+    question: "Book Tuesday next week, no I mean Wednesday, no I mean Thursday this week.",
+    options: ["Wednesday", "Next Tuesday", "This Thursday"],
+    answer: "This Thursday",
+    result: "Book Thursday this week.",
   },
 ];
 
