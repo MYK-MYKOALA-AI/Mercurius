@@ -48,7 +48,8 @@ import SwiftUI
     private var began = 0.0, lastTick = 0.0
     private var remaining: Double?
     private var correctionStart: Double?
-    private var revision = 0
+    var meterLevel: (() -> Float)?
+    private var meter: Task<Void, Never>?
     private var previous: PopupState?
     private var transcript = ""
     var shownPreview: String { transcript }
@@ -62,6 +63,10 @@ import SwiftUI
         panel.hidesOnDeactivate = false; panel.isReleasedWhenClosed = false
         panel.isMovable = false; panel.isFloatingPanel = true
         panel.isExcludedFromWindowsMenu = true; panel.sharingType = .none
+        panel.animationBehavior = .none
+        // Build only the inert ready view at launch. Never order it or touch
+        // audio until the controller admits a recording.
+        render()
     }
 
     func show(_ value: PillContent, now: TimeInterval, saved: UUID? = nil) {
@@ -72,7 +77,6 @@ import SwiftUI
         }
         let fresh = content == nil
         if fresh { transcript = "" }
-        revision += 1
         let prior = state
         content = value; began = now; lastTick = now; remaining = nil; correctionStart = nil
         switch value {
@@ -81,10 +85,10 @@ import SwiftUI
             state = .init(sign: .ready, label: "Getting ready")
         case .listening:
             state = .init(sign: .live, label: "Listening", seconds: handsFree ? 0 : nil,
-                          shortcut: shortcut, koa: showKoa, peek: reduceMotion() ? PopupState.peekHeight : 0)
+                          shortcut: shortcut, koa: showKoa)
         case .transcribing:
             state = .init(sign: .working, label: "Working")
-            if prior.sign == .live { state.words = transcript }
+            if prior.sign == .live, prior.pending.isEmpty { state.words = transcript }
         case .busy(let message): state = .init(sign: .working, label: message)
         case .blockedDelivery:
             state = .init(sign: .warning, label: "Couldn’t paste. Open Mercurius to copy.")
@@ -113,18 +117,25 @@ import SwiftUI
         }
         if value == .listening, !transcript.isEmpty { state.words = transcript }
         if value != .listening { transcript = "" }
-        panel.ignoresMouseEvents = !state.koa && state.retryID == nil
-        render()
+        if state == previous { position() } else { render() }
         if fresh {
-            panel.alphaValue = 0
-            if !reduceMotion() { panel.setFrameOrigin(.init(x: panel.frame.minX, y: panel.frame.minY-6)) }
+            panel.alphaValue = 1
             orderPanel(panel)
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.11
-                panel.animator().alphaValue = 1
-                if !reduceMotion() { panel.animator().setFrameOrigin(.init(x: panel.frame.minX, y: panel.frame.minY+6)) }
+        }
+        meter?.cancel()
+        meter = nil
+        if value == .listening, let meterLevel {
+            // Only the live waveform needs a faster clock. Do not accelerate
+            // policy polling, focus reads or background work.
+            meter = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(33)) } catch { return }
+                    guard let self, !Task.isCancelled, self.content == .listening else { return }
+                    self.level(meterLevel())
+                    self.tick(now: ProcessInfo.processInfo.systemUptime)
+                }
             }
-        } else { panel.alphaValue = 1 }
+        }
         guard panel.isVisible else { return }
         NSAccessibility.post(element: panel, notification: .announcementRequested,
             userInfo: [.announcement: state.voiceLabel, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
@@ -132,14 +143,10 @@ import SwiftUI
 
     func preview(_ live: LiveTranscript, pending: Bool, unavailable: LivePreview.Unavailable?, now: Double) {
         guard content == .listening || content == .starting else { return }
-        let waitingForDate = pending && live.dateDisposition != .none
-        if waitingForDate { state.correction = nil; correctionStart = nil }
-        let correction = waitingForDate ? nil : changes.update(live)
-        if live.text.isEmpty, !live.corrections.isEmpty {
-            state.words = ""; state.pending = ""; transcript = ""
-            state.correction = nil; correctionStart = nil; render()
-            return
-        }
+        // A tentative fix can be withdrawn on the next partial. Display
+        // the replacement immediately, reserving strikes for settled text.
+        if pending { state.correction = nil; correctionStart = nil }
+        let correction = pending ? nil : changes.update(live)
         let visible = String(live.text.suffix(480))
         if let correction, !reduceMotion(), content == .listening {
             correct(correction, now: now)
@@ -152,7 +159,10 @@ import SwiftUI
     func preview(settled: String, volatile: String, unavailable: LivePreview.Unavailable? = nil) {
         guard content == .listening || content == .starting else { return }
         let words = [settled, volatile].filter { !$0.isEmpty }.joined(separator: " ")
-        guard !words.isEmpty || unavailable != nil else { return }
+        if words.isEmpty {
+            state.correction = nil; correctionStart = nil
+            changes = LiveCorrection()
+        }
         transcript = String((words.isEmpty ? unavailable?.message ?? "" : words).suffix(480))
         state.words = transcript; state.pending = ""
         if !volatile.isEmpty, let last = transcript.split(whereSeparator: \.isWhitespace).last {
@@ -192,7 +202,6 @@ import SwiftUI
             state.seconds = handsFree ? RecordingTime.limit - clock.secondsLeft : nil
             state.lastMinute = !handsFree && clock.warning
             state.koa = showKoa && (!handsFree || age < 2.5)
-            state.peek = PopupState.peekHeight * (reduceMotion() ? 1 : min(1, age / 0.15))
             state.blink = !reduceMotion() && age.truncatingRemainder(dividingBy: 4) > 3.84
             if let start = correctionStart {
                 state.correction?.elapsed = now-start
@@ -203,6 +212,8 @@ import SwiftUI
     }
 
     private func render() {
+        guard previous != state else { return }
+        let measure = previous.map { state.needsLayout(after: $0) } ?? true
         previous = state
         let id = state.retryID
         let view = PopupView(state: state, retry: { [weak self] in
@@ -215,6 +226,7 @@ import SwiftUI
             host.sizingOptions = [.intrinsicContentSize]
             panel.contentView = host; self.host = host
         }
+        guard measure else { return }
         if let host {
             host.invalidateIntrinsicContentSize()
             let size = host.intrinsicContentSize
@@ -231,19 +243,12 @@ import SwiftUI
     func reattach() { if content != nil { position(); orderPanel(panel) } }
     func hide() {
         guard content != nil else { return }
-        revision += 1
-        let id = revision
-        content = nil; transcript = ""; remaining = nil
-        panel.ignoresMouseEvents = true
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.12; panel.animator().alphaValue = 0
-        } completionHandler: { [weak self] in
-            MainActor.assumeIsolated {
-                guard let self, self.revision == id else { return }
-                self.panel.orderOut(nil); self.panel.contentView = nil; self.host = nil
-                self.state = .init(sign: .ready, label: "Getting ready"); self.previous = nil
-            }
-        }
+        meter?.cancel(); meter = nil
+        panel.orderOut(nil)
+        content = nil; transcript = ""; remaining = nil; correctionStart = nil
+        changes = LiveCorrection()
+        state = .init(sign: .ready, label: "Getting ready")
+        render()
     }
     static func isOnScreen(_ panel: NSWindow) -> Bool {
         guard panel.windowNumber > 0 else { return false }

@@ -53,3 +53,20 @@ import Testing
     #expect(policy.recovery == nil)
     #expect(refreshes == 1)
 }
+
+@MainActor @Test func startupMustAllowUnsavedRecoveryBeforeEscape() throws {
+    let policy = Policy(clock: RefreshClock())
+    policy.setListener(Listener(shortcutsEnabled: true, suppressingTapActive: true,
+                                competingBindingsAcknowledged: true))
+    try #require(policy.offerRecovery("previous", expectedGeneration: 0))
+    let previous = try #require(policy.recovery?.generation)
+    let context = Context(destination: nil)
+    try #require(policy.start(mode: .held, context: context))
+    #expect(!Application.canDeferHistory(policy, saved: nil))
+    #expect(!Application.canDeferHistory(policy, saved: previous - 1))
+    #expect(Application.canDeferHistory(policy, saved: previous))
+    _ = policy.key(.escape(repeated: false), context: context)
+    #expect(policy.recovery == nil)
+    try #require(policy.start(context: context))
+    #expect(Application.canDeferHistory(policy, saved: nil))
+}
