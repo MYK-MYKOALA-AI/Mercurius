@@ -13,7 +13,7 @@
 [**Download Mercurius for Mac**](https://github.com/MYK-MYKOALA-AI/Mercurius/releases/latest/download/Mercurius.dmg) (5 MB). You need Apple Silicon and macOS 26 or later.
 
 1. Open the download and drag Mercurius onto **Applications**.
-2. Open Mercurius from Applications. Choose **Open** when macOS asks. MyKoala signs the app, and Apple scans it for known malware.
+2. Open Mercurius from Applications. Choose **Open** when macOS asks. The app is signed with a Developer ID, and Apple scans it for known malware.
 3. Follow [First dictation](#first-dictation), then hold **Fn** in an editor.
 
 Prefer to build it yourself, or built it before? See [Mac setup](#mac-setup).
