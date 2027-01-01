@@ -32,8 +32,8 @@ TASK_BIN=$(xcrun swift build --configuration release --arch arm64 --show-bin-pat
 [ -f "$TASK_BIN/CursusVox" ] || { printf '%s\n' 'Release binary is missing.' >&2; exit 1; }
 # grep exits 0 on a match, 1 on none and 2 on a read error; only 1 is clean.
 TASK_HOOKS=0
-LC_ALL=C /usr/bin/grep -aFq -- --self-test- "$TASK_BIN/CursusVox" || TASK_HOOKS=$?
-[ "$TASK_HOOKS" -ne 0 ] || { printf '%s\n' 'Release binary still contains debug-only self-test hooks.' >&2; exit 1; }
+LC_ALL=C /usr/bin/grep -aFq -e --self-test- -e --verify- "$TASK_BIN/CursusVox" || TASK_HOOKS=$?
+[ "$TASK_HOOKS" -ne 0 ] || { printf '%s\n' 'Release binary still contains debug-only self-test hooks or --verify- modes.' >&2; exit 1; }
 [ "$TASK_HOOKS" -eq 1 ] || { printf '%s\n' 'Could not read the release binary.' >&2; exit 1; }
 mkdir -p "$TASK_APP/Contents/MacOS" "$TASK_APP/Contents/Resources/Koa"
 cp "$TASK_BIN/CursusVox" "$TASK_APP/Contents/MacOS/CursusVox"

@@ -160,7 +160,8 @@ class BuildBoundary(unittest.TestCase):
                 self.assertIn('stable or beta', result.stderr)
 
     def test_release_binary_with_self_test_hooks_is_refused(self):
-        for flag in [b'--self-test-docs', b'--self-test-keys', b'--self-test-capture']:
+        for flag in [b'--self-test-docs', b'--self-test-keys', b'--self-test-capture',
+                     b'--verify-capture', b'--verify-live-preview', b'--verify-permissions', b'--verify-pill-presentation']:
             with self.subTest(flag=flag), tempfile.TemporaryDirectory() as directory:
                 root, env = self.fixture(Path(directory))
                 (Path(env['FIXTURE_BIN']) / 'CursusVox').write_bytes(b'\xcf\xfa\xed\xfe\x00\xff' + flag + b'\x00\x80')

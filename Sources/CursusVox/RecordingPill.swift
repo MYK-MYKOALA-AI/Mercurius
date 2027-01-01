@@ -250,12 +250,4 @@ import SwiftUI
         state = .init(sign: .ready, label: "Getting ready")
         render()
     }
-    static func isOnScreen(_ panel: NSWindow) -> Bool {
-        guard panel.windowNumber > 0 else { return false }
-        let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.contains {
-            ($0[kCGWindowNumber as String] as? NSNumber)?.intValue == panel.windowNumber
-                && ($0[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == ProcessInfo.processInfo.processIdentifier
-        }
-    }
 }
