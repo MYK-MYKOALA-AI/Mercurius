@@ -153,7 +153,8 @@ tests/windows/wine.sh PATH/mercurius.exe SPEECH.wav
 The Python tests use temporary homes and inert tools on a POSIX host. The desktop
 shell scripts run the real app on a virtual desktop with a virtual microphone and read back
 what arrives in a real editor and terminal. The recordings come with the Moonshine download,
-in `test_wavs`: `0.wav` and `1.wav`.
+in `test_wavs`: `0.wav` and `1.wav`. The **Desktop dictation** workflow runs these scripts on
+GitHub's hosted runners with a debug build, inside the container that `tests/integration/guest.sh` sets up.
 
 `Tests/Shared/cleanup-cases.json` holds the clean-up rules to the Mac app's. Swift and Rust
 both read it, so a rule changed on one side fails the other.

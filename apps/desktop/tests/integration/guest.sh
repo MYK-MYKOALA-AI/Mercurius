@@ -83,6 +83,8 @@ case "$phase" in
     wine)
         export WINE=/usr/lib/wine/wine64
         test -x "$WINE"
+        export WINE_PRELOAD="$HOME/amx.so"
+        cc -O2 -shared -fPIC tests/windows/amx.c -o "$WINE_PRELOAD"
         timeout -k 10 360 bash tests/windows/wine.sh "$win/mercurius.exe" "$short" ;;
     parakeet)
         # Separate, empty directory on every attempt. Only the public test audio is reused.
