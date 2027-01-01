@@ -45,6 +45,12 @@ import AppKit
             app.run()
             return
         }
+        if let block = LaunchBlock.current {
+            let blocked = BlockedLaunch(block)
+            app.delegate = blocked
+            withExtendedLifetime(blocked) { app.run() }
+            return
+        }
         let delegate = Application()
         app.delegate = delegate
         withExtendedLifetime(delegate) { app.run() }

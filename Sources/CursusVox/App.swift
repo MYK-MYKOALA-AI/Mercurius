@@ -159,13 +159,14 @@ import ServiceManagement
             }
         }
         pill = RecordingPill()
+        pill.meterLevel = { [weak self] in self?.speech.level ?? 0 }
         speech.previewEnabled = true
         speech.preview.keyterms = { [weak self] in self?.vocabulary.terms ?? [] }
-        speech.preview.changed = { [weak self] in
-            guard let self else { return }
-            guard !currentContext().secure else { return }
-            pill.preview(speech.liveTranscript, pending: !speech.preview.volatile.isEmpty,
-                         unavailable: speech.preview.unavailable, now: ProcessInfo.processInfo.systemUptime)
+        speech.observePreview(allowed: { [weak self] id in
+            guard let self, !quitting, policy.activeGeneration == id else { return false }
+            return PillDisplay.active(policy.state) == .listening && !currentContext().secure
+        }) { [weak self] _, live, pending, unavailable in
+            self?.pill.preview(live, pending: pending, unavailable: unavailable, now: ProcessInfo.processInfo.systemUptime)
         }
         home = HomePanel(); onboarding = Onboarding()
         buildStatusItem(); wireHome(); wireOnboarding()
@@ -591,7 +592,7 @@ import ServiceManagement
         }
         if home.isShown { home.level = Double(meter?.level ?? speech.level) }
         updateLight()
-        pill.level(speech.level); pill.tick(now: now)
+        if pill.content != .listening { pill.tick(now: now) }
         if defaults.bool(forKey: "learnCorrections") { correctionWatch.tick(now: now) }
         pump()
     }
@@ -787,6 +788,13 @@ import ServiceManagement
         }
         if onboarding.isVisible, onboarding.state.pressed != recording { onboarding.state.pressed = recording }
     }
+    // A previous result may still need its first permitted history write.
+    // Escape during this startup can clear that recovery before capture.
+    static func canDeferHistory(_ policy: Policy, saved: UInt64?) -> Bool {
+        guard PillDisplay.active(policy.state) == .starting else { return false }
+        return policy.recovery.map { $0.generation == saved } ?? true
+    }
+
     func refresh() {
         guard pill != nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
@@ -812,6 +820,10 @@ import ServiceManagement
             finishLog(generation, failure: policy.state == .recoverableError ? policy.message : nil)
         }
         updateLight()
+        // Do not rescan history or the outbox between ordering the ready
+        // panel and the pending audio startup task. Expiry still runs in poll.
+        if Self.canDeferHistory(policy, saved: historyGeneration),
+           !Self.retentionDue(nextExpiry, audio: nextAudioExpiry, now: Date(), instant: .now) { return }
         if let r = policy.recovery, r.generation != historyGeneration, mayKeepDictation {
             historyGeneration = r.generation
             let facts = speech.lastFacts?.generation == r.generation ? speech.lastFacts : nil

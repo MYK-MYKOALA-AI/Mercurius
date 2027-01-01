@@ -19,15 +19,17 @@ private struct Phrase {
     let words: String
     let range: CMTimeRange
     let through: CMTime
-    init(_ words: String, _ start: Int64, _ end: Int64, _ through: Int64) {
+    init(_ words: String, _ start: Int64, _ end: Int64, _ through: Int64, scale: Int32 = 1) {
         self.words = words
-        range = CMTimeRange(start: CMTime(value: start, timescale: 1),
-                            duration: CMTime(value: end - start, timescale: 1))
-        self.through = CMTime(value: through, timescale: 1)
+        range = CMTimeRange(start: CMTime(value: start, timescale: scale),
+                            duration: CMTime(value: end - start, timescale: scale))
+        self.through = CMTime(value: through, timescale: scale)
     }
 }
 
 @MainActor private final class StandInRecognizer: LocalRecognizer {
+    var previewLocale: Locale?
+    var publish: (@MainActor (String, Bool) -> Void)?
     var language: String?
     var fixedText: String?
     var phrases: [Phrase] = []
@@ -51,6 +53,7 @@ private struct Phrase {
     func start(_ audio: DictationStream, report: @escaping @MainActor (String, Bool) -> Void) async throws {
         starts += 1
         if failStart { throw AudioFailure.conversion }
+        publish = report
         reader = Task {
             for await input in audio {
                 consumed += Int(input.buffer.frameLength)
@@ -121,6 +124,7 @@ private struct Phrase {
     let clock = DictationClock()
     let policy: Policy
     let input = DictationInput()
+    var context = CleanupContext()
     let preview = StandInPreview()
     let recognizer = StandInRecognizer()
     var commits = 0
@@ -141,7 +145,7 @@ private struct Phrase {
     func pump() {
         for action in policy.drainActions() {
             switch action {
-            case let .startupRequested(id): speech.startup(id)
+            case let .startupRequested(id): speech.startup(id, context: context)
             case let .captureStarted(id): speech.capture(id)
             case let .finalizeRequested(id, _): speech.finalize(id)
             case let .saveTimedOutAudio(id):
@@ -725,4 +729,190 @@ func displayActivityEndsOnShutdownOrDeinit(shutdown: Bool) async throws {
     }
     rig = nil
     #expect(display.finishedExactlyOnce)
+}
+
+@MainActor @Test func coalescedPreviewIsProvisionalAndEndsWithItsGeneration() async throws {
+    let rig = DictationRig()
+    defer { rig.speech.shutdown() }
+    rig.recognizer.language = "en_AU"
+    let words = Vocabulary(terms: [], replacements: ["coala": "Koa"], takeBacks: TakeBack.defaults)
+    rig.context.vocabulary = words
+    try await rig.start()
+    try await rig.wait { rig.recognizer.consumed > 0 }
+    var seen: [(LiveTranscript, Bool)] = []
+    rig.speech.observePreview { [weak rig] id, live, pending, _ in
+        #expect(rig?.policy.activeGeneration == id)
+        seen.append((live, pending))
+    }
+    for i in 0..<50 { rig.preview.report("intermediate \(i)", final: false) }
+    rig.preview.report("Um, send the, uh, the file to coala.", final: false)
+    try await rig.wait { !seen.isEmpty }
+    #expect(seen.count == 1)
+    #expect(seen.last?.0.text == "Send the file to Koa.")
+    #expect(seen.last?.1 == true)
+
+    let date = "Meet next Friday? No, I mean this Monday."
+    rig.preview.report(date, final: false)
+    try await rig.wait { seen.count == 2 }
+    #expect(seen.last?.0.text == "Meet this Monday?")
+    #expect(seen.last?.0.dateDisposition == .resolved && seen.last?.1 == true)
+    rig.preview.report(date + " No, I mean", final: false)
+    try await rig.wait { seen.count == 3 }
+    #expect(seen.last?.0.text == date + " No, I mean")
+    rig.preview.report("", final: false)
+    try await rig.wait { seen.count == 4 }
+    #expect(seen.last?.0.text.isEmpty == true)
+    #expect(rig.policy.recovery == nil && rig.commits == 0)
+    rig.preview.report("do not show after release", final: false)
+    try await rig.stop()
+    #expect(seen.count == 4)
+    #expect(rig.policy.recovery?.text == "complete live transcript")
+}
+
+@MainActor @Test func queuedPreviewCannotCrossCancellationAndRestart() async throws {
+    let rig = DictationRig()
+    defer { rig.speech.shutdown() }
+    try await rig.start()
+    try await rig.wait { rig.recognizer.consumed > 0 }
+    var displayed: [String] = []
+    rig.speech.observePreview { _, live, _, _ in displayed.append(live.text) }
+    rig.preview.report("obsolete words", final: false)
+    rig.policy.cancel()
+    rig.pump()
+    try await rig.start()
+    try await rig.wait { rig.recognizer.starts == 2 && rig.recognizer.consumed >= 8000 }
+    rig.preview.report("new words", final: false)
+    try await rig.wait { displayed.last == "new words" }
+    #expect(!displayed.contains("obsolete words"))
+    #expect(rig.commits == 0)
+}
+
+@MainActor @Test(arguments: [false, true])
+func shortenedPhrasesRequireCompleteAudioAndMatchingWords(mismatch: Bool) async throws {
+    let rig = DictationRig()
+    defer { rig.speech.shutdown() }
+    let first = "Can we book a meeting for next week, Tuesday?"
+    let last = " No, I mean this week, Wednesday."
+    rig.recognizer.phrases = [
+        Phrase("Can", 0, 39600, 0, scale: 10000),
+        Phrase(first, 0, 39600, 0, scale: 10000),
+        Phrase(first, 0, 30000, 30000, scale: 10000),
+        Phrase(" No", 30000, 40800, 30000, scale: 10000),
+        Phrase(last, 30000, 60325, 30000, scale: 10000),
+        Phrase(mismatch ? " No, Wednesday." : last, 31200, 59400, 59400, scale: 10000)
+    ]
+    try await rig.start()
+    for _ in 1..<24 { try rig.input.append(4000) }
+    try rig.input.append(520)
+    try await rig.wait { rig.recognizer.consumed == 96520 }
+    try await rig.stop()
+    #expect(rig.recognizer.batches == (mismatch ? [96520] : []))
+    #expect(rig.policy.recovery?.text == (mismatch ? "full recording" : first + " " + last))
+    #expect(rig.commits == 1)
+}
+
+@MainActor @Test func previewRechecksVisibilityAfterCleanup() async throws {
+    let rig = DictationRig()
+    defer { rig.speech.shutdown() }
+    try await rig.start()
+    try await rig.wait { rig.recognizer.consumed > 0 }
+    var checks = 0
+    var displayed: [String] = []
+    rig.speech.observePreview(allowed: { _ in
+        checks += 1
+        return checks != 2 && checks != 3
+    }) { _, live, _, _ in displayed.append(live.text) }
+    rig.preview.report("revoked while pending", final: false)
+    try await rig.wait { checks == 2 }
+    rig.preview.report("already revoked", final: false)
+    #expect(checks == 3 && displayed.isEmpty)
+    rig.preview.report("allowed", final: false)
+    try await rig.wait { !displayed.isEmpty }
+    #expect(displayed == ["allowed"])
+}
+
+@MainActor @Test(arguments: [true, false], [true, false])
+func optionalPreviewCannotSupplyFinalWords(enabled: Bool, fail: Bool) async throws {
+    let rig = DictationRig(showPreview: enabled)
+    rig.recognizer.previewLocale = Locale(identifier: "en_AU")
+    let gate = AsyncStream<Void>.makeStream()
+    var calls = 0
+    rig.speech.quickPreview = QuickPreview { _, _, emit in
+        calls += 1
+        if fail { throw AudioFailure.format }
+        emit("wrong early words")
+        for await _ in gate.stream {}
+        emit("late")
+    }
+    defer { gate.continuation.finish(); rig.speech.shutdown() }
+    try await rig.start()
+    try await rig.wait { rig.recognizer.consumed > 0 && (!enabled || calls == 1) }
+    if enabled && !fail {
+        try await rig.wait { rig.preview.draftText == "wrong early words" }
+        #expect(rig.preview.isPending)
+    } else {
+        #expect(rig.preview.draftText == (enabled ? "tentative" : ""))
+    }
+    try await rig.stop()
+    #expect(calls == (enabled ? 1 : 0))
+    #expect(rig.preview.isEmpty)
+    #expect(rig.policy.recovery?.text == "complete live transcript")
+    #expect(rig.recognizer.batches.isEmpty && rig.commits == 1)
+}
+
+@MainActor @Test(arguments: ["disabled", "cancel", "secure", "release"])
+func optionalPreviewClearsHeldWordsOnExit(_ mode: String) async throws {
+    let rig = DictationRig()
+    defer { rig.speech.shutdown() }
+    rig.recognizer.previewLocale = Locale(identifier: "en_AU")
+    rig.speech.quickPreview = QuickPreview { _, _, emit in
+        emit("quick words ahead")
+        throw AudioFailure.format
+    }
+    var visible = ""
+    rig.speech.observePreview { _, live, _, _ in visible = live.text }
+    try await rig.start()
+    try await rig.wait { visible == "quick words ahead" && rig.preview.volatile == "tentative" }
+    switch mode {
+    case "disabled":
+        rig.speech.previewEnabled = false
+        #expect(visible.isEmpty)
+    case "secure":
+        rig.policy.send(.observed(Context(destination: nil, secureEventInput: true)))
+        rig.pump()
+    case "cancel":
+        rig.policy.cancel()
+        rig.pump()
+    default:
+        try await rig.stop()
+        #expect(rig.policy.recovery?.text == "complete live transcript")
+    }
+    #expect(rig.preview.draftText.isEmpty && !rig.preview.isPending)
+}
+
+@MainActor @Test(arguments: [false, true])
+func optionalPreviewStallRequiresAccurateProgress(advanceBeforeTimeout: Bool) async throws {
+    let rig = DictationRig()
+    defer { rig.speech.shutdown() }
+    rig.recognizer.previewLocale = Locale(identifier: "en_AU")
+    var retired = false
+    rig.speech.quickPreview = QuickPreview(firstWord: .milliseconds(120)) { _, _, emit in
+        defer { retired = true }
+        emit("please call")
+        try await Task.sleep(for: .seconds(10))
+    }
+    try await rig.start()
+    try await rig.wait { rig.preview.draftText == "please call" && rig.recognizer.consumed > 0 }
+    let publish = try #require(rig.recognizer.publish)
+    if !advanceBeforeTimeout {
+        publish("Please call.", false)
+        try await Task.sleep(for: .milliseconds(220))
+        #expect(!retired && rig.preview.draftText == "please call")
+    }
+    publish("Please call the office.", false)
+    try await rig.wait { retired }
+    #expect(rig.preview.draftText == "Please call the office.")
+    try await rig.stop()
+    #expect(rig.policy.recovery?.text == "complete live transcript")
+    #expect(rig.recognizer.batches.isEmpty)
 }

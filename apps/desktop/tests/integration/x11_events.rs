@@ -1,4 +1,4 @@
-use super::{Event, Key, Keys, ModMask, SPACE, Shortcut};
+use super::{ESCAPE, Event, Key, Keys, ModMask, SPACE, Shortcut};
 use crate::{
     platform::{Desktop, PasteGuard, Text, linux::X11, linux::clipboard::Clipboard},
     policy::{Action, Delivery, Policy},
@@ -29,12 +29,35 @@ fn virtual_shortcut_and_paste() {
     let shared = &keys.0;
     let space = shared.layout.lock().unwrap().code(SPACE).unwrap();
     let (probe, _) = x11rb::connect(None).unwrap();
+    let ctrl = ModMask::CONTROL;
     let grab = || {
         let mode = GrabMode::ASYNC;
-        probe.grab_key(false, shared.root, ModMask::ANY, space, mode, mode).unwrap().check()
+        probe.grab_key(false, shared.root, ctrl, space, mode, mode).unwrap().check()
     };
-    let release = || probe.ungrab_key(space, shared.root, ModMask::ANY).unwrap().check().unwrap();
+    let release = || probe.ungrab_key(space, shared.root, ctrl).unwrap().check().unwrap();
     let receive = || rx.recv_timeout(Duration::from_secs(3)).unwrap();
+
+    // The desktop owns Alt+Space and Alt+Escape. Without them this proves nothing.
+    let escape = shared.layout.lock().unwrap().code(ESCAPE).unwrap();
+    let (free, alt) = (ModMask::from(0u16), ModMask::M1);
+    let probe_key = |held: ModMask, code: u8| {
+        let mode = GrabMode::ASYNC;
+        let taken = probe.grab_key(false, shared.root, held, code, mode, mode).unwrap().check();
+        if taken.is_ok() {
+            probe.ungrab_key(code, shared.root, held).unwrap().check().unwrap();
+        }
+        taken.is_ok()
+    };
+    assert!(!probe_key(alt, space) && !probe_key(alt, escape));
+
+    // Escape cancels hands-free, when no other key is held.
+    for on in [true, false] {
+        keys.catch_escape(on);
+        shared.conn.sync().unwrap();
+        assert_eq!(probe_key(free, escape), !on);
+        assert_eq!(probe_key(ModMask::LOCK, escape), !on);
+    }
+    println!("PASS Escape alone is taken for hands-free and given back");
 
     // #125. Seed just the missing key-up condition. The real server has no key
     // down. Check the actual passive grab from a second client on both sides.

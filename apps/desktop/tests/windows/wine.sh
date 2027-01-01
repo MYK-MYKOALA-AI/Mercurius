@@ -23,7 +23,7 @@ mkdir -p "$work/home"
 printf 'model = "%s"\n' "${MODEL:-moonshine-tiny}" >"$work/settings.toml"
 # A short environment: some Wine builds crash on a very long one. On processors with AMX,
 # Wine doesn't ask Linux for permission to use it as Windows would, and the speech library
-# then crashes; WINE_PRELOAD can name a library that asks.
+# then crashes; WINE_PRELOAD can name a library that asks, built from amx.c.
 windows=(env -i HOME="$work/home" PATH="$PATH" DISPLAY=$DISPLAY PULSE_SERVER="$PULSE_SERVER"
     LD_PRELOAD="${WINE_PRELOAD:-}"
     WINEPREFIX="$prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="

@@ -1,0 +1,86 @@
+# Dictates into real windows on virtual desktops, one job per phase of
+# apps/desktop/tests/integration/guest.sh. The only audio is the public sample
+# speech that comes with the app's own model download. Wine is not Windows, and a
+# virtual Sway or Weston is not GNOME or KDE.
+name: Desktop dictation
+on:
+  pull_request:
+    paths:
+      - 'apps/desktop/**'
+      - 'Tests/Shared/**'
+      - 'Sources/CursusCore/OrdinaryWords.txt'
+      - '.github/workflows/desktop-dictation.yml'
+  push:
+    branches: [staging]
+    paths:
+      - 'apps/desktop/**'
+      - 'Tests/Shared/**'
+      - 'Sources/CursusCore/OrdinaryWords.txt'
+      - '.github/workflows/desktop-dictation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: desktop-dictation-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  dictation:
+    name: Dictation (${{ matrix.phase }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        phase: [moonshine, x11, x11-events, wayland, portal, wine]
+    env:
+      PHASE: ${{ matrix.phase }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Start a disposable Ubuntu container
+        run: |
+          git rev-parse HEAD
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          if grep -qw amx_tile /proc/cpuinfo; then echo 'AMX: yes'; else echo 'AMX: no'; fi
+          input=$RUNNER_TEMP/input
+          mkdir "$input"
+          git archive --format=tar.gz --output="$input/source.tar.gz" HEAD -- \
+            apps/desktop Tests/Shared Sources/CursusCore/OrdinaryWords.txt
+          cp apps/desktop/tests/integration/guest.sh "$input/"
+          docker run --detach --rm --init --name desktop --user 1000:1000 \
+            --security-opt no-new-privileges --shm-size 256m \
+            --mount "type=bind,src=$input,dst=/input,readonly" \
+            --env SHERPA_ONNX_ARCHIVE_DIR=/tmp/pinned --env KEEP_LOG=/tmp/app.log \
+            ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 \
+            sleep 45m
+      - name: Install the desktop and build tools
+        run: |
+          docker exec --user 0:0 --env HOME=/root desktop bash /input/guest.sh packages
+          docker exec desktop bash /input/guest.sh tools
+          docker exec desktop bash -c \
+            'env -u SHERPA_ONNX_ARCHIVE_DIR python3 ~/src/apps/desktop/scripts/archives.py /tmp/pinned'
+      - name: Build
+        run: |
+          case "$PHASE" in
+            # Compiles the event test before its timed, offline run.
+            x11-events) builds=(test) ;;
+            wine) builds=(linux windows) ;;
+            *) builds=(linux) ;;
+          esac
+          for build in "${builds[@]}"; do docker exec desktop bash /input/guest.sh "$build"; done
+      # The moonshine phase does this itself. Each job fetches its own copy, so a
+      # failed transcription check there can't block the others.
+      - name: Download the model and its public sample speech
+        if: matrix.phase != 'moonshine' && matrix.phase != 'x11-events'
+        run: |
+          docker exec desktop bash -c \
+            'MERCURIUS_MODELS=~/models ~/src/apps/desktop/target/debug/mercurius download moonshine-tiny'
+      - name: Run ${{ matrix.phase }}
+        run: docker exec desktop bash /input/guest.sh "$PHASE"
+      - name: Show the app's log
+        if: failure()
+        run: docker exec desktop bash -c 'if [[ -f $KEEP_LOG ]]; then cat "$KEEP_LOG"; fi'

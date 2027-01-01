@@ -187,7 +187,7 @@ impl Keys {
     }
 
     pub fn catch_escape(&self, on: bool) {
-        self.0.grab(ESCAPE, on);
+        self.0.grab(ESCAPE, on, 0);
     }
 
     /// False if cancelled first. The shortcut's own keys would turn a paste into something else.
@@ -315,26 +315,47 @@ impl Shared {
     fn report(&self, event: Option<Event>) {
         // Space only belongs to the shortcut while the shortcut is held.
         if let Some(Event::Held(held)) = event {
-            self.grab(SPACE, held);
+            self.grab(SPACE, held, ModMask::CONTROL.into());
         }
         if let Some(event) = event {
             _ = self.events.send(event);
         }
     }
 
-    /// Takes a key away from the app in front, or gives it back. If another program has
-    /// it already, that program keeps it and the shortcut still works.
-    fn grab(&self, keysym: u32, on: bool) {
+    /// Takes a key away from the app in front while `with` is held, or gives it back. Desktops
+    /// often own Alt+Space and Alt+Escape, and X11 refuses a grab for any modifier when another
+    /// program has even one of them. So ask for each combination. Where another program has
+    /// one, that program keeps it and the shortcut still works.
+    fn grab(&self, keysym: u32, on: bool, with: u16) {
         let Some(code) = self.layout.lock().unwrap().code(keysym) else { return };
-        let (root, any) = (self.root, ModMask::ANY);
-        let sent = if on {
+        if on {
             let mode = GrabMode::ASYNC;
-            self.conn.grab_key(false, root, any, code, mode, mode).map(|c| c.ignore_error())
+            for held in combinations(with) {
+                let sent = self.conn.grab_key(false, self.root, held, code, mode, mode);
+                _ = sent.map(|request| request.ignore_error());
+            }
         } else {
-            self.conn.ungrab_key(code, root, any).map(|c| c.ignore_error())
-        };
-        _ = sent.and_then(|()| self.conn.flush());
+            let sent = self.conn.ungrab_key(code, self.root, ModMask::ANY);
+            _ = sent.map(|request| request.ignore_error());
+        }
+        _ = self.conn.flush();
     }
+}
+
+/// Every mix of the eight modifiers that includes `with`. Caps Lock and Num Lock are among them.
+fn combinations(with: u16) -> impl Iterator<Item = ModMask> {
+    (0..=0xff).filter(move |held| held & with == with).map(ModMask::from)
+}
+
+#[test]
+fn space_needs_ctrl_and_escape_needs_nothing() {
+    let list = |with| combinations(with).map(u16::from).collect::<Vec<_>>();
+    let (space, escape) = (list(ModMask::CONTROL.into()), list(0));
+    let (ctrl, alt, lock) = (ModMask::CONTROL, ModMask::M1, ModMask::LOCK);
+    assert_eq!((space.len(), escape.len()), (128, 256));
+    assert!(space.contains(&ctrl.into()) && space.contains(&(ctrl | alt | lock).into()));
+    assert!(!space.contains(&0) && !space.contains(&alt.into()));
+    assert!(escape.contains(&0) && escape.contains(&lock.into()));
 }
 
 #[test]

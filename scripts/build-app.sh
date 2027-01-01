@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds a local developer app; never installs it or reads provider credentials.
 # MERCURIUS_CHANNEL=beta builds "Mercurius Beta", a separate app with its own settings and permissions.
+# MERCURIUS_RELEASE=1 is for scripts/release-mac.sh: no debug symbols, hardened runtime, secure timestamp.
 set -eu
 TASK_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$TASK_ROOT"
@@ -8,6 +9,12 @@ case "${MERCURIUS_CHANNEL:-stable}" in
     stable) TASK_NAME=Mercurius; TASK_BUNDLE_ID=au.com.mykoala.mercurius ;;
     beta) TASK_NAME='Mercurius Beta'; TASK_BUNDLE_ID=au.com.mykoala.mercurius.beta ;;
     *) printf '%s\n' 'MERCURIUS_CHANNEL must be stable or beta.' >&2; exit 1 ;;
+esac
+case "${MERCURIUS_RELEASE:-0}" in
+    0) ;;
+    1) [ "$TASK_NAME" = Mercurius ] || { printf '%s\n' 'Only the stable channel can be released.' >&2; exit 1; }
+       [ -f Resources/Mercurius.entitlements ] && [ ! -L Resources/Mercurius.entitlements ] || { printf '%s\n' 'Missing or symlinked resource: Mercurius.entitlements' >&2; exit 1; } ;;
+    *) printf '%s\n' 'MERCURIUS_RELEASE must be 0 or 1.' >&2; exit 1 ;;
 esac
 [ "$(uname -m)" = arm64 ] || { printf '%s\n' 'Requires an Apple Silicon Mac.' >&2; exit 1; }
 : "${MERCURIUS_SIGNING_IDENTITY:?Set your own Apple Development or Developer ID Application signing identity.}"
@@ -30,6 +37,10 @@ LC_ALL=C /usr/bin/grep -aFq -- --self-test- "$TASK_BIN/CursusVox" || TASK_HOOKS=
 [ "$TASK_HOOKS" -eq 1 ] || { printf '%s\n' 'Could not read the release binary.' >&2; exit 1; }
 mkdir -p "$TASK_APP/Contents/MacOS" "$TASK_APP/Contents/Resources/Koa"
 cp "$TASK_BIN/CursusVox" "$TASK_APP/Contents/MacOS/CursusVox"
+if [ "${MERCURIUS_RELEASE:-0}" = 1 ]; then
+    # Debug symbols name the build folder of whoever made the release. Function names stay for crash reports.
+    xcrun strip -S "$TASK_APP/Contents/MacOS/CursusVox"
+fi
 cp Resources/Info.plist "$TASK_APP/Contents/Info.plist"
 if [ "$TASK_NAME" != Mercurius ]; then
     /usr/bin/plutil -replace CFBundleIdentifier -string "$TASK_BUNDLE_ID" "$TASK_APP/Contents/Info.plist"
@@ -45,12 +56,16 @@ fi
 for TASK_RESOURCE in PrivacyInfo.xcprivacy AppIcon.icns Licences.txt cursus-clip.js PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
     cp "Resources/$TASK_RESOURCE" "$TASK_APP/Contents/Resources/$TASK_RESOURCE"
 done
-plutil -lint "$TASK_APP/Contents/Info.plist" "$TASK_APP/Contents/Resources/PrivacyInfo.xcprivacy"
-if [ -n "${MERCURIUS_SIGNING_KEYCHAIN:-}" ]; then
-    codesign --force --sign "$MERCURIUS_SIGNING_IDENTITY" --keychain "$MERCURIUS_SIGNING_KEYCHAIN" "$TASK_APP"
-else
-    codesign --force --sign "$MERCURIUS_SIGNING_IDENTITY" "$TASK_APP"
+if [ "${MERCURIUS_RELEASE:-0}" = 1 ]; then
+    TASK_PATHS=0
+    LC_ALL=C /usr/bin/grep -raFq -e /Users/ -e "$TASK_ROOT" "$TASK_APP" || TASK_PATHS=$?
+    [ "$TASK_PATHS" -eq 1 ] || { printf '%s\n' 'The app still names a private folder, or could not be read.' >&2; exit 1; }
 fi
+plutil -lint "$TASK_APP/Contents/Info.plist" "$TASK_APP/Contents/Resources/PrivacyInfo.xcprivacy"
+set -- --force --sign "$MERCURIUS_SIGNING_IDENTITY"
+[ -z "${MERCURIUS_SIGNING_KEYCHAIN:-}" ] || set -- "$@" --keychain "$MERCURIUS_SIGNING_KEYCHAIN"
+[ "${MERCURIUS_RELEASE:-0}" = 0 ] || set -- "$@" --options runtime --timestamp --entitlements Resources/Mercurius.entitlements
+codesign "$@" "$TASK_APP"
 codesign --verify --deep --strict "$TASK_APP"
 trap - EXIT HUP INT TERM
 printf '%s\n' "$TASK_APP"
