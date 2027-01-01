@@ -42,10 +42,37 @@ final class DictationStream: AsyncSequence, @unchecked Sendable {
             } else { dropped = true }
         }
     }
-    private func consumed(_ input: AnalyzerInput?) {
+    // Mirror the accurate reader's immutable, leased AnalyzerInput. No
+    // extra work on the audio tap, copy of the PCM, or second frame ledger.
+    private var preview: AsyncStream<AnalyzerInput>.Continuation?
+    private var onDrop: (@MainActor @Sendable () -> Void)?
+    func mirror(limit: Int, dropped: @escaping @MainActor @Sendable () -> Void) -> AsyncStream<AnalyzerInput> {
+        let pair = AsyncStream<AnalyzerInput>.makeStream(bufferingPolicy: .bufferingOldest(limit))
         lock.withLock {
+            preview = pair.continuation
+            onDrop = dropped
+        }
+        return pair.stream
+    }
+    func stopMirroring() {
+        let old = lock.withLock {
+            defer { preview = nil; onDrop = nil }
+            return preview
+        }
+        old?.finish()
+    }
+    private func consumed(_ input: AnalyzerInput?) {
+        let sink = lock.withLock {
             if let input { read += Int(input.buffer.frameLength) }
             else { ended = true }
+            return preview
+        }
+        guard let sink else { return }
+        guard let input else { stopMirroring(); return }
+        if case .dropped = sink.yield(input) {
+            let notify = lock.withLock { onDrop }
+            stopMirroring()
+            Task { @MainActor in notify?() }
         }
     }
     func finish() {
@@ -61,6 +88,7 @@ final class DictationStream: AsyncSequence, @unchecked Sendable {
 
 @MainActor protocol LocalRecognizer: AnyObject {
     var language: String? { get }
+    var previewLocale: Locale? { get }
     func prepare() async throws
     func start(_ audio: DictationStream, report: @escaping @MainActor (String, Bool) -> Void) async throws
     func finish() async throws -> String
@@ -69,6 +97,7 @@ final class DictationStream: AsyncSequence, @unchecked Sendable {
 }
 
 extension LocalRecognizer {
+    var previewLocale: Locale? { nil }
     // A task group would still wait for a stalled SDK child after cancellation.
     // Close the reply channel instead. The batch path retires the old analyzer.
     func liveResult(within limit: Duration) async -> String? {
@@ -95,21 +124,57 @@ struct DictationTranscript {
         let start: CMTime
         let end: CMTime
         let words: String?
+        var prefixOnly = false
+
+        func isExactReissue(_ final: String, in range: CMTimeRange) -> Bool {
+            // Bound the unmatched edges of the observed 16 kHz transcriber
+            // results. Never bridge a pause or infer words from a time gap.
+            guard prefixOnly, let words, range.start >= start, range.end <= end,
+                  range.start > start || range.end < end,
+                  range.start - start <= CMTime(value: 15, timescale: 100),
+                  end - start - range.duration <= CMTime(value: 1, timescale: 1),
+                  range.duration >= CMTimeMultiplyByRatio(end - start, multiplier: 3, divisor: 4),
+                  words.utf8.elementsEqual(final.utf8) else { return false }
+            let tokens = words.lowercased().split { !$0.isLetter && !$0.isNumber }
+            return tokens.count >= 2 && Set(tokens).count == tokens.count
+        }
     }
     private static let pendingLimit = 1024
     private var text = ""
     private var pending: [Piece] = []
     private var through = CMTime.zero
-    private var usable = true
+    enum Failure { case invalidRange, skippedInterval, limit, unfinished, noWords }
+    private var invalid: Failure?
+    var completionFailure: Failure? {
+        if let invalid { return invalid }
+        if !pending.isEmpty { return .unfinished }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .noWords : nil
+    }
 
     mutating func receive(_ words: String, range: CMTimeRange, final: Bool,
                           finalizedThrough time: CMTime, report: (String, Bool) -> Void) {
         // An unusable run can still show live words until the user releases.
-        guard usable, range.isValid, range.start.isNumeric, range.end.isNumeric,
+        guard invalid == nil, range.isValid, range.start.isNumeric, range.end.isNumeric,
               range.start >= through, range.end > range.start else {
-            usable = false
+            invalid = invalid ?? .invalidRange
             report(words, final)
             return
+        }
+        // Only a single growing hypothesis can prove that a shorter final
+        // accounts for every word. A split, revision or missing edge breaks
+        // that chain, even if the last guess happens to match again.
+        let prefixOnly: Bool
+        if pending.isEmpty {
+            prefixOnly = true
+        } else if pending.count == 1, let old = pending.first, old.prefixOnly,
+                  old.start == range.start, old.end <= range.end, let guess = old.words {
+            prefixOnly = words.utf8.starts(with: guess.utf8)
+        } else {
+            prefixOnly = false
+        }
+        if final, pending.count == 1, let old = pending.first,
+           old.isExactReissue(words, in: range) {
+            pending.removeAll(keepingCapacity: true)
         }
         var updated: [Piece] = []
         for old in pending {
@@ -124,7 +189,7 @@ struct DictationTranscript {
                 updated.append(Piece(start: range.end, end: old.end, words: nil))
             }
         }
-        updated.append(Piece(start: range.start, end: range.end, words: words))
+        updated.append(Piece(start: range.start, end: range.end, words: words, prefixOnly: prefixOnly))
         updated.sort { $0.start < $1.start }
 
         // Apple documents that a prior, unchanged result wholly before
@@ -136,7 +201,7 @@ struct DictationTranscript {
         for piece in updated {
             if let segment = piece.words { bytes += segment.utf8.count }
             if bytes > Policy.textLimit || pending.count >= Self.pendingLimit {
-                usable = false
+                invalid = .limit
                 pending.removeAll()
                 break
             }
@@ -146,12 +211,12 @@ struct DictationTranscript {
             }
             guard let segment = piece.words else {
                 // A skipped interval is now behind the finalization boundary.
-                usable = false
+                invalid = .skippedInterval
                 continue
             }
             let separator = text.isEmpty || segment.isEmpty ? "" : " "
             bytes += separator.utf8.count
-            if bytes > Policy.textLimit { usable = false; break }
+            if bytes > Policy.textLimit { invalid = .limit; break }
             text += separator + segment
             if piece.end <= range.start { report(segment, true) }
         }
@@ -159,9 +224,7 @@ struct DictationTranscript {
     }
 
     func complete() throws -> String {
-        guard usable, pending.isEmpty, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AudioFailure.empty
-        }
+        guard completionFailure == nil else { throw AudioFailure.empty }
         return text
     }
 }
@@ -170,11 +233,13 @@ struct DictationTranscript {
     // The full-pass fallback may replace the live module. Report the
     // recogniser that produced the final text, never a later Settings choice.
     var language: String? { module.selectedLocales.first?.identifier }
+    var previewLocale: Locale? { volatileResults ? module.selectedLocales.first : nil }
     private var module: SpeechTranscriber
     private var analyzer: SpeechAnalyzer
     private var format: AVAudioFormat?
     private var results: Task<String, Error>?
     private var finishing = false
+    private(set) var transcriptFailure: DictationTranscript.Failure?
     private let volatileResults: Bool
 
     init(_ module: SpeechTranscriber, volatileResults: Bool = false) {
@@ -202,7 +267,8 @@ struct DictationTranscript {
                                    finalizedThrough: result.resultsFinalizationTime, report: report)
             }
             guard self?.finishing == true else { throw AudioFailure.conversion }
-            return try transcript.complete()
+            do { return try transcript.complete() }
+            catch { self?.transcriptFailure = transcript.completionFailure; throw error }
         }
         try await analyzer.start(inputSequence: audio)
     }

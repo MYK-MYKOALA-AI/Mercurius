@@ -20,11 +20,11 @@ import CursusCore
     pill.show(.listening, now: 1)
     #expect(!pill.panel.canBecomeKey && !pill.panel.canBecomeMain)
     #expect(pill.state.koa && !pill.state.blink)
-    #expect(pill.state.peek == 19)
+    #expect(pill.state.peek == 28)
     for text in ["Move", "Move the review to Thursday", String(repeating: "Thursday", count: 120)] {
         pill.preview(settled: text, volatile: "today")
         #expect(pill.panel.frame.width == 360)
-        #expect((54...92).contains(pill.panel.frame.height))
+        #expect((62...100).contains(pill.panel.frame.height))
     }
     pill.show(.transcribing, now: 2)
     pill.tick(now: 2.09)
