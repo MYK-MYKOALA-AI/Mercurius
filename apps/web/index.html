@@ -6,13 +6,13 @@
     <meta name="theme-color" content="#180f20" />
     <meta
       name="description"
-      content="Open-source voice typing for Mac, Windows and Linux. Dictate locally, try a correction and build Mercurius from source."
+      content="Open-source voice typing for Mac, Windows and Linux. Dictate locally and try a correction."
     />
     <meta name="referrer" content="no-referrer" />
     <meta property="og:title" content="Mercurius — Your voice. Delivered." />
     <meta
       property="og:description"
-      content="Open-source voice typing for Mac, Windows and Linux. Dictate locally, try a correction and build Mercurius from source."
+      content="Open-source voice typing for Mac, Windows and Linux. Dictate locally and try a correction."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://mercurius.mykoala.com.au/" />
@@ -24,7 +24,7 @@
     <link rel="preload" href="assets/fonts/InstrumentSans.woff2?v=a9e243f6" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="styles.css?v=7042fa1a" />
     <script src="assets/visits.js?v=0bafaa32" defer></script>
-    <script src="assets/site.js?v=0d76b3f6" defer></script>
+    <script src="assets/site.js?v=cbd77f71" defer></script>
   </head>
   <body id="top">
     <a class="skip" href="#main">Skip to content</a>
@@ -86,32 +86,51 @@
           </div>
           <div id="platform" aria-live="polite">
             <div class="instructions" data-install="mac-src">
-              <h3>Mac · Source ZIP</h3>
-              <p class="where">Extract the <a href="https://github.com/MYK-MYKOALA-AI/Mercurius/archive/refs/heads/main.zip">source ZIP</a>. Open Terminal in the folder with README.md.</p>
-              <p class="needs">
-                Apple Silicon · macOS 26+ · Xcode with Swift 6.2+ · Apple Development or Developer ID
-                Application identity
-              </p>
-              <div class="cmd">
-                <code tabindex="0">sh scripts/install.sh</code>
-                <button class="btn" hidden>Copy command</button>
+              <h3>Mac</h3>
+              <p class="where">Open the download, then drag Mercurius onto Applications.</p>
+              <p class="needs">Apple Silicon · macOS 26+ · 5 MB</p>
+              <div class="btns">
+                <a class="btn" href="https://github.com/MYK-MYKOALA-AI/Mercurius/releases/latest/download/Mercurius.dmg">Download for Mac ↓</a>
               </div>
-              <p class="warning">
-                Quit Mercurius first. The default build replaces ~/Applications/Mercurius.app and opens the
-                new copy.
-              </p>
               <details class="guide">
-                <summary>Mac setup, troubleshooting and updates</summary>
+                <summary>First launch, updates and switching from a source build</summary>
+                <p>
+                  Open Mercurius from Applications and choose Open when macOS asks. The app is signed with
+                  a Developer ID, and Apple scans it for known malware. Setup asks for Microphone, Speech Recognition,
+                  Accessibility and Input Monitoring one at a time. Download your speech language if it
+                  asks, try the shortcut, then choose Finish setup. After that, hold Fn in any editor to
+                  talk.
+                </p>
+                <p>
+                  Mercurius doesn’t update itself. To update, quit it from the menu bar, download it again and
+                  replace the copy in Applications.
+                </p>
+                <p>
+                  Built it from source before? Quit that copy and move ~/Applications/Mercurius.app to the
+                  Trash first. If the shortcut or pasting stops working, remove Mercurius from Accessibility and
+                  Input Monitoring in System Settings, then allow it again.
+                </p>
+              </details>
+              <details class="guide">
+                <summary>Build it yourself from source</summary>
+                <p>
+                  Extract the <a href="https://github.com/MYK-MYKOALA-AI/Mercurius/archive/refs/heads/main.zip">source ZIP</a>. Open Terminal in the folder with README.md. You need Xcode with
+                  Swift 6.2+ and an Apple Development or Developer ID Application identity.
+                </p>
+                <div class="cmd">
+                  <code tabindex="0">sh scripts/install.sh</code>
+                  <button class="btn" hidden>Copy command</button>
+                </div>
+                <p>
+                  Quit Mercurius first. If you used the download, move the copy in Applications to the Trash.
+                  The default build replaces ~/Applications/Mercurius.app and opens the new copy. Read the
+                  installer before running it as a regular user.
+                </p>
                 <p>
                   Open Xcode once. Under Settings → Accounts, add your Apple Account. Choose Manage
                   Certificates → + → Apple Development. For a separate Beta copy use
                   <code>MERCURIUS_CHANNEL=beta sh scripts/install.sh</code>. Keep the same signing identity and
-                  channel for updates. Allow Microphone, Speech Recognition, Accessibility and Input
-                  Monitoring when needed. Finish setup, focus an editor and hold Fn to talk.
-                </p>
-                <p>
-                  Read the installer before running it as a regular user. If setup stops, fix the reported
-                  problem and retry. To update, quit Mercurius and repeat with a fresh trusted copy.
+                  channel for updates.
                 </p>
               </details>
             </div>
@@ -236,7 +255,8 @@
           </div>
           <p role="status" id="copyStatus"></p>
           <p class="sourceNote">
-            Build from source. Windows and Linux are experimental. No prebuilt download is available yet.
+            Windows and Linux are experimental and built from source. No public app package is available for
+            either yet.
           </p>
         </div>
       </section>
