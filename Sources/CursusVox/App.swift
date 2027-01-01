@@ -138,7 +138,6 @@ import ServiceManagement
         policy.setBinding(preferences.binding)
         keys.controlOptionChords = policy.binding == .controlOption
         polish.setEnabled(preferences.polish)
-        speech.keyterms = { [weak self] in self?.vocabulary.terms ?? Vocabulary.seed }
         defaults.register(defaults: ["openAtLogin": AppIdentity.current.opensAtLoginByDefault,
             "learnCorrections": true, "autoAddNames": true, "showKoa": true, "clipKey": 13])
         speech.recordedFacts = { [weak self] facts in
@@ -159,7 +158,6 @@ import ServiceManagement
         pill = RecordingPill()
         pill.meterLevel = { [weak self] in self?.speech.level ?? 0 }
         speech.previewEnabled = true
-        speech.preview.keyterms = { [weak self] in self?.vocabulary.terms ?? [] }
         speech.observePreview(allowed: { [weak self] id in
             guard let self, !quitting, policy.activeGeneration == id else { return false }
             return PillDisplay.active(policy.state) == .listening && !currentContext().secure

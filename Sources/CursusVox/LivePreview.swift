@@ -79,7 +79,6 @@ import ObjectiveC
         changed?()
     }
     var changed: (() -> Void)?
-    var keyterms: () -> [String] = { [] }
     // About a minute of speech; the pill shows only the tail anyway.
     static let characterLimit = 2000
     // About 20 s of audio while the recogniser starts (each chunk is ~21 ms, under 1 KB); later chunks are dropped.

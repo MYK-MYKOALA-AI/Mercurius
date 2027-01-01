@@ -27,7 +27,6 @@ extension NativeAudio: SpeechInput {}
     // selected engine failed over, why.
     private(set) var lastSpeechMillis: Int?
     private(set) var lastFallbackReason: String?
-    var keyterms: () -> [String] = { Vocabulary.seed }
     var cleanup: ((String, _ budget: TimeInterval, CleanupContext) async -> CleanupOutcome)?
     var recordedFacts: ((Facts) -> Void)?
     private var activeRecoveryConfiguration: RecoveryConfiguration?
@@ -72,7 +71,6 @@ extension NativeAudio: SpeechInput {}
         let fallback: String?
         var cleanup: CleanupOutcome?
         let at: TimeInterval
-        var dictionaryCorrections: [String] = []
         var language: String? = nil
         func expired(now: TimeInterval) -> Bool { now - at >= Policy.recoveryLifetime }
     }
@@ -313,8 +311,6 @@ extension NativeAudio: SpeechInput {}
         savedRecording = nil
         activeRecoveryConfiguration = .recovered
         cleanupContext = context
-        let frozenTerms = context.vocabulary?.terms ?? keyterms()
-        preview.keyterms = { frozenTerms }
         startupTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -555,7 +551,6 @@ extension NativeAudio: SpeechInput {}
     func finishRecognized(_ recognized: Facts, context: CleanupContext, budget: TimeInterval,
                           isCurrent: () -> Bool) async -> String? {
         var facts = recognized
-        facts.dictionaryCorrections = context.vocabulary?.appliedCorrections(in: facts.raw) ?? []
         if isCurrent() {
             event?(.recognizedSpeech(facts.generation, facts.raw, context.vocabulary ?? Vocabulary(terms: []),
                                      language: facts.language, spokenBreaks: context.spokenBreaks))

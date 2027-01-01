@@ -404,8 +404,6 @@ actor ScreenReader {
 
     func read(origin: ScreenText.Origin, wantPage: Bool, deadline: Date) async -> ScreenText.Capture? {
         guard isCurrent(origin) else { return nil }
-        let app = AXUIElementCreateApplication(origin.pid)
-        AXUIElementSetMessagingTimeout(app, 0.5)
         var best: ScreenText.Capture?
         // Chrome takes a few seconds to build a background or freshly asked-for page.
         while Date() < deadline, !Task.isCancelled {
