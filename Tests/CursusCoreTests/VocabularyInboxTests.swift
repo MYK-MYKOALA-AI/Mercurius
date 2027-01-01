@@ -132,17 +132,7 @@ struct VocabularyInboxTests {
     #expect(!inbox.ignored.contains { $0.term == "Name0" })
 }
 
-@Test func capitalisedLearnedRulesCanBeEditedDeletedAndUndone() throws {
-    let saved = (terms: ["Vercel", "Other"], replacements: ["Versel": "Vercel", "OtherKey": "Other"])
-    let original = "Vercel\nOther\nVersel → Vercel\nOtherKey → Other"
-    let deleted = try #require(DictionaryImport.applyEdit(from: original, to: "Vercel\nOther\nOtherKey → Other",
-        builtIn: Vocabulary(terms: []), saved: saved))
-    #expect(deleted.replacements == ["OtherKey": "Other"])
-    #expect(deleted.terms == saved.terms)
-    let edited = try #require(DictionaryImport.applyEdit(from: original,
-        to: "Vercel\nOther\nVERSEL → Other\nOtherKey → Other", builtIn: Vocabulary(terms: []), saved: saved))
-    #expect(edited.replacements == ["versel": "Other", "OtherKey": "Other"])
-
+@Test func capitalisedLearnedRulesCanBeUndone() throws {
     var inbox = VocabularyInbox()
     inbox.suggest(term: "Vercel", from: "Versel", source: .correction)
     let id = try #require(inbox.pending.first?.id)

@@ -13,39 +13,6 @@ public struct DictionaryImport: Equatable, Sendable {
     public var skipped: [String] = []   // lines that read as sentences or code
     public init() {}
 
-    // What the user changed in an edited copy of their list, applied to the saved
-    // list as it is now: words added elsewhere meanwhile (a learned word) survive.
-    public static func applyEdit(from original: String, to edited: String, builtIn: Vocabulary,
-                                 saved: (terms: [String], replacements: [String: String]))
-        -> (terms: [String], replacements: [String: String])? {
-        let before = parse(original, existing: builtIn), after = parse(edited, existing: builtIn)
-        guard after.overLimit.isEmpty, after.tooLong.isEmpty, after.skipped.isEmpty else { return nil }
-        let keptTerms = Set(after.newTerms)
-        let keptPairs = Dictionary(after.newReplacements.map { ($0.from, $0.to) }, uniquingKeysWith: { $1 })
-        var result = saved
-        // A term the user removed or respelled ("vercel" -> "Vercel") goes; the new spelling is added below.
-        let keptLower = Set(after.newTerms.map { $0.lowercased() })
-        for term in before.newTerms where !keptTerms.contains(term) {
-            // Respelled: drop exactly the old spelling. Deleted: drop it in any case ("github" learned as "GitHub").
-            if keptLower.contains(term.lowercased()) { result.terms.removeAll { $0 == term } }
-            else { result.terms.removeAll { $0.lowercased() == term.lowercased() } }
-        }
-        // The parser folds source keys. Older learned rules retained the
-        // spoken casing, so match the saved keys without respelling other rules.
-        let removed = Set(before.newReplacements.map(\.from)).subtracting(keptPairs.keys)
-        result.replacements = result.replacements.filter { !removed.contains($0.key.lowercased()) }
-        let had = Set(before.newTerms)
-        var added = DictionaryImport()
-        added.newTerms = after.newTerms.filter { !had.contains($0) }
-        // Only pairs the user added or changed: an unchanged pair never overwrites one learned meanwhile.
-        let hadPairs = Dictionary(before.newReplacements.map { ($0.from, $0.to) }, uniquingKeysWith: { $1 })
-        added.newReplacements = after.newReplacements.filter { hadPairs[$0.from] != $0.to }
-        result = added.merged(into: result)
-        let unique = Set((builtIn.terms + result.terms).map { $0.lowercased() })
-        guard unique.count <= Vocabulary.maxTerms else { return nil }   // would go over the limit
-        return result
-    }
-
     public static func parse(_ text: String, existing: Vocabulary) -> DictionaryImport {
         var result = DictionaryImport()
         var known = Set(existing.terms.map { $0.lowercased() })
@@ -292,7 +259,7 @@ public enum CorrectionLearner {
 // Names the user keeps saying that the dictionary doesn't have yet. Dictation text
 // is erased after 10 minutes; only the name-like words from each one are kept, in
 // memory, for a day. They're offered on the Dictionary page and, unless Settings
-// turns it off, added on their own (autoAdd).
+// turns it off, added on their own.
 public enum RepeatedTerms {
     public static let textLifetime: TimeInterval = 10 * 60
     public static let namesLifetime: TimeInterval = 24 * 60 * 60
@@ -360,13 +327,5 @@ public enum RepeatedTerms {
             .filter { $0.count >= minimumCount && $0.dictations >= 2 && !isCommonWord($0.spelling) }
             .sorted { $0.count != $1.count ? $0.count > $1.count : $0.spelling < $1.spelling }
             .prefix(limit).map { Suggestion(term: $0.spelling, count: $0.count) }
-    }
-
-    // The names to add to the dictionary now. `added` holds every name added this way
-    // before (lowercased), so one the user then removed is never added again.
-    public static func autoAdd(names seen: [[String]], existing: Vocabulary, added: Set<String>,
-                               isCommonWord: (String) -> Bool = { _ in false }) -> [String] {
-        suggest(names: seen, existing: existing, limit: Vocabulary.maxTerms, isCommonWord: isCommonWord)
-            .map(\.term).filter { !added.contains($0.lowercased()) }
     }
 }

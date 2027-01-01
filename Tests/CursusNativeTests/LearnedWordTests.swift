@@ -3,28 +3,6 @@ import Testing
 import CursusCore
 @testable import CursusVox
 
-@Test func aLearnedFixAddsTheReplacementAndTheTerm() {
-    let saved = LearnedWord.apply(.init(heard: "Vassal", correct: "Vercel"),
-                                  to: (terms: ["Maelah"], replacements: [:]), builtIn: Vocabulary.seed)
-    #expect(saved.replacements == ["vassal": "Vercel"])
-    #expect(saved.terms == ["Maelah", "Vercel"])
-}
-
-@Test func aCaseFixUpdatesTheSpellingWithoutAReplacement() {
-    let saved = LearnedWord.apply(.init(heard: "maelah", correct: "Maelah"),
-                                  to: (terms: ["maelah"], replacements: [:]), builtIn: Vocabulary.seed)
-    #expect(saved.replacements.isEmpty)
-    #expect(saved.terms == ["Maelah"])
-}
-
-@Test func aFullDictionaryStillLearnsTheReplacement() {
-    let full = (1...Vocabulary.maxTerms).map { "Word\($0)x" }
-    let saved = LearnedWord.apply(.init(heard: "Vassal", correct: "Vercel"),
-                                  to: (terms: full, replacements: [:]), builtIn: [])
-    #expect(saved.terms.count == Vocabulary.maxTerms)
-    #expect(saved.replacements["vassal"] == "Vercel")
-}
-
 @MainActor @Test func spellCheckerUsesEnglishAndPreservesCase() {
     let common = CorrectionWatch.isCommonWord("Monday") { word, language in
         #expect(word == "Monday")

@@ -38,16 +38,13 @@ private let existing = Vocabulary(terms: ["Supabase", "Grok"], replacements: ["s
     #expect(result.overLimit.count == count - (Vocabulary.maxTerms - existing.terms.count))
 }
 
-@Test func dictionaryImportAndEditRetainWordsBeyondSpeechHintLimit() throws {
+@Test func dictionaryImportRetainsWordsBeyondSpeechHintLimit() {
     let listed = (1...150).map { "Project\($0)x" }.joined(separator: "\n")
     let imported = DictionaryImport.parse(listed, existing: existing)
     #expect(imported.newTerms.count == 150)
     #expect(imported.overLimit.isEmpty)
     let saved = imported.merged(into: (terms: [], replacements: [:]))
-    let edited = try #require(DictionaryImport.applyEdit(from: listed, to: listed + "\nExtraProject",
-        builtIn: existing, saved: saved))
-    #expect(edited.terms.count == 151)
-    #expect(edited.terms.last == "ExtraProject")
+    #expect(saved.terms.count == 150)
 }
 
 @Test func importNeverTakesCodeOrSentences() {
@@ -160,23 +157,6 @@ private func compare(_ before: String, _ pasted: String, _ now: String,
     #expect(DictionaryImport.parse(long + " → word", existing: existing).tooLong.count == 1)
 }
 
-@Test func savingAnEditKeepsWordsAddedMeanwhile() {
-    let builtIn = Vocabulary(terms: Vocabulary.seed)
-    let shown = "Vercel\nMaelah"
-    // While the user edits (deleting Maelah, adding Kora), a learned word arrives.
-    let saved = (terms: ["Vercel", "Maelah", "Riverton"], replacements: ["vassal": "Vercel"])
-    let updated = DictionaryImport.applyEdit(from: shown, to: "Vercel\nKora", builtIn: builtIn, saved: saved)
-    #expect(updated?.terms == ["Vercel", "Riverton", "Kora"])
-    #expect(updated?.replacements == ["vassal": "Vercel"])
-    // Removing a pair line removes the replacement.
-    let pairs = DictionaryImport.applyEdit(from: "vassal → Vercel", to: "", builtIn: builtIn,
-                                           saved: (terms: ["Vercel"], replacements: ["vassal": "Vercel"]))
-    #expect(pairs?.replacements.isEmpty == true)
-    // Going over the limit refuses the save.
-    let full = (terms: (1...(Vocabulary.maxTerms - builtIn.terms.count)).map { "Word\($0)x" }, replacements: [String: String]())
-    #expect(DictionaryImport.applyEdit(from: "", to: "Extraname", builtIn: builtIn, saved: full) == nil)
-}
-
 @Test func namesOutliveTheTextTheyCameFrom() {
     #expect(RepeatedTerms.textLifetime == 600)
     #expect(RepeatedTerms.names(in: "Ping Maelah about the Vercel deploy, OK?") == ["Ping", "Maelah", "Vercel"])
@@ -184,17 +164,6 @@ private func compare(_ before: String, _ pasted: String, _ now: String,
     let seen = [["Maelah", "Vercel"], ["Vercel"], ["Maelah", "Vercel"], ["Maelah"]]
     #expect(RepeatedTerms.suggest(names: seen, existing: Vocabulary(terms: []))
             == [.init(term: "Maelah", count: 3), .init(term: "Vercel", count: 3)])
-}
-
-@Test func savingRespellsATermAndNeverRevertsALearnedPair() {
-    let builtIn = Vocabulary(terms: [])
-    let shown = "maezza → Maela\nvercel"
-    // Learned meanwhile: the pair now points to "Maelah".
-    let saved = (terms: ["vercel", "Maela", "Maelah"], replacements: ["maezza": "Maelah"])
-    let result = DictionaryImport.applyEdit(from: shown, to: "maezza → Maela\nVercel", builtIn: builtIn, saved: saved)
-    #expect(result?.replacements["maezza"] == "Maelah")
-    #expect(result?.terms.contains("Vercel") == true)
-    #expect(result?.terms.contains("vercel") == false)
 }
 
 @Test func soundAlikeAndMultiWordFixesAreLearned() {
@@ -245,13 +214,6 @@ private func compare(_ before: String, _ pasted: String, _ now: String,
     #expect(RepeatedTerms.suggest(names: [["Vercel", "Vercel", "Vercel"]], existing: Vocabulary(terms: [])).isEmpty)
     #expect(RepeatedTerms.suggest(names: [["Vercel"], ["Vercel", "Vercel"]], existing: Vocabulary(terms: []))
             == [.init(term: "Vercel", count: 3)])
-}
-
-@Test func namesSaidOftenAreAddedOnceAndNotAgainAfterRemoval() {
-    let seen = [["Maelah"], ["Maelah", "Vercel"], ["Maelah"], ["Vercel"]]
-    #expect(RepeatedTerms.autoAdd(names: seen, existing: existing, added: []) == ["Maelah"])
-    #expect(RepeatedTerms.autoAdd(names: seen, existing: existing, added: ["maelah"]).isEmpty)
-    #expect(RepeatedTerms.autoAdd(names: seen, existing: existing, added: [], isCommonWord: { $0 == "Maelah" }).isEmpty)
 }
 
 @Test func dictionarySupportsMultiwordNamesAndApostrophes() {
