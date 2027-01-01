@@ -117,7 +117,8 @@ extension Application {
     }
 
     func captureScreen(route: CaptureRoute = .clip) {
-        guard prepareClipRun() else { return }
+        // A clip can be taken again. Speech can't.
+        guard !policy.isKeepingSpeech, prepareClipRun() else { return }
         if policy.isActive { policy.cancel(reason: "Clip window started"); pump() }
         guard let front = FrontApp.current() else {
             Self.clipLog.info("window clip refused: no front app could be read")

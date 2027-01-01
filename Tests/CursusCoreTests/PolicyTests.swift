@@ -1215,3 +1215,68 @@ private actor DeliveryGate {
     #expect(h.commit(paste, context: owned, result: .pasteSent) == nil)
     #expect(h.token() == nil)
 }
+
+@MainActor private func hold(_ h: Harness, _ down: Bool) {
+    h.policy.key(.flags(fn: down, control: false, option: false), context: h.context)
+}
+@MainActor private func holdAndRecord(_ h: Harness) throws -> UInt64 {
+    hold(h, true)
+    let id = try #require(h.policy.activeGeneration)
+    h.policy.send(.startupCompleted(id, h.ready, acquiredAdapter: true))
+    return id
+}
+
+@MainActor @Test func aStrayKeyNeverErasesALongRecording() throws {
+    let h = Harness()
+    let id = try holdAndRecord(h)
+    #expect(!h.policy.isKeepingSpeech)
+    h.clock.now = Policy.shortcutWindow
+    #expect(h.policy.isKeepingSpeech)
+    h.policy.key(.otherKeyDown, context: h.context)
+    #expect(h.policy.activeGeneration == id)
+    hold(h, false)
+    #expect(h.policy.drainActions().contains(.finalizeRequested(id, timed: false)))
+}
+
+@MainActor @Test func handsFreeSpeechIsKeptFromTheStart() {
+    let h = Harness()
+    _ = h.begin(.toggle)
+    #expect(h.policy.isKeepingSpeech)
+    h.policy.stop()
+    #expect(!h.policy.isKeepingSpeech)
+}
+
+@MainActor @Test func holdingEarlyStartsOnceTheLastDictationEnds() throws {
+    for text in ["first words", ""] {
+        let h = Harness()
+        let first = try holdAndRecord(h)
+        h.clock.now = 1
+        hold(h, false)
+        hold(h, true)
+        h.policy.send(.tick)
+        #expect(h.policy.activeGeneration == first)
+        h.policy.send(.final(first, text))
+        if !text.isEmpty {
+            h.commit(try #require(h.token()), result: .copied(attributableCounter: 11))
+            h.commit(try #require(h.token()), result: .axConfirmed)
+        }
+        #expect(!h.policy.isActive)
+        h.policy.send(.tick)
+        #expect(try #require(h.policy.activeGeneration) > first)
+        #expect(h.policy.state == .startingHeld)
+    }
+}
+
+@MainActor @Test func lettingGoOrCancellingForgetsAnEarlyHold() throws {
+    for cancels in [false, true] {
+        let h = Harness()
+        let first = try holdAndRecord(h)
+        h.clock.now = 1
+        hold(h, false)
+        hold(h, true)
+        if cancels { h.policy.key(.escape(repeated: false), context: h.context) }
+        else { hold(h, false); h.policy.send(.final(first, "")) }
+        h.policy.send(.tick)
+        #expect(!h.policy.isActive)
+    }
+}

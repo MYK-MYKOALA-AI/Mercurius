@@ -58,8 +58,8 @@ final class AudioAccumulator: @unchecked Sendable {
     private let spool: RecordingSpool
     private var buffered: AVAudioFrameCount = 0
     private static let maximum = AVAudioFrameCount(RecordingTime.limit * 16_000)
-    private let converter: AVAudioConverter
-    private let sourceFormat: AVAudioFormat
+    private var converter: AVAudioConverter
+    private var sourceFormat: AVAudioFormat
     private let format: AVAudioFormat
     private var accepting = true
     private var failure: AudioFailure?
@@ -180,6 +180,19 @@ final class AudioAccumulator: @unchecked Sendable {
               current == sourceFormat, error == nil else { throw AudioFailure.device }
         install(current)
     }
+    var inputFormat: AVAudioFormat { lock.withLock { sourceFormat } }
+    // The same recording carries on from a microphone in a new format. Call this
+    // only while no tap is installed.
+    func switchInput(to current: AVAudioFormat) throws {
+        try lock.withLock {
+            guard accepting, failure == nil, current.sampleRate > 0, current.channelCount > 0,
+                  let next = AVAudioConverter(from: current, to: format) else { throw AudioFailure.device }
+            // The old converter still holds the last few samples it was given.
+            try convert(nil, ending: true)
+            converter = next
+            sourceFormat = current
+        }
+    }
     func inputChanged() {
         lock.withLock {
             guard accepting else { return }
@@ -290,20 +303,36 @@ enum AudioTap {
         self.accumulator = accumulator
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak accumulator] _ in accumulator?.inputChanged() }
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.configurationChanged() } }
+    }
+    // macOS posts this for harmless changes too, and a Bluetooth headset posts it
+    // as its microphone turns on. Only a microphone that can't carry on ends the recording.
+    private func configurationChanged() {
+        guard let engine, let accumulator, tapInstalled else { return }
+        if engine.isRunning, engine.inputNode.outputFormat(forBus: 0) == accumulator.inputFormat { return }
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        tapInstalled = false
+        do { try listen(engine, accumulator) }
+        catch { accumulator.inputChanged() }
     }
     func start() throws {
         guard let engine, let accumulator, !tapInstalled else {
             throw AudioFailure.device
         }
+        do { try listen(engine, accumulator) }
+        catch { close(); throw AudioFailure.device }
+    }
+    private func listen(_ engine: AVAudioEngine, _ accumulator: AudioAccumulator) throws {
         let input = engine.inputNode
-        try accumulator.installTap(using: input.outputFormat(forBus: 0)) { format in
+        let current = input.outputFormat(forBus: 0)
+        if current != accumulator.inputFormat { try accumulator.switchInput(to: current) }
+        try accumulator.installTap(using: current) { format in
             input.installTap(onBus: 0, bufferSize: 1024, format: format, block: AudioTap.callback(for: accumulator))
         }
         tapInstalled = true
         engine.prepare()
-        do { try engine.start() }
-        catch { close(); throw AudioFailure.device }
+        try engine.start()
     }
     func setPreviewTap(_ tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?) { accumulator?.setTap(tap) }
     func finish(allowInterruptedInput: Bool = false) throws -> AudioBatch {
