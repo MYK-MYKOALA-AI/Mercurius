@@ -21,12 +21,20 @@ const UNKNOWN: &str = "<unk>";
 /// What the user sees there instead, so that missing words don't go unnoticed.
 const GAP: &str = "…";
 
-fn mark_unknown(text: &str) -> String {
-    let mut text = text.trim().replace(UNKNOWN, GAP);
-    while text.contains("……") {
-        text = text.replace("……", GAP);
+fn mark_unknown(text: String) -> Result<String, String> {
+    if !text.contains(UNKNOWN) {
+        return Ok(text);
     }
-    text
+    let mut text = text.replace(UNKNOWN, GAP);
+    for gaps in ["… …", "……"] {
+        while text.contains(gaps) {
+            text = text.replace(gaps, GAP);
+        }
+    }
+    if !text.contains(char::is_alphanumeric) {
+        return Err("Couldn't make out the words. Try again.".into());
+    }
+    Ok(text)
 }
 
 pub enum Job {
@@ -117,7 +125,7 @@ impl Transcriber {
         stream.accept_waveform(split::RATE as i32, samples);
         recognizer.decode(&stream);
         let result = stream.get_result().ok_or("The speech model gave no answer.")?;
-        Ok(mark_unknown(&result.text))
+        Ok(result.text.trim().to_string())
     }
 
     /// Everything at once, for a file.
@@ -138,10 +146,7 @@ impl Transcriber {
     fn complete(&self, mut take: Take) -> Result<String, String> {
         let resampler = take.resampler.as_ref().ok_or("The microphone sent no sound.")?;
         take.samples.extend(resampler.resample(&[], true));
-        let text = take.finish(|samples| self.hear(samples))?;
-        if text.contains(GAP) && !text.contains(char::is_alphanumeric) {
-            return Err("Couldn't make out the words. Try again.".into());
-        }
+        let text = mark_unknown(take.finish(|samples| self.hear(samples))?)?;
         let language = (self.model == "moonshine-tiny").then_some("en");
         Ok(cleanup::clean(&text, &self.words, language))
     }
@@ -241,9 +246,12 @@ fn finishing_a_backlog_preserves_every_sample_in_bounded_chunks() {
 
 #[test]
 fn unknown_sound_is_a_visible_gap() {
-    assert_eq!(mark_unknown(" Meet me at nine. "), "Meet me at nine.");
-    assert_eq!(mark_unknown("Meet me <unk><unk><unk> nine."), "Meet me … nine.");
-    assert_eq!(mark_unknown(&UNKNOWN.repeat(42)), GAP);
+    let shown = |text: &str| mark_unknown(text.into());
+    assert_eq!(shown("Wait…… what?").unwrap(), "Wait…… what?");
+    assert_eq!(shown("Meet me <unk><unk><unk> nine.").unwrap(), "Meet me … nine.");
+    assert_eq!(shown("Meet me. <unk> <unk><unk> <unk>").unwrap(), "Meet me. …");
+    assert!(shown(&UNKNOWN.repeat(42)).is_err());
+    assert!(shown("<unk> <unk>.").is_err());
 }
 
 #[test]
