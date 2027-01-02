@@ -177,7 +177,7 @@ final class AudioAccumulator: @unchecked Sendable {
         // The engine notification can arrive after start. Pass the exact
         // checked format to AVFoundation without querying the input again.
         guard current.sampleRate.isFinite, current.sampleRate > 0, current.channelCount > 0,
-              current == sourceFormat, error == nil else { throw AudioFailure.device }
+              lock.withLock({ current == sourceFormat && failure == nil }) else { throw AudioFailure.device }
         install(current)
     }
     var inputFormat: AVAudioFormat { lock.withLock { sourceFormat } }
@@ -185,7 +185,7 @@ final class AudioAccumulator: @unchecked Sendable {
     // only while no tap is installed.
     func switchInput(to current: AVAudioFormat) throws {
         try lock.withLock {
-            guard accepting, failure == nil, current.sampleRate > 0, current.channelCount > 0,
+            guard accepting, failure == nil, current.sampleRate.isFinite, current.sampleRate > 0, current.channelCount > 0,
                   let next = AVAudioConverter(from: current, to: format) else { throw AudioFailure.device }
             // The old converter still holds the last few samples it was given.
             try convert(nil, ending: true)
