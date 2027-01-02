@@ -108,6 +108,44 @@ private struct Take {
     #expect(grown.text == "Send it.")
 }
 
+@Test func aFinalWithoutWordsKeepsTheSecondPass() {
+    var take = Take(speech: [0..<15, 20..<90], length: 100)
+    take.hear("", 0..<20)
+    take.hear("", 0..<15, final: true)
+    take.hear("Send the wire", 20..<100)
+    take.hear("Send the wire", 20..<100, final: true)
+    #expect(take.text == nil)
+}
+
+@Test func anEarlierPhraseCannotCoverForOneThatLostAWord() {
+    var take = Take(speech: [0..<100, 140..<200], length: 200)
+    take.hear("Send the file", 0..<140)
+    take.hear("Send the file", 0..<100, final: true)
+    take.hear("not now", 100..<200)
+    take.hear("now", 100..<200)
+    take.hear("now", 140..<200, final: true)
+    #expect(take.text == nil)
+}
+
+@Test func backgroundNoiseNeverHidesQuietWords() {
+    var fan = Take(speech: [0..<100], length: 140)
+    for block in 100..<110 { fan.blocks[block] = 280 }
+    for block in 110..<140 { fan.blocks[block] = 550 }
+    fan.hear("Send the contract", 0..<140)
+    fan.hear("Send the contract", 0..<100, final: true)
+    #expect(fan.text == nil)
+
+    var cough = Take.paused()
+    for block in 0..<30 { cough.blocks[block] = 30_000 }
+    for block in 106..<112 { cough.blocks[block] = 900 }
+    #expect(cough.text == nil)
+}
+
+@Test func severalClicksInOneGapKeepTheSecondPass() {
+    #expect(Take.paused(speech: [0..<100, 106..<107, 109..<110, 120..<200]).text != nil)
+    #expect(Take.paused(speech: [0..<100, 106..<108, 110..<112, 120..<200]).text == nil)
+}
+
 @Test func aLongGapKeepsTheSecondPass() {
     var take = Take(speech: [0..<100], length: 151)
     take.hear("Keep it.", 0..<151)
