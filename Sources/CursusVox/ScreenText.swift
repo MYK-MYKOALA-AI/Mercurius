@@ -21,7 +21,7 @@ enum ScreenText {
             repeats = words == last ? repeats + 1 : 0
             last = words
             if words >= 20 { return true }
-            return isPage ? words > 0 && repeats >= 4 : repeats >= 1
+            return isPage ? words > 0 && repeats >= 4 : repeats >= 2
         }
     }
     enum Problem: Error, Equatable, Sendable {

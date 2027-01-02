@@ -7,8 +7,9 @@ private func finished(isPage: Bool, _ words: [Int]) -> Int? {
 }
 
 @Test func aPictureWithFewWordsIsReadWithoutWaiting() {
-    #expect(finished(isPage: false, [3, 3]) == 1)
-    #expect(finished(isPage: false, [0, 0]) == 1)
+    #expect(finished(isPage: false, [3, 3, 3]) == 2)
+    #expect(finished(isPage: false, [0, 0, 0]) == 2)
+    #expect(finished(isPage: false, [3, 3, 30]) == 2)
     #expect(finished(isPage: false, [3, 9, 12]) == nil)
     #expect(finished(isPage: false, [40]) == 0)
 }
