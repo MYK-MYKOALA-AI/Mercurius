@@ -18,6 +18,20 @@ enum FrontPage {
 // ordinary apps. Password fields are never read. Used by the clip shortcut.
 // Every Accessibility call runs on its own serial queue, never the main thread, inside a deadline.
 enum ScreenText {
+    // Whether a window has finished giving up its words. Few words can mean a page that is
+    // still loading, or a picture with little text, so wait only until the count stops changing.
+    struct Settling {
+        let isPage: Bool
+        private var last = -1
+        private var repeats = 0
+        init(isPage: Bool) { self.isPage = isPage }
+        mutating func isDone(words: Int) -> Bool {
+            repeats = words == last ? repeats + 1 : 0
+            last = words
+            if words >= 20 { return true }
+            return isPage ? words > 0 && repeats >= 4 : repeats >= 1
+        }
+    }
     enum Problem: Error, Equatable, Sendable {
         case permission, protectedContent, excludedApplication, unavailableWindow, unsupportedInterface, changedOrigin, cancelled, timedOut, empty, readFailed
         var message: String {
@@ -405,12 +419,13 @@ actor ScreenReader {
     func read(origin: ScreenText.Origin, wantPage: Bool, deadline: Date) async -> ScreenText.Capture? {
         guard isCurrent(origin) else { return nil }
         var best: ScreenText.Capture?
+        var settling = ScreenText.Settling(isPage: origin.page != nil)
         // Chrome takes a few seconds to build a background or freshly asked-for page.
         while Date() < deadline, !Task.isCancelled {
             guard isCurrent(origin) else { return nil }
             if let capture = Self.capture(origin, wantPage: wantPage, deadline: deadline) {
                 if capture.words >= (best?.words ?? -1) { best = capture }
-                if capture.words >= 20, !wantPage || capture.url != nil { break }
+                if settling.isDone(words: capture.words), !wantPage || capture.url != nil { break }
             }
             try? await Task.sleep(for: .milliseconds(250))
         }
