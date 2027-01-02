@@ -141,3 +141,17 @@ import CursusCore
     pill.show(.listening, now: 13)
     #expect(pill.state.prompt == nil)
 }
+
+@MainActor @Test func correctionConsentAlwaysShowsBothSpellings() throws {
+    _ = NSApplication.shared
+    let pill = RecordingPill()
+    pill.orderPanel = { _ in }
+    var inbox = VocabularyInbox()
+    for source in ["Insert", "Paste", "Copied"] {
+        inbox.suggest(term: "Preferred", from: source, source: .correction)
+        let item = try #require(inbox.pending.last)
+        pill.show(.done(item.label), now: 1, prompt: item)
+        #expect(pill.state.sign != .tick)
+        #expect(pill.state.label == item.label)
+    }
+}

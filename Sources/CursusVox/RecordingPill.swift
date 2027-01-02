@@ -96,7 +96,9 @@ import SwiftUI
             state = .init(sign: .warning, label: "Couldn’t paste. Open Mercurius to copy.")
             remaining = 3.2
         case .delivered, .done:
-            if case let .done(message) = value, message.hasPrefix("Copied") {
+            if let prompt {
+                state = .init(sign: .copied, label: prompt.label)
+            } else if case let .done(message) = value, message.hasPrefix("Copied") {
                 state = .init(sign: .copied, label: "Copied. Press ⌘V"); remaining = 3.2
             } else if case let .done(message) = value, !message.hasPrefix("Insert"), !message.hasPrefix("Paste") {
                 state = .init(sign: .copied, label: message); remaining = 3.2

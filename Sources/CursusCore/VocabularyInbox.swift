@@ -55,6 +55,12 @@ public struct VocabularyInbox: Codable, Equatable, Sendable {
         let suggestion = VocabularySuggestion(id: UUID(),term: term,from: from,source: source,count: count,timestamp: now,app: app)
         guard !ignored.contains(where: { $0.key == suggestion.key }) else { return }
         if let i = pending.firstIndex(where: { $0.key == suggestion.key }) {
+            // Consent is bound to the exact spellings displayed. Replace
+            // the ID too so a stale button cannot approve a revised proposal.
+            if pending[i].term != term || pending[i].from != from {
+                pending[i] = suggestion
+                return
+            }
             pending[i].count = min(Int.max-1, max(pending[i].count,count))
             pending[i].timestamp = now
         } else if pending.count < 100 { pending.append(suggestion) }

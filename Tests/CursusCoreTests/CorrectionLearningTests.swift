@@ -115,3 +115,18 @@ extension CorrectionLearningTests {
         #expect(inbox.replacements(for: nil, manual: [:]).isEmpty)
     }
 }
+
+extension CorrectionLearningTests {
+    @Test func changingCapitalisationInvalidatesEarlierApproval() throws {
+        var inbox = VocabularyInbox()
+        let app = LearningApp(id: "editor", name: "Editor")
+        inbox.suggest(term: "Koda", from: "Coda", source: .correction, app: app)
+        let oldID = try #require(inbox.pending.first?.id)
+        inbox.suggest(term: "KODA", from: "Coda", source: .correction, app: app)
+        #expect(inbox.pending.map(\.term) == ["KODA"])
+        #expect(throws: VocabularyInbox.Failure.unavailable) {
+            try inbox.choose(.here, id: oldID, manual: [:])
+        }
+        #expect(inbox.rules.isEmpty)
+    }
+}
