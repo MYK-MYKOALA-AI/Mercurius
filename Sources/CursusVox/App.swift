@@ -207,7 +207,10 @@ import ServiceManagement
             if case .escape = event { invalidateDelivery() }
             if case .escape(false) = event, !policy.isActive { retryTask?.cancel() }
             if context.secure { retryTask?.cancel() }
+            let wasActive = policy.isActive
             policy.key(event, context: context, claim: claim)
+            // While idle nothing watches the focused field, and it could be a password.
+            if !wasActive, policy.isActive { observe() }
             keys.dictationActive = policy.isActive
             checkDeliveryAuthority()
             schedulePump()
@@ -223,10 +226,7 @@ import ServiceManagement
             }
         }
         installNotifications()
-        timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.poll() }
-        }
-        RunLoop.main.add(timer!, forMode: .common)
+        setPolling(fast: true)
         updateShortcutSuspension()
         ensureShortcuts(); pump()
         if preferences.setupRequired(granted: SystemChecks.granted) {
@@ -281,7 +281,7 @@ import ServiceManagement
     func openPanel(_ page: HomePanel.Page) {
         guard let button = item.button else { return }
         historyNotice = dictations.takeRecoveryNotice() ?? historyNotice
-        rememberFrontApp(); refreshHome(); home.show(from: button, page: page)
+        rememberFrontApp(); refreshHome(); home.show(from: button, page: page); setPolling(fast: true)
         if page == .home, let notice = pendingRetryNotice {
             pendingRetryNotice = nil
             home.clipboardMessage(notice.message, ok: notice.ok)
@@ -545,8 +545,27 @@ import ServiceManagement
             self.pump()
         }
     }
+    // Anything on screen or under way needs quick, regular checks. With nothing going on, macOS
+    // reports app and focus changes itself, so a slow check is enough and lets the Mac rest.
+    var isBusy: Bool {
+        policy.isActive || deliveryTask != nil || !pendingDeliveries.isEmpty || retryTask != nil || clipTask != nil
+            || meter != nil || pill.content != nil || home.isShown || onboarding.isVisible
+            || permissionPrompts.awaitingSettings
+    }
+    func setPolling(fast: Bool) {
+        let interval = fast ? 0.05 : 0.5
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        let next = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
+        }
+        next.tolerance = fast ? 0 : 0.2
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
     func poll() {
         guard !quitting else { return }
+        defer { setPolling(fast: isBusy) }
         let now = ProcessInfo.processInfo.systemUptime
         if permissionPrompts.awaitingSettings && now - checkedAt >= 1 {
             let settings = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"
@@ -555,7 +574,7 @@ import ServiceManagement
         if retryTask != nil && (IsSecureEventInputEnabled() || (now - focusObservedAt >= 0.2 && !mayKeepDictation)) {
             retryTask?.cancel()
         }
-        if now - focusObservedAt >= 0.2 { observe() }
+        if now - focusObservedAt >= 0.2, isBusy || policy.recovery != nil { observe() }
         else if IsSecureEventInputEnabled() {
             invalidateDelivery()
             policy.send(.observed(Context(destination: nil, secureEventInput: true)))
@@ -609,7 +628,7 @@ import ServiceManagement
     }
     func pump() {
         guard !pumping, !quitting else { return }
-        defer { keys.dictationActive = policy.isActive }
+        defer { keys.dictationActive = policy.isActive; if isBusy { setPolling(fast: true) } }
         pumping = true
         Self.pumpActions(policy, handle: { batch in
             for action in batch {
@@ -1126,6 +1145,7 @@ import ServiceManagement
         // A Dock icon until setup closes, so the window can be found again after a macOS prompt.
         NSApp.setActivationPolicy(.regular)
         onboarding.showDictationKey(fn: policy.binding == .fn); onboarding.show()
+        setPolling(fast: true)
     }
     // Hand focus back to the app the user came from once our windows are gone.
     func windowClosed() {
