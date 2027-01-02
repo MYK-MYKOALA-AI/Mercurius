@@ -235,3 +235,12 @@ private func fixture(rate: Double = 16_000, frames: UInt32 = 1600) throws -> AVA
     #expect(accumulator.error == .device)
     #expect(try accumulator.seal().frames == 1600)
 }
+
+@MainActor @Test func onlyADifferentHardwareFormatCountsAsAChange() throws {
+    let recording = try fixture(rate: 48_000).format
+    let sameHardware = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+    let stereo = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+    #expect(NativeAudio.sameSound(sameHardware, recording))
+    #expect(!NativeAudio.sameSound(try fixture(rate: 24_000).format, recording))
+    #expect(!NativeAudio.sameSound(stereo, recording))
+}
