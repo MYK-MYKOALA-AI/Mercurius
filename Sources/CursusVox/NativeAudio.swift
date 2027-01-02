@@ -58,8 +58,8 @@ final class AudioAccumulator: @unchecked Sendable {
     private let spool: RecordingSpool
     private var buffered: AVAudioFrameCount = 0
     private static let maximum = AVAudioFrameCount(RecordingTime.limit * 16_000)
-    private var converter: AVAudioConverter
-    private var sourceFormat: AVAudioFormat
+    private let converter: AVAudioConverter
+    private let sourceFormat: AVAudioFormat
     private let format: AVAudioFormat
     private var accepting = true
     private var failure: AudioFailure?
@@ -177,21 +177,8 @@ final class AudioAccumulator: @unchecked Sendable {
         // The engine notification can arrive after start. Pass the exact
         // checked format to AVFoundation without querying the input again.
         guard current.sampleRate.isFinite, current.sampleRate > 0, current.channelCount > 0,
-              lock.withLock({ current == sourceFormat && failure == nil }) else { throw AudioFailure.device }
+              current == sourceFormat, error == nil else { throw AudioFailure.device }
         install(current)
-    }
-    var inputFormat: AVAudioFormat { lock.withLock { sourceFormat } }
-    // The same recording carries on from a microphone in a new format. Call this
-    // only while no tap is installed.
-    func switchInput(to current: AVAudioFormat) throws {
-        try lock.withLock {
-            guard accepting, failure == nil, current.sampleRate.isFinite, current.sampleRate > 0, current.channelCount > 0,
-                  let next = AVAudioConverter(from: current, to: format) else { throw AudioFailure.device }
-            // The old converter still holds the last few samples it was given.
-            try convert(nil, ending: true)
-            converter = next
-            sourceFormat = current
-        }
     }
     func inputChanged() {
         lock.withLock {
@@ -294,70 +281,43 @@ enum AudioTap {
 
     func prepare() throws {
         close()
-        let engine = openEngine()
+        let engine = AVAudioEngine()
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw AudioFailure.device }
         let accumulator = try AudioAccumulator(source: format, budget: budget,
                                                spool: RecordingSpool(outboxDirectory: outboxDirectory))
-        self.accumulator = accumulator
-        restarts = 0
-    }
-    private func openEngine() -> AVAudioEngine {
-        let engine = AVAudioEngine()
         self.engine = engine
+        self.accumulator = accumulator
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] note in
-            // The engine waits for this handler, and stopping or releasing it here would wait
-            // for the engine. Let the handler return first.
+            // The engine waits for this handler, and the main thread can be waiting for the
+            // engine as you let go of the key. Return first, then look.
             let poster = note.object.map { ObjectIdentifier($0 as AnyObject) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { self?.configurationChanged(from: poster) }
             }
         }
-        return engine
     }
-    // macOS posts this for harmless changes too, and a Bluetooth headset posts it
-    // as its microphone turns on. Only a microphone that can't carry on ends the recording.
+    // macOS posts this for harmless changes too. The engine stops itself when the microphone's
+    // format really changes, and then the recording ends with the speech so far.
     private func configurationChanged(from poster: ObjectIdentifier?) {
-        guard let engine, let accumulator, poster == ObjectIdentifier(engine) else { return }
-        let recording = tapInstalled
-        if recording, engine.isRunning,
-           Self.sameSound(engine.inputNode.inputFormat(forBus: 0), accumulator.inputFormat) { return }
-        // The old engine keeps the format it started with, and a tap in a stale format
-        // is an exception Swift can't catch. A new engine asks the hardware again.
-        stopEngine()
-        let next = openEngine()
-        guard recording else { return }
-        restarts += 1
-        do {
-            guard restarts <= Self.restartLimit else { throw AudioFailure.device }
-            try listen(next, accumulator)
-        } catch { accumulator.inputChanged() }
-    }
-    private var restarts = 0
-    private static let restartLimit = 5
-    static func sameSound(_ hardware: AVAudioFormat, _ recording: AVAudioFormat) -> Bool {
-        hardware.sampleRate == recording.sampleRate && hardware.channelCount == recording.channelCount
+        guard let engine, poster == ObjectIdentifier(engine) else { return }
+        if tapInstalled, engine.isRunning { return }
+        accumulator?.inputChanged()
     }
     func start() throws {
         guard let engine, let accumulator, !tapInstalled else {
             throw AudioFailure.device
         }
-        do { try listen(engine, accumulator) }
-        catch { close(); throw AudioFailure.device }
-    }
-    private func listen(_ engine: AVAudioEngine, _ accumulator: AudioAccumulator) throws {
         let input = engine.inputNode
-        let current = input.outputFormat(forBus: 0)
-        guard Self.sameSound(input.inputFormat(forBus: 0), current) else { throw AudioFailure.device }
-        if current != accumulator.inputFormat { try accumulator.switchInput(to: current) }
-        try accumulator.installTap(using: current) { format in
+        try accumulator.installTap(using: input.outputFormat(forBus: 0)) { format in
             input.installTap(onBus: 0, bufferSize: 1024, format: format, block: AudioTap.callback(for: accumulator))
         }
         tapInstalled = true
         engine.prepare()
-        try engine.start()
+        do { try engine.start() }
+        catch { close(); throw AudioFailure.device }
     }
     func setPreviewTap(_ tap: (@Sendable (AVAudioPCMBuffer, AudioLease) -> Void)?) { accumulator?.setTap(tap) }
     func finish(allowInterruptedInput: Bool = false) throws -> AudioBatch {
