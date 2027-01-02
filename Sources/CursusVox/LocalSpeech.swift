@@ -583,12 +583,17 @@ extension NativeAudio: SpeechInput {}
         defer { handoff = nil }
         return handoff?.spool
     }
+    // Otherwise the next purge would bring the recording back as one that failed.
+    func dropCheckpoint() {
+        handoff?.spool.discard()
+        handoff = nil
+    }
 
     func close(_ generation: UInt64, keepingForHistory: Bool = false) {
         guard admitted == generation else { return }
         running = false
         if let checkpoint = pendingAudio?.checkpoint {
-            if keepingForHistory { handoff = (generation, checkpoint) }
+            if keepingForHistory { dropCheckpoint(); handoff = (generation, checkpoint) }
             else { checkpoint.discard() }
         }
         admitted = nil

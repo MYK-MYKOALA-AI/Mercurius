@@ -289,8 +289,22 @@ enum AudioTap {
         self.engine = engine
         self.accumulator = accumulator
         configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak accumulator] _ in accumulator?.inputChanged() }
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] note in
+            // The engine waits for this handler, and the main thread can be waiting for the
+            // engine as you let go of the key. Return first, then look.
+            let poster = note.object.map { ObjectIdentifier($0 as AnyObject) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.configurationChanged(from: poster) }
+            }
+        }
+    }
+    // macOS posts this for harmless changes too. The engine stops itself when the microphone's
+    // format really changes, and then the recording ends with the speech so far.
+    private func configurationChanged(from poster: ObjectIdentifier?) {
+        guard let engine, poster == ObjectIdentifier(engine) else { return }
+        if tapInstalled, engine.isRunning { return }
+        accumulator?.inputChanged()
     }
     func start() throws {
         guard let engine, let accumulator, !tapInstalled else {

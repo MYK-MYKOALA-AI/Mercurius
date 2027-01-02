@@ -9,6 +9,9 @@ import Foundation
     public nonisolated static let recoveryLifetime: TimeInterval = 600
     // Shorter held taps are discarded: Fn was used for something else.
     public nonisolated static let minimumHeld: TimeInterval = 0.25
+    // A key pressed this soon after the talk key is another shortcut, such as
+    // Fn + arrow. Later it is a stray key, and the speech so far matters more.
+    public nonisolated static let shortcutWindow: TimeInterval = 2
     public nonisolated static let startupLifetime: TimeInterval = 15
     public nonisolated static let finalizationLifetime: TimeInterval = 15
     // Same allowance as local file recognition: 15...135 seconds.
@@ -34,6 +37,8 @@ import Foundation
     private var fn = false
     private var control = false
     private var option = false
+    // Held again before the last dictation finished. It starts as soon as that one ends.
+    private var heldEarly = false
     private var gestureBlocked = false
     private var consumedSpace = false
     private var context = Context(destination: nil)
@@ -67,6 +72,13 @@ import Foundation
     }
     public var activeGeneration: UInt64? { session?.id }
     public var isActive: Bool { session != nil }
+    // Speech worth more than whatever else was just pressed.
+    public var isKeepingSpeech: Bool {
+        guard let start = session?.captureAt else { return false }
+        return state == .recordingToggle || state == .recordingHeld && clock.now - start >= Self.shortcutWindow
+    }
+    // A finished recording that isn't text yet would be lost as well.
+    public var hasUnsavedSpeech: Bool { isKeepingSpeech || state == .finalizing }
 
     // Only an admitted recording can be saved on sleep or lock. A release,
     // Escape or secure observation can precede the adapter cleanup action.
@@ -170,6 +182,7 @@ import Foundation
         option = false
         consumedSpace = false
         gestureBlocked = false
+        heldEarly = false
     }
     private func competingShortcut() {
         gestureBlocked = true
@@ -184,7 +197,7 @@ import Foundation
         case let .flags(f, c, o, commandOrShift):
             let wasHeld = physicalHeld
             fn = f; control = c; option = o
-            if rearmed { gestureBlocked = false }
+            if rearmed { gestureBlocked = false; heldEarly = false }
             guard listener.selected else { return false }
             if physicalHeld && (commandOrShift || (binding == .fn ? c || o : f)) {
                 if state == .recordingHeld, let start = session?.captureAt,
@@ -193,6 +206,7 @@ import Foundation
                 return false
             }
             if !wasHeld && physicalHeld && !gestureBlocked {
+                if state == .finalizing || state == .delivering { heldEarly = true; return false }
                 if session?.mode == .toggle { return false }
                 _ = start(mode: .held, context: newContext)
             } else if wasHeld && !physicalHeld && session?.mode == .held {
@@ -227,7 +241,8 @@ import Foundation
             return consumed && claim()
         case .otherKeyDown:
             guard listener.selected, physicalHeld else { return false }
-            if session?.mode == .toggle { return false }
+            if heldEarly { heldEarly = false; gestureBlocked = true; return false }
+            if session?.mode == .toggle || isKeepingSpeech { return false }
             competingShortcut()
             return false
         case let .escape(repeated):
@@ -275,6 +290,7 @@ import Foundation
         }
     }
     public func cancel(reason: String = "Cancelled") {
+        heldEarly = false
         invalidate(clear: true, error: false, reason: reason)
     }
     private func invalidate(clear: Bool, error: Bool, reason: String) {
@@ -350,9 +366,15 @@ import Foundation
             if state == .recordingHeld || state == .recordingToggle { stop(timed: true) }
             else if state == .finalizing { status("Ten minutes reached. Finalizing") }
         case let .observed(value): observe(value)
-        case let .interrupted(reason): invalidate(clear: true, error: true, reason: reason)
+        case let .interrupted(reason):
+            heldEarly = false
+            invalidate(clear: true, error: true, reason: reason)
         case .tick:
             expireRecovery()
+            if heldEarly, session == nil {
+                heldEarly = false
+                if listener.selected, physicalHeld, !gestureBlocked { start(mode: .held, context: context) }
+            }
             guard let s = session else { return }
             if (state == .startingHeld || state == .startingToggle), clock.now - s.startupAt >= Self.startupLifetime {
                 invalidate(clear: false, error: true, reason: "Recording setup timed out; check permissions and try again")
