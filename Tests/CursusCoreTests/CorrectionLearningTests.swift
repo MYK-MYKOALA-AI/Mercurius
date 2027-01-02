@@ -101,7 +101,7 @@ extension CorrectionLearningTests {
 extension CorrectionLearningTests {
     @Test func legacyInboxAndLaterLocalEditsSurvivePromotionUndo() throws {
         var inbox = try JSONDecoder().decode(VocabularyInbox.self,
-            from: Data(#"{"pending":[],"ignored":[],"accepted":[]}"#.utf8))
+            from: Data(#"{"version":1,"pending":[],"ignored":[],"accepted":[]}"#.utf8))
         let app = LearningApp(id: "app", name: "Editor")
         inbox.suggest(term: "Koda", from: "Coda", source: .correction, app: app)
         try inbox.choose(.here, id: try #require(inbox.pending.first?.id), manual: [:])
