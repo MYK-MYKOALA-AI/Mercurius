@@ -306,14 +306,21 @@ enum AudioTap {
         let engine = AVAudioEngine()
         self.engine = engine
         configurationObserver = NotificationCenter.default.addObserver(
-            forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.configurationChanged() } }
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] note in
+            // The engine waits for this handler, and stopping or releasing it here would wait
+            // for the engine. Let the handler return first.
+            let poster = note.object.map { ObjectIdentifier($0 as AnyObject) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.configurationChanged(from: poster) }
+            }
+        }
         return engine
     }
     // macOS posts this for harmless changes too, and a Bluetooth headset posts it
     // as its microphone turns on. Only a microphone that can't carry on ends the recording.
-    private func configurationChanged() {
-        guard let engine, let accumulator else { return }
+    private func configurationChanged(from poster: ObjectIdentifier?) {
+        guard let engine, let accumulator, poster == ObjectIdentifier(engine) else { return }
         let recording = tapInstalled
         if recording, engine.isRunning,
            Self.sameSound(engine.inputNode.inputFormat(forBus: 0), accumulator.inputFormat) { return }
@@ -343,6 +350,7 @@ enum AudioTap {
     private func listen(_ engine: AVAudioEngine, _ accumulator: AudioAccumulator) throws {
         let input = engine.inputNode
         let current = input.outputFormat(forBus: 0)
+        guard Self.sameSound(input.inputFormat(forBus: 0), current) else { throw AudioFailure.device }
         if current != accumulator.inputFormat { try accumulator.switchInput(to: current) }
         try accumulator.installTap(using: current) { format in
             input.installTap(onBus: 0, bufferSize: 1024, format: format, block: AudioTap.callback(for: accumulator))
