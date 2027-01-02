@@ -155,6 +155,8 @@ struct WordList: View {
     @Bindable var model: HomePanel
     @SwiftUI.State private var input = ""
     @SwiftUI.State private var error = false
+    @SwiftUI.State private var editing: String?
+    @SwiftUI.State private var draft = ""
     var body: some View {
         VStack {
             BackRow(title: "My words") { model.page = .settings }
@@ -165,6 +167,62 @@ struct WordList: View {
             if error { Text("Check the spelling or try a different word.").foregroundStyle(.secondary) }
             ScrollView {
                 LazyVStack(alignment: .leading) {
+                    if let message = model.learningMessage {
+                        Text(message).font(.callout).foregroundStyle(.secondary)
+                    }
+                    if let original = model.latestText, original.count <= CorrectionLearner.limit {
+                        if editing == original {
+                            TextField("Correct one name", text: $draft, axis: .vertical).lineLimit(1...4)
+                            HStack {
+                                Button("Review change") {
+                                    if model.suggestEdit(original, draft) {
+                                        editing = nil
+                                        draft = ""
+                                        model.learningMessage = nil
+                                    } else { model.learningMessage = "Try one name, or add a replacement above." }
+                                }
+                                Button("Cancel") { editing = nil; draft = "" }
+                            }
+                        } else {
+                            Button("Fix last dictation") { editing = original; draft = original }
+                        }
+                    }
+                    if !model.suggestions.isEmpty {
+                        heading("Review suggestions")
+                        Text("Everywhere also changes ordinary uses of a word.").font(.caption).foregroundStyle(.secondary)
+                        ForEach(model.suggestions) { item in
+                            Text(verbatim: item.label).fixedSize(horizontal: false, vertical: true)
+                            HStack {
+                                if let app = item.app {
+                                    Button(app.name + " only") { model.chooseRule(item.id, .here) }.lineLimit(1)
+                                }
+                                Button("Everywhere") { model.chooseRule(item.id, .everywhere) }
+                                Button("Skip") { model.chooseRule(item.id, .skip) }
+                            }.controlSize(.small)
+                            Divider()
+                        }
+                    }
+                    if !model.learnedRules.isEmpty {
+                        heading("Learned rules")
+                        ForEach(model.learnedRules) { rule in
+                            Text(verbatim: rule.suggestion.label).fixedSize(horizontal: false, vertical: true)
+                            if !rule.everywhere {
+                                Text("Everywhere also changes ordinary uses of this word.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            HStack {
+                                Text(verbatim: rule.scope).lineLimit(1).foregroundStyle(.secondary)
+                                Spacer()
+                                if !rule.everywhere {
+                                    Button("Use everywhere") { model.chooseRule(rule.id, .everywhere) }
+                                }
+                                Button("Undo") { model.chooseRule(rule.id, .undo) }
+                                if rule.promoted { Button("Remove") { model.chooseRule(rule.id, .remove) } }
+                            }.controlSize(.small)
+                            Divider()
+                        }
+                    }
                     let terms = model.dictionary.terms
                     let recent = model.recent.filter { terms.contains($0) }
                     if !recent.isEmpty { heading("Recently learned"); words(recent) }
@@ -204,6 +262,13 @@ struct WordList: View {
         let old = model.dictionary
         let parsed = DictionaryImport.parse(input, existing: Vocabulary(terms: old.terms, replacements: old.replacements))
         guard !parsed.newTerms.isEmpty || !parsed.newReplacements.isEmpty else { error = true; return }
+        for pair in parsed.newReplacements where model.learnedRules.contains(where: {
+            $0.everywhere && $0.source.lowercased() == pair.from.lowercased()
+        }) {
+            model.learningMessage = "Remove the learned rule for “" + pair.from + "” first."
+            return
+        }
+        model.learningMessage = nil
         model.dictionary = parsed.merged(into: old)
         model.saveDictionary(model.dictionary); input = ""; error = false
     }

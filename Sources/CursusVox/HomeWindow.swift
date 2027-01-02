@@ -36,6 +36,12 @@ import CursusCore
     var micProblem: String?
     var dictionary: DictionaryValues = ([], [:])
     var recent: [String] = []
+    var suggestions: [VocabularySuggestion] = []
+    var learnedRules: [LearnedRule] = []
+    var learningMessage: String?
+    var chooseRule: (UUID, VocabularyInbox.Choice) -> Void = { _, _ in }
+    var latestText: String?
+    var suggestEdit: (String, String) -> Bool = { _, _ in false }
     var closed: () -> Void = {}
     var clipboardAction: (ClipboardAction, Item) -> (ok: Bool, message: String)? = { _,_ in nil }
     var retry: (AudioOutbox.Item) -> Void = { _ in }

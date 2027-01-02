@@ -1282,3 +1282,21 @@ private actor DeliveryGate {
     h.policy.send(.tick)
     #expect(!h.policy.isActive)
 }
+
+@MainActor @Test func scopedCorrectionsCannotFollowFocusToAnotherApp() throws {
+    for changed in [false,true] {
+        let h = Harness()
+        let id = h.begin()
+        h.policy.bindVocabulary(to: h.normal.process, generation: id)
+        h.policy.stop()
+        h.policy.send(.final(id, "Ask Koda."))
+        var target = h.normal
+        if changed { target.process = "different-process" }
+        let context = Context(destination: target, clipboardCounter: 10)
+        let copy = h.commit(try #require(h.token()), context: context, result: .copied(attributableCounter: 11))
+        let paste = h.commit(try #require(h.token()), context: context, result: .axConfirmed)
+        #expect((copy == nil) == changed)
+        #expect((paste == nil) == changed)
+        #expect(!h.policy.isActive)
+    }
+}

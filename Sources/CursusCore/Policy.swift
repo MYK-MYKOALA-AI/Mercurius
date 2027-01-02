@@ -50,6 +50,7 @@ import Foundation
         let startupAt: TimeInterval
         var mode: Mode
         let copyAtStart: Bool
+        var vocabularyProcess: String?
         var startCounter: Int?
         var captured = false
         var warned = false
@@ -69,6 +70,12 @@ import Foundation
     public var recordingTime: RecordingTime? {
         guard state == .recordingHeld || state == .recordingToggle, let start = session?.captureAt else { return nil }
         return RecordingTime(elapsed: clock.now - start)
+    }
+    // A recording that used private app rules must not follow focus into
+    // another process. Manual recovery remains an explicit user action.
+    public func bindVocabulary(to process: String, generation: UInt64) {
+        guard session?.id == generation, session?.vocabularyProcess == nil else { return }
+        session?.vocabularyProcess = process
     }
     public var activeGeneration: UInt64? { session?.id }
     public var isActive: Bool { session != nil }
@@ -569,6 +576,9 @@ import Foundation
         if !automatic && isActive {
             addOutcome(.deliveryBlocked, id: token.generation)
             status("Busy: recovery commit refused"); return nil
+        }
+        if automatic, let process = session?.vocabularyProcess, value.destination?.process != process {
+            return (job, nil)
         }
         var effect: Effect?
         switch job.intent {
