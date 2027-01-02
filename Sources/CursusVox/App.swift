@@ -203,7 +203,10 @@ import ServiceManagement
             if case .escape = event { invalidateDelivery() }
             if case .escape(false) = event, !policy.isActive { retryTask?.cancel() }
             if context.secure { retryTask?.cancel() }
+            let wasActive = policy.isActive
             policy.key(event, context: context, claim: claim)
+            // While idle nothing watches the focused field, and it could be a password.
+            if !wasActive, policy.isActive { observe() }
             keys.dictationActive = policy.isActive
             checkDeliveryAuthority()
             schedulePump()
