@@ -440,7 +440,7 @@ actor ScreenReader {
             guard isCurrent(origin) else { return nil }
             if let capture = Self.capture(origin, wantPage: wantPage, deadline: deadline) {
                 if capture.words >= (best?.words ?? -1) { best = capture }
-                if settling.isDone(words: capture.words), !wantPage || capture.url != nil { break }
+                if !capture.readFailed, settling.isDone(words: capture.words), !wantPage || capture.url != nil { break }
             }
             try? await Task.sleep(for: .milliseconds(250))
         }

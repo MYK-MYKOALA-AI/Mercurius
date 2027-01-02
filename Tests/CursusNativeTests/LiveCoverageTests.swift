@@ -35,10 +35,12 @@ private struct Take {
 @Test func soundInsideAGapKeepsTheSecondPass() {
     // A short word on its own, then one that runs on from the phrase before it.
     #expect(Take.paused(speech: [0..<100, 108..<111, 120..<200]).text == nil)
-    #expect(Take.paused(speech: [0..<111, 120..<200]).text == nil)
+    #expect(Take.paused(speech: [0..<105, 120..<200]).text == nil)
     // A click, or the tail of a word that was heard, isn't another word.
     #expect(Take.paused(speech: [0..<100, 108..<110, 120..<200]).text != nil)
-    #expect(Take.paused(speech: [0..<110, 120..<200]).text != nil)
+    #expect(Take.paused(speech: [0..<104, 120..<200]).text != nil)
+    // Two tails with a moment between them can be one word.
+    #expect(Take.paused(speech: [0..<104, 116..<200]).text == nil)
 }
 
 @Test func quietWordsInsideAGapKeepTheSecondPass() {
@@ -71,6 +73,39 @@ private struct Take {
     #expect(unheard.text == nil)
 
     #expect(Take(speech: [], length: 50).text == nil)
+}
+
+@Test func aShortWordAtEitherEndKeepsTheSecondPass() {
+    // Nothing was heard beside these, so they can't be the tail of a heard word.
+    for word in [0..<4, 117..<120] {
+        var take = Take(speech: [20..<100, word], length: 120)
+        take.hear("Send the wire", 0..<120)
+        take.hear("Send the wire", 20..<100, final: true)
+        #expect(take.text == nil)
+    }
+}
+
+@Test func speechWithoutAPauseKeepsTheSecondPass() {
+    var take = Take(speech: [0..<150], length: 150)
+    for block in 105..<150 { take.blocks[block] = 1200 }
+    take.hear("Send the contract", 0..<150)
+    take.hear("Send the contract", 0..<105, final: true)
+    #expect(take.text == nil)
+}
+
+@Test func aGuessThatLostWordsKeepsTheSecondPass() {
+    for earlier in ["Do not send it.", "Send it now."] {
+        var take = Take(speech: [20..<100], length: 120)
+        take.hear(earlier, 0..<120)
+        take.hear("Send it.", 0..<120)
+        take.hear("Send it.", 20..<100, final: true)
+        #expect(take.text == nil)
+    }
+    var grown = Take(speech: [20..<100], length: 120)
+    grown.hear("Send", 0..<110)
+    grown.hear("Send it.", 0..<120)
+    grown.hear("Send it.", 20..<100, final: true)
+    #expect(grown.text == "Send it.")
 }
 
 @Test func aLongGapKeepsTheSecondPass() {
