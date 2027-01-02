@@ -807,7 +807,7 @@ import ServiceManagement
         } else if pillActive {
             pillActive = false
             if clipOwnsPill { return }
-            if currentContext().secure { pill.show(.failed("Stopped near a password. Nothing was kept."), now: now) }
+            if currentContext().secure { pill.show(.failed("Stopped near a password"), now: now) }
             else if policy.message == "Stopped before capture began" { pill.show(.failed("Too short"), now: now) }
             else if policy.message.contains("Too short") || policy.message.contains("No speech") {
                 pill.show(.failed(policy.message), now: now)

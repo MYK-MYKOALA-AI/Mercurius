@@ -77,6 +77,8 @@ import Foundation
         guard let start = session?.captureAt else { return false }
         return state == .recordingToggle || state == .recordingHeld && clock.now - start >= Self.shortcutWindow
     }
+    // A finished recording that isn't text yet would be lost as well.
+    public var hasUnsavedSpeech: Bool { isKeepingSpeech || state == .finalizing }
 
     // Only an admitted recording can be saved on sleep or lock. A release,
     // Escape or secure observation can precede the adapter cleanup action.
@@ -239,6 +241,7 @@ import Foundation
             return consumed && claim()
         case .otherKeyDown:
             guard listener.selected, physicalHeld else { return false }
+            if heldEarly { heldEarly = false; gestureBlocked = true; return false }
             if session?.mode == .toggle || isKeepingSpeech { return false }
             competingShortcut()
             return false
@@ -363,7 +366,9 @@ import Foundation
             if state == .recordingHeld || state == .recordingToggle { stop(timed: true) }
             else if state == .finalizing { status("Ten minutes reached. Finalizing") }
         case let .observed(value): observe(value)
-        case let .interrupted(reason): invalidate(clear: true, error: true, reason: reason)
+        case let .interrupted(reason):
+            heldEarly = false
+            invalidate(clear: true, error: true, reason: reason)
         case .tick:
             expireRecovery()
             if heldEarly, session == nil {

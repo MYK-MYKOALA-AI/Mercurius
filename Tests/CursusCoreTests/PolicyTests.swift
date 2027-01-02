@@ -1244,6 +1244,7 @@ private actor DeliveryGate {
     #expect(h.policy.isKeepingSpeech)
     h.policy.stop()
     #expect(!h.policy.isKeepingSpeech)
+    #expect(h.policy.hasUnsavedSpeech)
 }
 
 @MainActor @Test func holdingEarlyStartsOnceTheLastDictationEnds() throws {
@@ -1268,15 +1269,31 @@ private actor DeliveryGate {
 }
 
 @MainActor @Test func lettingGoOrCancellingForgetsAnEarlyHold() throws {
-    for cancels in [false, true] {
+    for ending in ["release", "escape", "sleep", "another shortcut"] {
         let h = Harness()
         let first = try holdAndRecord(h)
         h.clock.now = 1
         hold(h, false)
         hold(h, true)
-        if cancels { h.policy.key(.escape(repeated: false), context: h.context) }
-        else { hold(h, false); h.policy.send(.final(first, "")) }
+        switch ending {
+        case "release": hold(h, false)
+        case "escape": h.policy.key(.escape(repeated: false), context: h.context)
+        case "sleep": h.policy.send(.interrupted("Sleep cancelled session"))
+        default: h.policy.key(.otherKeyDown, context: h.context)
+        }
+        h.policy.send(.final(first, ""))
         h.policy.send(.tick)
-        #expect(!h.policy.isActive)
+        #expect(!h.policy.isActive, "\(ending)")
     }
+}
+
+@MainActor @Test func nothingStartsAfterAHandsFreeDictationIsInterruptedBySleep() {
+    let h = Harness()
+    _ = h.begin(.toggle)
+    h.clock.now = 1
+    h.policy.stop()
+    hold(h, true)
+    h.policy.send(.interrupted("Sleep cancelled session"))
+    h.policy.send(.tick)
+    #expect(!h.policy.isActive)
 }

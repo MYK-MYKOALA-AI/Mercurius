@@ -294,27 +294,44 @@ enum AudioTap {
 
     func prepare() throws {
         close()
-        let engine = AVAudioEngine()
+        let engine = openEngine()
         let format = engine.inputNode.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw AudioFailure.device }
         let accumulator = try AudioAccumulator(source: format, budget: budget,
                                                spool: RecordingSpool(outboxDirectory: outboxDirectory))
-        self.engine = engine
         self.accumulator = accumulator
+        restarts = 0
+    }
+    private func openEngine() -> AVAudioEngine {
+        let engine = AVAudioEngine()
+        self.engine = engine
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.configurationChanged() } }
+        return engine
     }
     // macOS posts this for harmless changes too, and a Bluetooth headset posts it
     // as its microphone turns on. Only a microphone that can't carry on ends the recording.
     private func configurationChanged() {
-        guard let engine, let accumulator, tapInstalled else { return }
-        if engine.isRunning, engine.inputNode.outputFormat(forBus: 0) == accumulator.inputFormat { return }
-        engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        tapInstalled = false
-        do { try listen(engine, accumulator) }
-        catch { accumulator.inputChanged() }
+        guard let engine, let accumulator else { return }
+        let recording = tapInstalled
+        if recording, engine.isRunning,
+           Self.sameSound(engine.inputNode.inputFormat(forBus: 0), accumulator.inputFormat) { return }
+        // The old engine keeps the format it started with, and a tap in a stale format
+        // is an exception Swift can't catch. A new engine asks the hardware again.
+        stopEngine()
+        let next = openEngine()
+        guard recording else { return }
+        restarts += 1
+        do {
+            guard restarts <= Self.restartLimit else { throw AudioFailure.device }
+            try listen(next, accumulator)
+        } catch { accumulator.inputChanged() }
+    }
+    private var restarts = 0
+    private static let restartLimit = 5
+    static func sameSound(_ hardware: AVAudioFormat, _ recording: AVAudioFormat) -> Bool {
+        hardware.sampleRate == recording.sampleRate && hardware.channelCount == recording.channelCount
     }
     func start() throws {
         guard let engine, let accumulator, !tapInstalled else {
