@@ -237,7 +237,7 @@ private let served = "https://doc-0o-6g-docstext.googleusercontent.com/export/ab
             return (try? FileManager.default.removeItem(at: url)) != nil
         }) { _ in true }
         #expect(result == .taken(Data("export".utf8), left: nil))
-        #expect(binnedNames.count == 1 && binnedNames[0].hasPrefix(".cursusvox-taking-"))
+        #expect(binnedNames.count == 1 && binnedNames[0].hasPrefix("Mercurius clip "))
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
     }
     @Test func notOursOrTooBigIsRefusedAndUnstampedWaits() throws {

@@ -26,6 +26,7 @@ class BuildBoundary(unittest.TestCase):
         for name in RESOURCES:
             (root / 'Resources' / name).write_bytes(b'fixture')
         (root / 'Resources/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'au.com.mykoala.mercurius'}))
+        shutil.copyfile(REPO / 'Resources/Mercurius.entitlements', root / 'Resources/Mercurius.entitlements')
         tools = parent / 'tools'
         tools.mkdir()
         binary = tools / 'CursusVox'
@@ -376,7 +377,6 @@ class BuildBoundary(unittest.TestCase):
     def release_fixture(self, parent):
         root, env = self.fixture(parent)
         shutil.copyfile(REPO / 'scripts/release-mac.sh', root / 'scripts/release-mac.sh')
-        shutil.copyfile(REPO / 'Resources/Mercurius.entitlements', root / 'Resources/Mercurius.entitlements')
         (root / 'Resources/Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': 'au.com.mykoala.mercurius', 'CFBundleShortVersionString': '1.2.3'}))
         subprocess.run(['git', 'init', '-q', str(root)], check=True)
@@ -420,7 +420,7 @@ class BuildBoundary(unittest.TestCase):
             result = subprocess.run(['sh', 'scripts/release-mac.sh'], cwd=root, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             log = Path(env['FIXTURE_LOG']).read_text()
-            order = ['strip strip -S', '--options runtime --timestamp --entitlements Resources/Mercurius.entitlements',
+            order = ['strip strip -S', '--options runtime --entitlements Resources/Mercurius.entitlements --timestamp',
                      'upload.zip --key', 'stapler staple -q', 'Mercurius.app\n', 'hdiutil create', 'codesign --sign Fixture identity --timestamp',
                      'Mercurius-1.2.3.dmg --key', 'stapler staple -q', 'Mercurius-1.2.3.dmg\n', 'codesign --verify --strict', 'stapler validate -q', 'stapler validate -q',
                      'spctl --assess --type execute', 'spctl --assess --type open']
@@ -477,12 +477,13 @@ class BuildBoundary(unittest.TestCase):
                 if case in ['app-refused', 'no-answer']:
                     self.assertNotIn('hdiutil', log)
 
-    def test_ordinary_builds_keep_their_signing_and_beta_is_never_released(self):
+    def test_every_build_is_hardened_and_beta_is_never_released(self):
         with tempfile.TemporaryDirectory() as directory:
             root, env = self.release_fixture(Path(directory))
             subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env=env, check=True, capture_output=True)
             log = Path(env['FIXTURE_LOG']).read_text()
-            self.assertNotIn('runtime', log)
+            self.assertIn('--options runtime --entitlements Resources/Mercurius.entitlements', log)
+            self.assertNotIn('--timestamp', log)
             self.assertNotIn('strip', log)
             for change in [{'MERCURIUS_RELEASE': '1', 'MERCURIUS_CHANNEL': 'beta'}, {'MERCURIUS_RELEASE': 'yes'}]:
                 result = subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env={**env, **change},

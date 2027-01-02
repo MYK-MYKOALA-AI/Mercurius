@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds a local developer app; never installs it or reads provider credentials.
 # MERCURIUS_CHANNEL=beta builds "Mercurius Beta", a separate app with its own settings and permissions.
-# MERCURIUS_RELEASE=1 is for scripts/release-mac.sh: no debug symbols, hardened runtime, secure timestamp.
+# MERCURIUS_RELEASE=1 is for scripts/release-mac.sh: no debug symbols, secure timestamp.
 set -eu
 TASK_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$TASK_ROOT"
@@ -12,10 +12,10 @@ case "${MERCURIUS_CHANNEL:-stable}" in
 esac
 case "${MERCURIUS_RELEASE:-0}" in
     0) ;;
-    1) [ "$TASK_NAME" = Mercurius ] || { printf '%s\n' 'Only the stable channel can be released.' >&2; exit 1; }
-       [ -f Resources/Mercurius.entitlements ] && [ ! -L Resources/Mercurius.entitlements ] || { printf '%s\n' 'Missing or symlinked resource: Mercurius.entitlements' >&2; exit 1; } ;;
+    1) [ "$TASK_NAME" = Mercurius ] || { printf '%s\n' 'Only the stable channel can be released.' >&2; exit 1; } ;;
     *) printf '%s\n' 'MERCURIUS_RELEASE must be 0 or 1.' >&2; exit 1 ;;
 esac
+[ -f Resources/Mercurius.entitlements ] && [ ! -L Resources/Mercurius.entitlements ] || { printf '%s\n' 'Missing or symlinked resource: Mercurius.entitlements' >&2; exit 1; }
 [ "$(uname -m)" = arm64 ] || { printf '%s\n' 'Requires an Apple Silicon Mac.' >&2; exit 1; }
 : "${MERCURIUS_SIGNING_IDENTITY:?Set your own Apple Development or Developer ID Application signing identity.}"
 [ "$MERCURIUS_SIGNING_IDENTITY" != - ] || { printf '%s\n' 'Use your own Apple signing identity; ad-hoc signing is not supported.' >&2; exit 1; }
@@ -64,7 +64,9 @@ fi
 plutil -lint "$TASK_APP/Contents/Info.plist" "$TASK_APP/Contents/Resources/PrivacyInfo.xcprivacy"
 set -- --force --sign "$MERCURIUS_SIGNING_IDENTITY"
 [ -z "${MERCURIUS_SIGNING_KEYCHAIN:-}" ] || set -- "$@" --keychain "$MERCURIUS_SIGNING_KEYCHAIN"
-[ "${MERCURIUS_RELEASE:-0}" = 0 ] || set -- "$@" --options runtime --timestamp --entitlements Resources/Mercurius.entitlements
+# The hardened runtime stops another program from loading code into Mercurius and using its permissions.
+set -- "$@" --options runtime --entitlements Resources/Mercurius.entitlements
+[ "${MERCURIUS_RELEASE:-0}" = 0 ] || set -- "$@" --timestamp
 codesign "$@" "$TASK_APP"
 codesign --verify --deep --strict "$TASK_APP"
 trap - EXIT HUP INT TERM
