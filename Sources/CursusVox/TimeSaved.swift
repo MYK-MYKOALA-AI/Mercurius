@@ -33,10 +33,10 @@ struct TimeSaved {
 struct TotalsColumn {
     let title: String
     let words: Int
-    let cost: String
+    let cost: String?
     var unit: String { words == 1 ? "word" : "words" }
     var estimate: TimeSaved { TimeSaved(words: words) }
     var voiceLabel: String {
-        "\(title), \(words.formatted()) \(unit), estimated time saved \(estimate.spoken), \(cost)"
+        "\(title), \(words.formatted()) \(unit), estimated time saved \(estimate.spoken)" + (cost.map { ", " + $0 } ?? "")
     }
 }

@@ -26,7 +26,7 @@ import Testing
     #expect(totals.voiceLabel.contains("11 hours 12 minutes"))
     #expect(totals.voiceLabel.contains("estimated time saved"))
     #expect(totals.voiceLabel.contains("Partial"))
-    let today = TotalsColumn(title: "Today", words: 1, cost: "No USD records")
+    let today = TotalsColumn(title: "Today", words: 1, cost: nil)
     #expect(today.voiceLabel.contains("Today, 1 word,"))
     #expect(today.voiceLabel.contains("less than a minute"))
 }

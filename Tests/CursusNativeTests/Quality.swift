@@ -1,7 +1,9 @@
 import Foundation
+import Testing
 
-public enum Quality {
-    public static let referencePhrases = [
+// Scores the opt-in speech test against its authored phrases.
+enum Quality {
+    static let referencePhrases = [
         "Please write the meeting notes and send the summary after lunch tomorrow.",
         "The next appointment is on Tuesday at ten thirty in the morning.",
         "I will bring three notebooks two pens and a bottle of water.",
@@ -13,14 +15,14 @@ public enum Quality {
         "I said blue actually I meant green please keep all these spoken words.",
         "Keep the original text available until I copy it or clear the session."
     ]
-    public static func words(_ text: String) -> [String] {
+    static func words(_ text: String) -> [String] {
         let normalized = text.precomposedStringWithCanonicalMapping.lowercased()
         let replaced = String(String.UnicodeScalarView(normalized.unicodeScalars.map {
             CharacterSet.punctuationCharacters.contains($0) ? Unicode.Scalar(32)! : $0
         }))
         return replaced.split(whereSeparator: { $0.isWhitespace }).map(String.init)
     }
-    public static func edits(reference: [String], hypothesis: [String]) -> Int {
+    static func edits(reference: [String], hypothesis: [String]) -> Int {
         var previous = Array(0...hypothesis.count)
         for (i, word) in reference.enumerated() {
             var row = [i + 1]
@@ -32,15 +34,15 @@ public enum Quality {
         }
         return previous[hypothesis.count]
     }
-    public struct Score: Equatable, Sendable {
-        public let referenceWords: Int
-        public let editCount: Int
-        public var wer: Double { referenceWords == 0 ? 0 : Double(editCount) / Double(referenceWords) }
-        public var meetsTarget: Bool { referenceWords >= 100 && wer <= 0.20 }
+    struct Score: Equatable, Sendable {
+        let referenceWords: Int
+        let editCount: Int
+        var wer: Double { referenceWords == 0 ? 0 : Double(editCount) / Double(referenceWords) }
+        var meetsTarget: Bool { referenceWords >= 100 && wer <= 0.20 }
     }
     // Missing/error hypotheses are nil and contribute every reference word as deletions.
     // This method retains aggregate counts only; it does not log or persist hypotheses.
-    public static func score(_ hypotheses: [String?]) -> Score {
+    static func score(_ hypotheses: [String?]) -> Score {
         var count = 0
         var distance = 0
         for (index, phrase) in referencePhrases.enumerated() {
@@ -51,4 +53,19 @@ public enum Quality {
         }
         return Score(referenceWords: count, editCount: distance)
     }
+}
+
+@Test func originalQualityScoringIncludesFailures() {
+    let references = Quality.referencePhrases.map { Optional($0) }
+    let exact = Quality.score(references)
+    #expect(exact.referenceWords >= 100)
+    #expect(exact.editCount == 0)
+    #expect(exact.meetsTarget)
+    let missing = Quality.score([])
+    #expect(missing.editCount == missing.referenceWords)
+    #expect(missing.wer == 1)
+    #expect(!missing.meetsTarget)
+    #expect(Quality.words("CAFÉ—hello\nworld!") == ["café", "hello", "world"])
+    #expect(Quality.words("cafe\u{301}") == ["café"])
+    #expect(Quality.edits(reference: ["one", "two"], hypothesis: ["one", "three", "four"]) == 2)
 }

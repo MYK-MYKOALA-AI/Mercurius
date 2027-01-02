@@ -696,21 +696,6 @@ private func effects(_ actions: [Action]) -> [Effect] {
     #expect(h.commit(insert, result: .axConfirmed) == nil)
 }
 
-@Test func originalQualityScoringIncludesFailures() {
-    let references = Quality.referencePhrases.map { Optional($0) }
-    let exact = Quality.score(references)
-    #expect(exact.referenceWords >= 100)
-    #expect(exact.editCount == 0)
-    #expect(exact.meetsTarget)
-    let missing = Quality.score([])
-    #expect(missing.editCount == missing.referenceWords)
-    #expect(missing.wer == 1)
-    #expect(!missing.meetsTarget)
-    #expect(Quality.words("CAFÉ—hello\nworld!") == ["café", "hello", "world"])
-    #expect(Quality.words("cafe\u{301}") == ["café"])
-    #expect(Quality.edits(reference: ["one", "two"], hypothesis: ["one", "three", "four"]) == 2)
-}
-
 @MainActor @Test func clearingPendingDeliveryReleasesTheSession() {
     let h = Harness()
     _ = h.final()

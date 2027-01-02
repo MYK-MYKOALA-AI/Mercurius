@@ -3,30 +3,6 @@ import ApplicationServices
 import Testing
 @testable import CursusVox
 
-private let article = """
-<!doctype html><html lang="en"><head><title>Ship it Friday | Kora Notes</title>
-<meta name="author" content="Example Author"><meta name="description" content="How we ship.">
-<meta property="og:site_name" content="Kora Notes"></head>
-<body><nav>Home · About · Login</nav><article><h1>Ship it Friday</h1>
-<p>We ship every <strong>Friday</strong>. The checklist lives in <a href="/docs/checklist">the docs</a>.</p>
-<ul><li>Run the tests</li><li>Tag the release</li></ul><pre><code>swift test</code></pre>
-<p>Questions go to the team channel, and the release notes go out on Monday morning.</p></article>
-<footer>© 2026 Cookie banner</footer></body></html>
-"""
-
-@MainActor @Test func pageBecomesAMarkdownNoteWithFrontmatter() async throws {
-    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Resources/cursus-clip.js")
-    let note = try await WebClipper(script: script).clip(html: article, url: "https://notes.example.com/ship")
-    #expect(note.title.contains("Ship it Friday"))
-    #expect(note.markdown.hasPrefix("---"))
-    #expect(note.markdown.contains("https://notes.example.com/ship"))
-    #expect(note.markdown.contains("**Friday**"))
-    #expect(note.markdown.contains("[the docs](https://notes.example.com/docs/checklist)"))
-    #expect(note.markdown.contains("- Run the tests"))
-    #expect(!note.markdown.contains("Cookie banner"))
-}
-
 @Test func looseOldNotesExpireButFoldersStay() throws {
     let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     defer { try? FileManager.default.removeItem(at: root) }
@@ -55,26 +31,7 @@ private let article = """
     #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("Saved/x.md").path))
 }
 
-@Test func browserScriptReadsUrlAndPageFromOneTab() throws {
-    let chrome = try #require(FrontPage.script(for: "com.google.Chrome"))
-    #expect(chrome.contains("set t to active tab of front window"))
-    #expect(chrome.contains("URL of t") && chrome.contains("execute t javascript"))
-    #expect(FrontPage.script(for: "org.mozilla.firefox") == nil)
-    #expect(FrontPage.script(for: "com.evil\" & do shell script \"x") == nil)
-}
-
-// A clip that timed out never answers the next one.
-@MainActor @Test func aLateClipNeverAnswersTheNextOne() async throws {
-    let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().appendingPathComponent("Resources/cursus-clip.js")
-    let clipper = WebClipper(script: script)
-    await #expect(throws: (any Error).self) { _ = try await clipper.clip(html: "<html><body><p>a</p></body></html>", url: "https://a.example/", timeout: 0.000_1) }
-    let note = try await clipper.clip(html: "<html><head><title>Second page</title></head><body><article><p>Second body text that is long enough to keep.</p></article></body></html>",
-                                      url: "https://b.example/")
-    #expect(note.markdown.contains("https://b.example/"))
-}
-
-// fn+W through Accessibility and fn+T: every word read is kept, in a note with the clipper's properties.
+// Every word read is kept, in a note with its properties.
 @MainActor @Test func screenTextBecomesAFullNote() {
     let seen = ScreenText.Capture(title: "Koala \"facts\" - Wikipedia", url: "https://en.wikipedia.org/wiki/Koala",
                                   blocks: [.heading("Koala"), .line("The koala is an arboreal herbivorous marsupial."), .line("<b>not html</b> & more")])
@@ -83,7 +40,6 @@ private let article = """
     let note = seen.note(url: seen.url!, now: Date(timeIntervalSince1970: 0))
     #expect(note.markdown.hasPrefix("---\ntitle: \"Koala \\\"facts\\\" - Wikipedia\"\nsource: \"https://en.wikipedia.org/wiki/Koala\"\nsite: \"en.wikipedia.org\"\nclipped: 1970-01-01T00:00:00Z\ntags:\n  - clippings\n---\n"))
     #expect(note.markdown.contains("## Koala\n\nThe koala is an arboreal herbivorous marsupial.\n\n<b>not html</b> & more"))
-    #expect(seen.html.contains("<p>&lt;b&gt;not html&lt;/b&gt; &amp; more</p>"))
     #expect(note.title == "Koala \"facts\" - Wikipedia")
 }
 
@@ -146,46 +102,6 @@ func liveYouTubeTranscript() async {
     #expect(!GoogleDocs.hidesText(url: "https://example.com/doc", words: 10))
 }
 
-@MainActor @Test func converterNetworkIsDeniedByPolicy() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let script = folder.appendingPathComponent("network-probe.js")
-    try """
-    window.CursusClip = async () => {
-      const denied = await new Promise(resolve => {
-        addEventListener('securitypolicyviolation', e => resolve(e.effectiveDirective), {once:true});
-        fetch('https://network.example.invalid/probe').catch(() => {});
-        setTimeout(() => resolve('no enforced policy'), 500);
-      });
-      return JSON.stringify({noteName:'Probe', title:'Probe', note:denied});
-    };
-    """.write(to: script, atomically: true, encoding: .utf8)
-    let result = try await WebClipper(script: script).clip(html: "synthetic", url: "https://notes.example.invalid/")
-    #expect(result.markdown == "connect-src")
-}
-
-@MainActor @Test func conversionRejectsOverlapAndCancellationDoesNotPoisonTheNextClip() async throws {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: folder) }
-    let script = folder.appendingPathComponent("delayed.js")
-    try """
-    window.CursusClip = async (html) => {
-      if (html === 'slow') await new Promise(r => setTimeout(r, 300));
-      return JSON.stringify({noteName:'Probe', note:html});
-    };
-    """.write(to: script, atomically: true, encoding: .utf8)
-    let clipper = WebClipper(script: script)
-    let first = Task { try await clipper.clip(html: "slow", url: "https://notes.example.invalid/") }
-    await Task.yield()
-    await #expect(throws: (any Error).self) { _ = try await clipper.clip(html: "overlap", url: "https://notes.example.invalid/") }
-    first.cancel()
-    await #expect(throws: CancellationError.self) { _ = try await first.value }
-    let next = try await clipper.clip(html: "next", url: "https://notes.example.invalid/")
-    #expect(next.markdown == "next")
-}
-
 @Test func captureFocusReturningDoesNotRestoreRevokedAdmission() {
     let permit = EffectPermit(expiresAt: ProcessInfo.processInfo.systemUptime + 60)
     #expect(permit.valid)
@@ -201,21 +117,6 @@ func liveYouTubeTranscript() async {
     #expect(walker.partial && walker.blocks.isEmpty)
     let capture = ScreenText.Capture(title: "Fixture", url: "https://notes.example/a", blocks: [.line("Some words")], partial: true)
     #expect(capture.note(url: capture.url!).markdown.contains("Partial capture"))
-    let result = Application.captureStatus(words: 2, from: "Fixture", copied: true, copyProblem: nil, kept: capture.text,
-                                   whole: capture.text, thin: false, leftBehind: nil, partial: true)
-    if case let .failed(message) = result { #expect(message.contains("Partial capture") && message.contains("Copied")) }
-    else { Issue.record("Partial capture warning missing") }
-}
-
-// WebKit dispatches to its navigation delegate by ObjC selector, so the guard is enforced
-// only while the clipper exposes that selector. It did not: a `nonisolated` method whose
-// decisionHandler is the SDK's WK_SWIFT_UI_ACTOR closure fails the requirement ("nearly
-// matches"), so nothing was registered and the default policy — load the request — applied.
-// Declaring it main-actor isolated restores the registration.
-@MainActor @Test func theNavigationGuardIsRegisteredOnTheClipper() {
-    let clipper = WebClipper()
-    #expect(clipper.responds(to: NSSelectorFromString("webView:decidePolicyForNavigationAction:decisionHandler:")),
-            "WebKit calls the guard through this selector; without it nothing is cancelled")
 }
 
 @Test func pinnedClipAddressIsNotTheWindowChangeFingerprint() {

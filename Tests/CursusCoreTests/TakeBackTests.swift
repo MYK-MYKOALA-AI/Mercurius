@@ -48,12 +48,6 @@ private let off = Vocabulary(terms: [])
     }
 }
 
-@Test func aTakeBackPhraseMeansTheAIPassRuns() {
-    let text = "Book it for Friday, no I mean Saturday."
-    #expect(!TranscriptCleanup.hasRemovable("Book it for Friday, scratch Saturday."))
-    #expect(TranscriptCleanup.hasRemovable(text, takeBacks: TakeBack.defaults))
-}
-
 @Test func phrasesAreParsedFromTheBox() {
     let box = "oops\n  no   wait \nNo wait\nscratch that, my bad\n\nthis phrase is far too long\nuse `code`"
     #expect(TakeBack.parse(box) == ["oops", "no wait", "scratch that", "my bad"])
@@ -76,7 +70,6 @@ private let off = Vocabulary(terms: [])
     #expect(TranscriptCleanup.judge(raw: "Monday, no, no, no, Tuesday.", output: "Tuesday.", vocabulary: vocabulary) == .accepted)
     #expect(TranscriptCleanup.judge(raw: "Call me Tuesday, oops, Wednesday.", output: "Call me Wednesday.",
                                     vocabulary: vocabulary) == .accepted)
-    #expect(TakeBack.mentioned("Can you book a meeting for Friday? No, I mean Saturday.", phrases: TakeBack.defaults))
 }
 
 @Test func takeBackPhrasesStayInOneSentence() {

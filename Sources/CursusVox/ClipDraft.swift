@@ -1,5 +1,8 @@
 import Foundation
 
+// A captured page or window as Markdown, before the review card edits it.
+struct ClipNote { let name: String; let markdown: String; let title: String }
+
 // One clip as the review card edits it: a title, typed properties and a Markdown body.
 // The note's frontmatter is always rebuilt from these fields by `Frontmatter.render`, never
 // copied from the page, so nothing in a page's title or description can break the YAML.
@@ -81,8 +84,8 @@ struct ClipDraft: Codable, Equatable, Sendable {
         self.title = title; self.properties = properties; self.body = body; self.originalBytes = originalBytes
     }
 
-    // From the clipper's note (or fn+W's Accessibility note): its frontmatter becomes properties.
-    init(note: WebClipper.Note) {
+    // From a captured note: its frontmatter becomes properties.
+    init(note: ClipNote) {
         let parsed = Frontmatter.parse(note.markdown)
         var title = note.title
         var properties: [Property] = []

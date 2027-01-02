@@ -49,62 +49,6 @@ private func fixture(rate: Double = 16_000, frames: UInt32 = 1600) throws -> AVA
     #expect(budget.allocatedBytes == 0)
 }
 
-@MainActor @Test func endingPreviewDoesNotReleaseARetainedQueuedBuffer() async throws {
-    let budget = AudioBudget()
-    let preview = LivePreview(authorization: { .denied })
-    var buffer: AVAudioPCMBuffer?
-    let tap = preview.begin()
-    // Drain Objective-C temporaries before asserting ownership across suspension.
-    try autoreleasepool {
-        buffer = try fixture()
-        tap(try #require(buffer), try budget.reserve(3200))
-    }
-    weak var retained = buffer
-    await preview.end().value
-    // Teardown has released its side array; the test still owns the PCM buffer.
-    #expect(budget.allocatedBytes == 3200)
-    // A tap retained by the audio worker must refuse chunks after end.
-    tap(try fixture(), try budget.reserve(3200))
-    #expect(budget.allocatedBytes == 3200)
-    buffer = nil
-    #expect(retained == nil)
-    #expect(budget.allocatedBytes == 0)
-}
-
-@MainActor private final class PreviewDrainGate {
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var opened = false
-    func wait() async {
-        if opened { return }
-        await withCheckedContinuation { continuation = $0 }
-    }
-    func open() { opened = true; continuation?.resume(); continuation = nil }
-}
-
-@MainActor @Test func previewLeasesReleaseAfterDrainOrDeadline() async throws {
-    let budget = AudioBudget()
-    let held = HeldLeases()
-    held.add(try budget.reserve(3200), buffer: try fixture())
-    let gate = PreviewDrainGate()
-    let drained = LivePreview.releaseLeases(held, deadline: .seconds(60)) { await gate.wait() }
-    #expect(budget.allocatedBytes == 3200)
-    gate.open()
-    await drained.value
-    #expect(budget.allocatedBytes == 0)
-
-    var retained: AVAudioPCMBuffer? = try fixture()
-    held.add(try budget.reserve(3200), buffer: try #require(retained))
-    held.add(try budget.reserve(3200), buffer: try fixture())
-    let stuck = PreviewDrainGate()
-    let deadline = LivePreview.releaseLeases(held, deadline: .milliseconds(5)) { await stuck.wait() }
-    #expect(budget.allocatedBytes == 6400)
-    await deadline.value
-    #expect(budget.allocatedBytes == 3200)
-    retained = nil
-    #expect(budget.allocatedBytes == 0)
-    stuck.open()
-}
-
 @Test @MainActor func wavHeaderMatchesAuthoredPCMAndOwnership() throws {
     let buffer = try fixture()
     let budget = AudioBudget()

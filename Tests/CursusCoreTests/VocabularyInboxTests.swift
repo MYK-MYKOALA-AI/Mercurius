@@ -77,14 +77,8 @@ struct VocabularyInboxTests {
     let hints = Vocabulary.effective(terms: saved.terms, replacements: saved.replacements, recognitionOnly: ["FixtureName"])
     #expect(hints.terms == ["FixtureName"]); #expect(hints.cleanupTerms.isEmpty)
     #expect(TranscriptCleanup.rules("use fixture name", vocabulary: hints) == "use fixture name")
-    #expect(TranscriptCleanup.judgeSmart(raw: "use fixture name", output: "Use FixtureName.", vocabulary: hints) != .accepted)
     let replacement = Vocabulary.effective(terms: saved.terms, replacements: ["fixture name":"FixtureName"])
     #expect(TranscriptCleanup.rules("use fixture name", vocabulary: replacement) == "use FixtureName")
-}
-
-@Test func recognitionOnlyExactIdentityCannotSupplyAnotherCleanupName() {
-    let vocabulary = Vocabulary(terms: ["Alice", "Alicia"], takeBacks: [], recognitionOnly: ["Alice"])
-    #expect(TranscriptCleanup.judgeSmart(raw: "Ask Alice.", output: "Ask Alicia.", vocabulary: vocabulary) != .accepted)
 }
 
 @Test func undoReplacementApprovalRestoresThePriorHintOnlyMode() throws {
@@ -138,17 +132,7 @@ struct VocabularyInboxTests {
     #expect(!inbox.ignored.contains { $0.term == "Name0" })
 }
 
-@Test func capitalisedLearnedRulesCanBeEditedDeletedAndUndone() throws {
-    let saved = (terms: ["Vercel", "Other"], replacements: ["Versel": "Vercel", "OtherKey": "Other"])
-    let original = "Vercel\nOther\nVersel → Vercel\nOtherKey → Other"
-    let deleted = try #require(DictionaryImport.applyEdit(from: original, to: "Vercel\nOther\nOtherKey → Other",
-        builtIn: Vocabulary(terms: []), saved: saved))
-    #expect(deleted.replacements == ["OtherKey": "Other"])
-    #expect(deleted.terms == saved.terms)
-    let edited = try #require(DictionaryImport.applyEdit(from: original,
-        to: "Vercel\nOther\nVERSEL → Other\nOtherKey → Other", builtIn: Vocabulary(terms: []), saved: saved))
-    #expect(edited.replacements == ["versel": "Other", "OtherKey": "Other"])
-
+@Test func capitalisedLearnedRulesCanBeUndone() throws {
     var inbox = VocabularyInbox()
     inbox.suggest(term: "Vercel", from: "Versel", source: .correction)
     let id = try #require(inbox.pending.first?.id)

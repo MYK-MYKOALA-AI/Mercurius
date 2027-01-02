@@ -533,17 +533,6 @@ private let vocabulary = Vocabulary(terms: ["CursusVox", "Grok", "OpenRouter", "
     #expect(!TranscriptCleanup.isNegation("non-negotiable") && !TranscriptCleanup.isNegation("well-known"))
 }
 
-@Test func theAIPassIsSkippedWhenNothingCouldBeRemoved() {
-    for text in ["Please find attached the invoice for October.", "Deploy the Supabase migration then ping me on Telegram.",
-                 "What is the capital of France?"] {
-        #expect(!TranscriptCleanup.hasRemovable(text), "\(text)")
-    }
-    for text in ["So, like, I was thinking we should move it.", "I mean, honestly, it's fine.", "Send it to the the team.",
-                 "first we, we build it", "It's, um, done.", "You know, it works."] {
-        #expect(TranscriptCleanup.hasRemovable(text), "\(text)")
-    }
-}
-
 @Test func pluralPossessivesRemainOrdinaryProse() {
     for text in ["Um, the users' feedback arrived today.", "Um, the users’ feedback arrived today."] {
         #expect(!TranscriptCleanup.isTechnical(text))

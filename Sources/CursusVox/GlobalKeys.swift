@@ -33,7 +33,7 @@ private final class TapLoop: @unchecked Sendable {
 }
 
 // Mutable key state lives exclusively on the event thread. Only abstract
-// policy events and the three supported shortcut codes leave the callback.
+// policy events and the two supported shortcut codes leave the callback.
 final class TapInput {
     let relay: TapRelay
     let handle: @MainActor @Sendable (KeyEvent, Int64?, Bool, () -> Bool) -> Void
@@ -61,7 +61,7 @@ final class TapInput {
         guard let key = GlobalKeys.keyEvent(type: type, event: event) else { return false }
         let fn = fnDown || event.flags.contains(.maskSecondaryFn)
         let controlOption = relay.controlOptionChords
-        let chord = held == nil && type == .keyDown && (code == 13 || code == 14 || code == 17)
+        let chord = held == nil && type == .keyDown && (code == 13 || code == 17)
             && GlobalKeys.isChord(event.flags, fnHeld: fn, controlOption: controlOption)
             && event.getIntegerValueField(.keyboardEventAutorepeat) == 0
         let shortcut = chord ? code : nil

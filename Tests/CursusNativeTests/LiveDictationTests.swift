@@ -7,14 +7,6 @@ import Testing
 
 @MainActor private final class DictationClock: PolicyClock { var now: TimeInterval = 0 }
 
-@MainActor private final class StandInPreview: LivePreview {
-    var passes = 0
-    override func begin() -> @Sendable (AVAudioPCMBuffer, AudioLease) -> Void {
-        passes += 1
-        return { _, _ in }
-    }
-}
-
 private struct Phrase {
     let words: String
     let range: CMTimeRange
@@ -125,7 +117,7 @@ private struct Phrase {
     let policy: Policy
     let input = DictationInput()
     var context = CleanupContext()
-    let preview = StandInPreview()
+    let preview = LivePreview()
     let recognizer = StandInRecognizer()
     var commits = 0
     let speech: LocalSpeech
@@ -184,7 +176,7 @@ func liveDictationFinishesInOnePass(showPreview: Bool, seconds: Int) async throw
     try await rig.wait { rig.recognizer.consumed == seconds * 16000 }
     #expect(rig.preview.volatile == (showPreview ? "tentative" : ""))
     try await rig.stop()
-    let passes = rig.preview.passes + rig.recognizer.starts + rig.recognizer.batches.count
+    let passes = rig.recognizer.starts + rig.recognizer.batches.count
     print("MEASURE seconds", seconds, "preview", showPreview, "passes", passes, "batch frames", rig.recognizer.batches)
     #expect(passes == 1)
     #expect(rig.recognizer.batches.isEmpty)

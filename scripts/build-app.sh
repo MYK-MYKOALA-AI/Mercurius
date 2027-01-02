@@ -19,7 +19,7 @@ esac
 [ "$(uname -m)" = arm64 ] || { printf '%s\n' 'Requires an Apple Silicon Mac.' >&2; exit 1; }
 : "${MERCURIUS_SIGNING_IDENTITY:?Set your own Apple Development or Developer ID Application signing identity.}"
 [ "$MERCURIUS_SIGNING_IDENTITY" != - ] || { printf '%s\n' 'Use your own Apple signing identity; ad-hoc signing is not supported.' >&2; exit 1; }
-for TASK_RESOURCE in Info.plist PrivacyInfo.xcprivacy AppIcon.icns Licences.txt cursus-clip.js PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
+for TASK_RESOURCE in Info.plist PrivacyInfo.xcprivacy AppIcon.icns Licences.txt PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
     [ -f "Resources/$TASK_RESOURCE" ] && [ ! -L "Resources/$TASK_RESOURCE" ] || { printf '%s\n' "Missing or symlinked resource: $TASK_RESOURCE" >&2; exit 1; }
 done
 [ ! -L dist ] || { printf '%s\n' 'dist must not be a symlink.' >&2; exit 1; }
@@ -32,8 +32,8 @@ TASK_BIN=$(xcrun swift build --configuration release --arch arm64 --show-bin-pat
 [ -f "$TASK_BIN/CursusVox" ] || { printf '%s\n' 'Release binary is missing.' >&2; exit 1; }
 # grep exits 0 on a match, 1 on none and 2 on a read error; only 1 is clean.
 TASK_HOOKS=0
-LC_ALL=C /usr/bin/grep -aFq -- --self-test- "$TASK_BIN/CursusVox" || TASK_HOOKS=$?
-[ "$TASK_HOOKS" -ne 0 ] || { printf '%s\n' 'Release binary still contains debug-only self-test hooks.' >&2; exit 1; }
+LC_ALL=C /usr/bin/grep -aFq -e --self-test- -e --verify- "$TASK_BIN/CursusVox" || TASK_HOOKS=$?
+[ "$TASK_HOOKS" -ne 0 ] || { printf '%s\n' 'Release binary still contains debug-only self-test hooks or --verify- modes.' >&2; exit 1; }
 [ "$TASK_HOOKS" -eq 1 ] || { printf '%s\n' 'Could not read the release binary.' >&2; exit 1; }
 mkdir -p "$TASK_APP/Contents/MacOS" "$TASK_APP/Contents/Resources/Koa"
 cp "$TASK_BIN/CursusVox" "$TASK_APP/Contents/MacOS/CursusVox"
@@ -53,7 +53,7 @@ if [ "$(git rev-parse --show-toplevel 2>/dev/null || true)" = "$TASK_ROOT" ]; th
     if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then TASK_REVISION="$TASK_REVISION-dirty"; fi
 fi
 /usr/libexec/PlistBuddy -c "Add :CursusSourceRevision string $TASK_REVISION" "$TASK_APP/Contents/Info.plist"
-for TASK_RESOURCE in PrivacyInfo.xcprivacy AppIcon.icns Licences.txt cursus-clip.js PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
+for TASK_RESOURCE in PrivacyInfo.xcprivacy AppIcon.icns Licences.txt PixelifySans.ttf OFL-PixelifySans.txt Koa/koa-hello-512.png Koa/koa-listen-512.png Koa/koa-happy-512.png Koa/koa-think-512.png; do
     cp "Resources/$TASK_RESOURCE" "$TASK_APP/Contents/Resources/$TASK_RESOURCE"
 done
 if [ "${MERCURIUS_RELEASE:-0}" = 1 ]; then

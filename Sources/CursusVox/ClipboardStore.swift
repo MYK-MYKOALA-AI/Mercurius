@@ -293,7 +293,7 @@ import CursusCore
         await ready()
         var added = false
         for note in notes where !dismissed.contains(note.name) {
-            var draft = ClipDraft(note: WebClipper.Note(name: note.title, markdown: note.markdown, title: note.title))
+            var draft = ClipDraft(note: ClipNote(name: note.title, markdown: note.markdown, title: note.title))
             draft.resolvePlaceholderTitle(url: draft.source)
             if let row = items.first(where: { $0.origin == note.name }) {
                 if row.saved == nil { touch(row.id); disk.restore(Content(draft: draft), for: row.id) }

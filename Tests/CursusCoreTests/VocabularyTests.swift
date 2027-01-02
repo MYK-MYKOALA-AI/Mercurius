@@ -44,25 +44,6 @@ import Testing
     #expect(vocabulary.apply("Open Cursor\u{2019}s box now") == "Open CursusVox now")
 }
 
-@Test func smartJudgeAllowsSoundAlikeInitialsCurlyApostrophesAndTakenBackDictionaryTerms() {
-    let vocabulary = Vocabulary(terms: ["CursusVox", "GitHub", "GitLab"], takeBacks: TakeBack.defaults)
-    #expect(TranscriptCleanup.judgeSmart(
-        raw: "We launched Kursus Vox today",
-        output: "We launched CursusVox today.",
-        vocabulary: vocabulary
-    ) == .accepted)
-    #expect(TranscriptCleanup.judgeSmart(
-        raw: "It\u{2019}s working well",
-        output: "It's working well.",
-        vocabulary: vocabulary
-    ) == .accepted)
-    #expect(TranscriptCleanup.judgeSmart(
-        raw: "Push to GitHub, no wait, GitLab",
-        output: "Push to GitLab.",
-        vocabulary: vocabulary
-    ) == .accepted)
-}
-
 @Test func equalLengthRulesUseStableSpellingOrder() {
     let keys = (10...59).map { "word\($0)" }
     let pairs = Dictionary(uniqueKeysWithValues: keys.reversed().map { ($0, "value") })

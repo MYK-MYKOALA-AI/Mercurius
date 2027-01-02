@@ -1,6 +1,8 @@
 import Foundation
 import CursusCore
 
+enum CleanupStyle: Sendable { case smart, strict }
+
 struct CleanupContext: Sendable {
     var language: String?
     var app: String?
