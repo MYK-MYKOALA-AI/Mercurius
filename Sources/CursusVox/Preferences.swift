@@ -206,6 +206,11 @@ struct WordList: View {
                         heading("Learned rules")
                         ForEach(model.learnedRules) { rule in
                             Text(verbatim: rule.suggestion.label).fixedSize(horizontal: false, vertical: true)
+                            if !rule.everywhere {
+                                Text("Everywhere also changes ordinary uses of this word.")
+                                    .font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             HStack {
                                 Text(verbatim: rule.scope).lineLimit(1).foregroundStyle(.secondary)
                                 Spacer()

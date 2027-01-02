@@ -147,6 +147,11 @@ import CursusCore
         model.learnedRules = inbox.rules
         model.latestText = "Send it to Coda."
         try await home("learning")
+        model.suggestions = []
+        try await home("learning-promotion")
+        let pendingImage = try Data(contentsOf: folder.appendingPathComponent("learning.png"))
+        let promotionImage = try Data(contentsOf: folder.appendingPathComponent("learning-promotion.png"))
+        #expect(pendingImage != promotionImage)
         let suggestion = try #require(inbox.pending.first)
         let notice = PopupState(sign: .copied, label: suggestion.label, prompt: suggestion)
         try await save(PopupView(state: notice), "learning-prompt", 394, 150)
