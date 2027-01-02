@@ -186,20 +186,3 @@ import CursusCore
         checkSpelling(word, language).location == NSNotFound
     }
 }
-
-// What a learned fix does to the saved dictionary, kept apart from the UI so it can be tested.
-enum LearnedWord {
-    static func apply(_ fix: CorrectionLearner.Correction,
-                      to saved: (terms: [String], replacements: [String: String]), builtIn: [String])
-        -> (terms: [String], replacements: [String: String]) {
-        var result = saved
-        if fix.addsReplacement && !fix.isCaseOnly { result.replacements[fix.heard.lowercased()] = fix.correct }
-        if let index = result.terms.firstIndex(where: { $0.lowercased() == fix.correct.lowercased() }) {
-            result.terms[index] = fix.correct   // the user's spelling wins: "github" -> "GitHub"
-        } else if !builtIn.contains(where: { $0.lowercased() == fix.correct.lowercased() }),
-                  Vocabulary(terms: builtIn + saved.terms).terms.count < Vocabulary.maxTerms {
-            result.terms.append(fix.correct)
-        }
-        return result
-    }
-}

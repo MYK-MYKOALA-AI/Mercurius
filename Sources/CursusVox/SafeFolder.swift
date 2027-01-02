@@ -135,22 +135,23 @@ final class SafeFolder: @unchecked Sendable {   // the descriptor is fixed for t
     }
     // Moves `name` to the Trash only if it is the file open as `file`, with no gap for another file
     // to take the name between the check and the move: whatever is at `name` first moves (atomically)
-    // to a random hidden name only this call knows, is checked there, and goes to the Trash only if it
+    // to a random name only this call knows, is checked there, and goes to the Trash only if it
     // is that file; anything else is moved back. Nothing is deleted outright, so a file taken by
     // mistake is still in the Trash. Returns nil when it went to the Trash, else the name the file is
-    // under now (back at `name`, or the hidden name when putting it back failed).
+    // under now (back at `name`, or the random name when putting it back failed).
     static let trash: @Sendable (URL) -> Bool = { (try? FileManager.default.trashItem(at: $0, resultingItemURL: nil)) != nil }
     private func trashIfStillSame(_ name: String, as file: Int32, trash: (URL) -> Bool) -> String? {
-        let hidden = ".cursusvox-taking-" + UUID().uuidString
-        guard renameatx_np(fd, name, fd, hidden, UInt32(RENAME_EXCL)) == 0 else { return name }
+        // Finder hides names that start with a dot, even in the Trash, and this may be a private document.
+        let taken = "Mercurius clip " + UUID().uuidString + "." + (name as NSString).pathExtension
+        guard renameatx_np(fd, name, fd, taken, UInt32(RENAME_EXCL)) == 0 else { return name }
         var open = stat(), moved = stat()
-        if fstat(file, &open) == 0, fstatat(fd, hidden, &moved, AT_SYMLINK_NOFOLLOW) == 0,
+        if fstat(file, &open) == 0, fstatat(fd, taken, &moved, AT_SYMLINK_NOFOLLOW) == 0,
            open.st_dev == moved.st_dev, open.st_ino == moved.st_ino,
-           let folder = path, trash(folder.appendingPathComponent(hidden)) {
+           let folder = path, trash(folder.appendingPathComponent(taken)) {
             return nil
         }
         // Not ours, or the Trash refused it: back under its own name if that is still free.
-        return renameatx_np(fd, hidden, fd, name, UInt32(RENAME_EXCL)) == 0 ? name : hidden
+        return renameatx_np(fd, taken, fd, name, UInt32(RENAME_EXCL)) == 0 ? name : taken
     }
 
     // Taking a file that someone else (a browser) is putting here: opened once, judged by `owns`
@@ -249,7 +250,7 @@ final class SafeFolder: @unchecked Sendable {   // the descriptor is fixed for t
     // MARK: helpers
 
     // One name inside a folder: never empty, ".", ".." or holding a slash.
-    static func plain(_ name: String) -> Bool { !name.isEmpty && name != "." && name != ".." && !name.contains("/") }
+    static func plain(_ name: String) -> Bool { !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0") }
     static func path(of fd: Int32) -> URL? {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(fd, F_GETPATH, &buffer) == 0 else { return nil }

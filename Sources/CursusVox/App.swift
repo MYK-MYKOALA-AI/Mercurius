@@ -27,8 +27,6 @@ import ServiceManagement
     static let clipDeadline: TimeInterval = 20
     var clipStartedAt = Date.distantPast
     var clipRun: UUID?
-    // Retry on the clip card re-runs whichever shortcut made the draft (Fn+W or Fn+T).
-    var lastClipAction: (() -> Void)?
     // The clip store and the review card, made on first use.
     let clipboard = ClipboardStore(defaults: .standard)
     var cardStorage: ClipCard?
@@ -140,7 +138,6 @@ import ServiceManagement
         policy.setBinding(preferences.binding)
         keys.controlOptionChords = policy.binding == .controlOption
         polish.setEnabled(preferences.polish)
-        speech.keyterms = { [weak self] in self?.vocabulary.terms ?? Vocabulary.seed }
         defaults.register(defaults: ["openAtLogin": AppIdentity.current.opensAtLoginByDefault,
             "learnCorrections": true, "autoAddNames": true, "showKoa": true, "clipKey": 13])
         speech.recordedFacts = { [weak self] facts in
@@ -161,7 +158,6 @@ import ServiceManagement
         pill = RecordingPill()
         pill.meterLevel = { [weak self] in self?.speech.level ?? 0 }
         speech.previewEnabled = true
-        speech.preview.keyterms = { [weak self] in self?.vocabulary.terms ?? [] }
         speech.observePreview(allowed: { [weak self] id in
             guard let self, !quitting, policy.activeGeneration == id else { return false }
             return PillDisplay.active(policy.state) == .listening && !currentContext().secure
@@ -193,8 +189,8 @@ import ServiceManagement
         // Dispatched asynchronously off the CGEventTap callback so AppKit/Clipboard work never blocks the tap.
         keys.chord = { [weak self] code, claim in
             guard let self, !quitting, !shortcutsSuspended else { return false }
-            if let route = CaptureRoute(keyCode: code), code == Int64(home.clipKey), claim() {
-                DispatchQueue.main.async { [weak self] in self?.captureScreen(route: route) }
+            if CaptureRoute(keyCode: code) != nil, code == Int64(home.clipKey), claim() {
+                DispatchQueue.main.async { [weak self] in self?.captureScreen() }
                 return true
             }
             return false
@@ -207,7 +203,10 @@ import ServiceManagement
             if case .escape = event { invalidateDelivery() }
             if case .escape(false) = event, !policy.isActive { retryTask?.cancel() }
             if context.secure { retryTask?.cancel() }
+            let wasActive = policy.isActive
             policy.key(event, context: context, claim: claim)
+            // While idle nothing watches the focused field, and it could be a password.
+            if !wasActive, policy.isActive { observe() }
             keys.dictationActive = policy.isActive
             checkDeliveryAuthority()
             schedulePump()
@@ -223,10 +222,7 @@ import ServiceManagement
             }
         }
         installNotifications()
-        timer = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.poll() }
-        }
-        RunLoop.main.add(timer!, forMode: .common)
+        setPolling(fast: true)
         updateShortcutSuspension()
         ensureShortcuts(); pump()
         if preferences.setupRequired(granted: SystemChecks.granted) {
@@ -281,7 +277,7 @@ import ServiceManagement
     func openPanel(_ page: HomePanel.Page) {
         guard let button = item.button else { return }
         historyNotice = dictations.takeRecoveryNotice() ?? historyNotice
-        rememberFrontApp(); refreshHome(); home.show(from: button, page: page)
+        rememberFrontApp(); refreshHome(); home.show(from: button, page: page); setPolling(fast: true)
         if page == .home, let notice = pendingRetryNotice {
             pendingRetryNotice = nil
             home.clipboardMessage(notice.message, ok: notice.ok)
@@ -545,8 +541,27 @@ import ServiceManagement
             self.pump()
         }
     }
+    // Anything on screen or under way needs quick, regular checks. With nothing going on, macOS
+    // reports app and focus changes itself, so a slow check is enough and lets the Mac rest.
+    var isBusy: Bool {
+        policy.isActive || deliveryTask != nil || !pendingDeliveries.isEmpty || retryTask != nil || clipTask != nil
+            || meter != nil || pill.content != nil || home.isShown || onboarding.isVisible
+            || permissionPrompts.awaitingSettings
+    }
+    func setPolling(fast: Bool) {
+        let interval = fast ? 0.05 : 0.5
+        guard timer?.timeInterval != interval else { return }
+        timer?.invalidate()
+        let next = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.poll() }
+        }
+        next.tolerance = fast ? 0 : 0.2
+        RunLoop.main.add(next, forMode: .common)
+        timer = next
+    }
     func poll() {
         guard !quitting else { return }
+        defer { setPolling(fast: isBusy) }
         let now = ProcessInfo.processInfo.systemUptime
         if permissionPrompts.awaitingSettings && now - checkedAt >= 1 {
             let settings = NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.systempreferences"
@@ -555,7 +570,7 @@ import ServiceManagement
         if retryTask != nil && (IsSecureEventInputEnabled() || (now - focusObservedAt >= 0.2 && !mayKeepDictation)) {
             retryTask?.cancel()
         }
-        if now - focusObservedAt >= 0.2 { observe() }
+        if now - focusObservedAt >= 0.2, isBusy || policy.recovery != nil { observe() }
         else if IsSecureEventInputEnabled() {
             invalidateDelivery()
             policy.send(.observed(Context(destination: nil, secureEventInput: true)))
@@ -609,7 +624,7 @@ import ServiceManagement
     }
     func pump() {
         guard !pumping, !quitting else { return }
-        defer { keys.dictationActive = policy.isActive }
+        defer { keys.dictationActive = policy.isActive; if isBusy { setPolling(fast: true) } }
         pumping = true
         Self.pumpActions(policy, handle: { batch in
             for action in batch {
@@ -657,6 +672,7 @@ import ServiceManagement
                                    row: historyIDs[id])
                     refreshTotals()
                 case let .commitReady(token): pendingDeliveries.append(token)
+                case .recoveryCleared: speech.dropCheckpoint()
                 default: break
                 }
             }
@@ -687,6 +703,8 @@ import ServiceManagement
                 deliveryTask = nil; deliveringGeneration = nil
                 for (generation, entry) in ledger.delivered(inFlight: inFlight) { writeLog(generation, entry, failure: entry.failure) }
                 pump()
+                // The pump starts the paste that follows a copy, which still needs the saved clipboard.
+                if deliveryTask == nil { Task { [destination] in await destination.forgetClipboard() } }
             }
             var context = await Self.deliveryContext(token, policy: policy, read: { await destination.snapshot() }, observed: pump)
             guard !quitting, !Task.isCancelled,
@@ -804,7 +822,7 @@ import ServiceManagement
         } else if pillActive {
             pillActive = false
             if clipOwnsPill { return }
-            if currentContext().secure { pill.show(.failed("Paused in a password box"), now: now) }
+            if currentContext().secure { pill.show(.failed("Stopped near a password"), now: now) }
             else if policy.message == "Stopped before capture began" { pill.show(.failed("Too short"), now: now) }
             else if policy.message.contains("Too short") || policy.message.contains("No speech") {
                 pill.show(.failed(policy.message), now: now)
@@ -1123,6 +1141,7 @@ import ServiceManagement
         // A Dock icon until setup closes, so the window can be found again after a macOS prompt.
         NSApp.setActivationPolicy(.regular)
         onboarding.showDictationKey(fn: policy.binding == .fn); onboarding.show()
+        setPolling(fast: true)
     }
     // Hand focus back to the app the user came from once our windows are gone.
     func windowClosed() {

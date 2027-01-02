@@ -28,10 +28,9 @@ import Testing
         #expect(reads == 0)
     }
 
-    @Test func plainTextOmitsMarkdownAndMetadata() {
+    @Test func noteKeepsHeadingsAsMarkdown() {
         let capture = ScreenText.Capture(title: "Example", url: "https://example.com",
                                          blocks: [.heading("Hello"), .line("world")])
-        #expect(capture.plainText == "Hello\nworld")
         #expect(capture.note().markdown.contains("## Hello"))
     }
 }

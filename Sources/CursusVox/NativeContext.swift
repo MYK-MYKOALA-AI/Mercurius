@@ -65,6 +65,7 @@ actor NativeContext {
     init(observation: (@Sendable (ObservationDeadline) -> Context)? = nil) { self.observation = observation }
     private var identities = ElementIdentities<AXUIElement>(equal: { CFEqual($0, $1) })
     private var processKey = ""
+    private var retriedFocus = ""
     private var observer: AXObserver?
     private var observedApp: AXUIElement?
     private var registeredNotifications: [String] = []
@@ -214,7 +215,8 @@ actor NativeContext {
             attach(axApp, pid: app.processIdentifier, deadline: deadline)
         }
         var observed = focus(axApp, pid: app.processIdentifier, deadline)
-        if case .absent = observed {
+        if case .absent = observed, retriedFocus != key {
+            retriedFocus = key
             // Chromium builds its tree on demand after the switch; ask once more.
             enableManualAccessibility(axApp, deadline)
             Thread.sleep(forTimeInterval: min(0.05, max(0, deadline.remaining() - 0.05)))
@@ -416,6 +418,7 @@ actor NativeContext {
                 }
             }
             let process = target.process
+            let front = FrontApp.current()
             let sent: Bool = {
                 // Posted at the HID level so it reaches the frontmost app the same
                 // way a physical Cmd-V does; Electron apps ignore per-process posts.
@@ -424,6 +427,8 @@ actor NativeContext {
                       !CaptureAdmission.isCredentialApplication(name: foreground.localizedName, bundleID: foreground.bundleIdentifier),
                       "\(foreground.processIdentifier):\(foreground.launchDate?.timeIntervalSince1970 ?? -1)" == process,
                       CursusProcessSameUser(foreground.processIdentifier),
+                      // The app list can lag behind a switch, and this key goes to whatever is in front.
+                      !CaptureAdmission.isCredentialApplication(name: front?.localizedName, bundleID: front?.bundleIdentifier),
                       let source = CGEventSource(stateID: .privateState),
                       let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
                       let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false),
@@ -457,6 +462,8 @@ actor NativeContext {
             }
         }
     }
+    // The saved clipboard can hold a password. Keep it only while a paste may still need it.
+    func forgetClipboard() { restoreSnapshot = nil }
     // Puts back what was on the clipboard before dictation, only while the board
     // still holds our transcript. Returns false when there is nothing to restore.
     func restoreClipboard() async -> Bool {

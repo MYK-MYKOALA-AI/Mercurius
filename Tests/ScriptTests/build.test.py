@@ -11,7 +11,7 @@ import time
 import unittest
 
 REPO = Path(__file__).resolve().parents[2]
-RESOURCES = ['PrivacyInfo.xcprivacy', 'AppIcon.icns', 'Licences.txt', 'cursus-clip.js', 'PixelifySans.ttf', 'OFL-PixelifySans.txt', 'Koa/koa-hello-512.png', 'Koa/koa-listen-512.png', 'Koa/koa-happy-512.png', 'Koa/koa-think-512.png']
+RESOURCES = ['PrivacyInfo.xcprivacy', 'AppIcon.icns', 'Licences.txt', 'PixelifySans.ttf', 'OFL-PixelifySans.txt', 'Koa/koa-hello-512.png', 'Koa/koa-listen-512.png', 'Koa/koa-happy-512.png', 'Koa/koa-think-512.png']
 
 
 class BuildBoundary(unittest.TestCase):
@@ -26,6 +26,7 @@ class BuildBoundary(unittest.TestCase):
         for name in RESOURCES:
             (root / 'Resources' / name).write_bytes(b'fixture')
         (root / 'Resources/Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'au.com.mykoala.mercurius'}))
+        shutil.copyfile(REPO / 'Resources/Mercurius.entitlements', root / 'Resources/Mercurius.entitlements')
         tools = parent / 'tools'
         tools.mkdir()
         binary = tools / 'CursusVox'
@@ -117,7 +118,7 @@ class BuildBoundary(unittest.TestCase):
                 else:
                     icon = root / 'Resources/AppIcon.icns'
                     icon.unlink()
-                    icon.symlink_to(root / 'Resources/cursus-clip.js')
+                    icon.symlink_to(root / 'Resources/Licences.txt')
                 result = subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env=env, capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 expected = {'missing': b'Set your own Apple', 'ad-hoc': b'ad-hoc signing is not supported',
@@ -160,7 +161,8 @@ class BuildBoundary(unittest.TestCase):
                 self.assertIn('stable or beta', result.stderr)
 
     def test_release_binary_with_self_test_hooks_is_refused(self):
-        for flag in [b'--self-test-docs', b'--self-test-keys', b'--self-test-capture']:
+        for flag in [b'--self-test-docs', b'--self-test-keys', b'--self-test-capture',
+                     b'--verify-capture', b'--verify-live-preview', b'--verify-permissions', b'--verify-pill-presentation']:
             with self.subTest(flag=flag), tempfile.TemporaryDirectory() as directory:
                 root, env = self.fixture(Path(directory))
                 (Path(env['FIXTURE_BIN']) / 'CursusVox').write_bytes(b'\xcf\xfa\xed\xfe\x00\xff' + flag + b'\x00\x80')
@@ -375,7 +377,6 @@ class BuildBoundary(unittest.TestCase):
     def release_fixture(self, parent):
         root, env = self.fixture(parent)
         shutil.copyfile(REPO / 'scripts/release-mac.sh', root / 'scripts/release-mac.sh')
-        shutil.copyfile(REPO / 'Resources/Mercurius.entitlements', root / 'Resources/Mercurius.entitlements')
         (root / 'Resources/Info.plist').write_bytes(plistlib.dumps({
             'CFBundleIdentifier': 'au.com.mykoala.mercurius', 'CFBundleShortVersionString': '1.2.3'}))
         subprocess.run(['git', 'init', '-q', str(root)], check=True)
@@ -419,7 +420,7 @@ class BuildBoundary(unittest.TestCase):
             result = subprocess.run(['sh', 'scripts/release-mac.sh'], cwd=root, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             log = Path(env['FIXTURE_LOG']).read_text()
-            order = ['strip strip -S', '--options runtime --timestamp --entitlements Resources/Mercurius.entitlements',
+            order = ['strip strip -S', '--options runtime --entitlements Resources/Mercurius.entitlements --timestamp',
                      'upload.zip --key', 'stapler staple -q', 'Mercurius.app\n', 'hdiutil create', 'codesign --sign Fixture identity --timestamp',
                      'Mercurius-1.2.3.dmg --key', 'stapler staple -q', 'Mercurius-1.2.3.dmg\n', 'codesign --verify --strict', 'stapler validate -q', 'stapler validate -q',
                      'spctl --assess --type execute', 'spctl --assess --type open']
@@ -458,7 +459,7 @@ class BuildBoundary(unittest.TestCase):
                 elif case == 'extra-right':
                     env['FIXTURE_RIGHTS'] = env['FIXTURE_RIGHTS'].replace('</dict>', '<key>com.apple.security.get-task-allow</key><true/></dict>')
                 elif case == 'private-resource':
-                    (root / 'Resources/cursus-clip.js').write_bytes(b'/Users' + b'/fixture/build')
+                    (root / 'Resources/Licences.txt').write_bytes(b'/Users' + b'/fixture/build')
                     subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
                                     'commit', '-qam', 'resource'], cwd=root, check=True)
                 elif case == 'private-path':
@@ -476,12 +477,13 @@ class BuildBoundary(unittest.TestCase):
                 if case in ['app-refused', 'no-answer']:
                     self.assertNotIn('hdiutil', log)
 
-    def test_ordinary_builds_keep_their_signing_and_beta_is_never_released(self):
+    def test_every_build_is_hardened_and_beta_is_never_released(self):
         with tempfile.TemporaryDirectory() as directory:
             root, env = self.release_fixture(Path(directory))
             subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env=env, check=True, capture_output=True)
             log = Path(env['FIXTURE_LOG']).read_text()
-            self.assertNotIn('runtime', log)
+            self.assertIn('--options runtime --entitlements Resources/Mercurius.entitlements', log)
+            self.assertNotIn('--timestamp', log)
             self.assertNotIn('strip', log)
             for change in [{'MERCURIUS_RELEASE': '1', 'MERCURIUS_CHANNEL': 'beta'}, {'MERCURIUS_RELEASE': 'yes'}]:
                 result = subprocess.run(['sh', 'scripts/build-app.sh'], cwd=root, env={**env, **change},

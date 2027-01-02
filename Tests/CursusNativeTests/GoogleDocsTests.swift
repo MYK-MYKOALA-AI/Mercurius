@@ -237,7 +237,7 @@ private let served = "https://doc-0o-6g-docstext.googleusercontent.com/export/ab
             return (try? FileManager.default.removeItem(at: url)) != nil
         }) { _ in true }
         #expect(result == .taken(Data("export".utf8), left: nil))
-        #expect(binnedNames.count == 1 && binnedNames[0].hasPrefix(".cursusvox-taking-"))
+        #expect(binnedNames.count == 1 && binnedNames[0].hasPrefix("Mercurius clip "))
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path).isEmpty)
     }
     @Test func notOursOrTooBigIsRefusedAndUnstampedWaits() throws {
@@ -254,24 +254,12 @@ private let served = "https://doc-0o-6g-docstext.googleusercontent.com/export/ab
     }
 }
 
-// What the pill says after fn+T: no warning hides another.
+// A failed clip's message: no warning hides another.
 @Suite @MainActor struct CaptureStatusTests {
-    @Test func plainCopyIsDone() {
-        #expect(Application.captureStatus(words: 50, from: "Comet", copied: true, copyProblem: nil, kept: "a b", whole: "a b",
-                                          thin: false, leftBehind: nil) == .done("Copied 50 words from Comet"))
-    }
-    @Test func refusedCopyOfATruncatedCaptureSaysBoth() {
-        let whole = String(repeating: "word ", count: 10), kept = String(repeating: "word ", count: 4)
-        #expect(Application.captureStatus(words: 10, from: "Comet", copied: false, copyProblem: "a password field is active",
-                                          kept: kept, whole: whole, thin: false, leftBehind: nil)
-                == .failed("Not copied: a password field is active. Clipboard kept only the first 2 MB. Kept 4 words from Comet in Clipboard"))
-    }
-    @Test func everyWarningLeadsAndFitsThePill() {
-        let whole = String(repeating: "word ", count: 10), kept = String(repeating: "word ", count: 4)
-        guard case let .failed(message) = Application.captureStatus(words: 10, from: "Comet", copied: false,
-                copyProblem: "a password field is active", kept: kept, whole: whole, thin: false,
-                leftBehind: GoogleDocs.leftBehind("Quarterly planning notes (1).md")) else { Issue.record("expected a warning"); return }
-        #expect(message.hasPrefix("\"Quarterly planning notes (1).md\" is still in Downloads. Not copied: a password field is active. Clipboard kept only the first 2 MB"))
+    @Test func everyWarningFitsThePill() {
+        let message = GoogleDocs.leftBehind("Quarterly planning notes (1).md")
+            + ". Not copied: a password field is active. Clipboard kept only the first 2 MB. Kept 4 words from Comet in Clipboard"
+        #expect(message.hasPrefix("\"Quarterly planning notes (1).md\" is still in Downloads. "))
         // What the pill shows: the warnings must all be in the bounded terminal panel.
         let pill = RecordingPill()
         pill.orderPanel = { _ in }
@@ -279,27 +267,11 @@ private let served = "https://doc-0o-6g-docstext.googleusercontent.com/export/ab
         #expect(pill.state.label.contains("Clipboard kept only the first 2 MB"))
         #expect(!pill.mascotVisible)
     }
-    @Test func aLongFileNameStillLeavesRoomForEveryWarning() {
+    @Test func aLongFileNameIsShortenedInTheMiddle() {
         let name = String(repeating: "Very long document title ", count: 9) + "(1).md"   // 230+ characters
         #expect(GoogleDocs.shortName(name).count == 40 && GoogleDocs.shortName(name).hasSuffix("….md"))
-        let whole = String(repeating: "word ", count: 10), kept = String(repeating: "word ", count: 4)
-        guard case let .failed(message) = Application.captureStatus(words: 10, from: "Comet", copied: false,
-                copyProblem: "a password field is active", kept: kept, whole: whole, thin: false,
-                leftBehind: GoogleDocs.leftBehind(name)) else { Issue.record("expected a warning"); return }
-        let shown = message
-        #expect(shown.contains("Clipboard kept only the first 2 MB"), "\(shown)")
+        #expect(GoogleDocs.leftBehind(name) == "\"\(GoogleDocs.shortName(name))\" is still in Downloads")
         #expect(GoogleDocs.shortName("Resume.md") == "Resume.md")
-    }
-    @Test func exportLeftInDownloadsIsReportedEvenWhenTheCopyFails() {
-        guard case let .failed(message) = Application.captureStatus(words: 5, from: "Comet", copied: false, copyProblem: "blocked",
-                                                                     kept: "x", whole: "x", thin: false, leftBehind: GoogleDocs.leftBehind("Resume.md")) else {
-            Issue.record("expected a warning"); return
-        }
-        #expect(message == "\"Resume.md\" is still in Downloads. Not copied: blocked. Kept 5 words from Comet in Clipboard")
-    }
-    @Test func keptWithoutCopyingIsDoneWhenWhole() {
-        #expect(Application.captureStatus(words: 2, from: "Notes", copied: false, copyProblem: nil, kept: "a b", whole: "a b",
-                                          thin: false, leftBehind: nil) == .done("Kept 2 words from Notes in Clipboard"))
     }
     @Test func youTubeTitleFromTheWindow() {
         #expect(YouTubeTranscript.title(fromWindow: "(193) Manchester City vs The World - YouTube - Audio playing - Comet")

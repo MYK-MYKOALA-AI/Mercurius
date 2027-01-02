@@ -80,7 +80,7 @@ Dictation history stays on this Mac for seven days. Pin a dictation to keep it l
 
 **All time** and **Today** count recognised words before cleanup, once on the first successful copy or paste. Recovered recordings count when you copy them. History expiry and Clear history leave the totals intact. Estimated time saved assumes 40 words per minute typing and 120 dictating, or one second saved per word. It excludes editing and processing. Mercurius does not collect timing data for this estimate.
 
-On-device dictation costs $0 USD. The information button shows the earliest remaining cost record, unpriced entries and separate credits. The Mac app only reads the old usage file. Earlier versions could prune it to 90 days, so recorded USD is a partial total.
+Dictation on your Mac is free. If you used a paid service in a version before 0.2.0, the information button also shows the earliest remaining cost record, unpriced entries and separate credits. The Mac app only reads the old usage file. Earlier versions could prune it to 90 days, so recorded USD is a partial total.
 
 Mercurius keeps up to three failed recordings for ten minutes. **Try again** uses local speech and returns the result to the list for you to copy. While you talk, Mercurius checkpoints audio in five-second blocks. If the app quits unexpectedly, a recent, complete prefix can appear once in the list on reopening. An incomplete final block may be lost. History and recovery files are private to your account and excluded from backups.
 

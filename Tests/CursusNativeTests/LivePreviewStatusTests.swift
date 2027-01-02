@@ -1,21 +1,6 @@
 import AppKit
-import Speech
-import CursusCore
 import Testing
 @testable import CursusVox
-
-@MainActor @Test func unavailablePreviewExplainsMissingPermissionAndClearsOnEnd() async {
-    let preview = LivePreview(authorization: { .denied })
-    var updates = 0
-    preview.changed = { updates += 1 }
-    _ = preview.begin()
-    for _ in 0..<100 where preview.unavailable == nil { await Task.yield() }
-    #expect(preview.unavailable == .permission)
-    #expect(preview.isEmpty)
-    #expect(updates > 0)
-    await preview.end().value
-    #expect(preview.unavailable == nil)
-}
 
 @MainActor @Test func unavailablePreviewShowsAReasonWithoutReplacingHeardWords() {
     _ = NSApplication.shared
