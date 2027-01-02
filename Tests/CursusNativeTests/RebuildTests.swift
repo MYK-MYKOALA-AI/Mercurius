@@ -122,3 +122,22 @@ import CursusCore
     setup.returnedToWindow()
     #expect(!setup.canRecheck)
 }
+
+@MainActor @Test func correctionPromptDoesNotTakeFocusAndExpiresWithoutSaving() throws {
+    _ = NSApplication.shared
+    let pill = RecordingPill()
+    pill.orderPanel = { _ in }
+    var inbox = VocabularyInbox()
+    inbox.suggest(term: "Koda", from: "Coda", source: .correction, app: LearningApp(id: "editor", name: "Editor"))
+    let suggestion = try #require(inbox.pending.first)
+    pill.choose = { _, _ in Issue.record("Unexpected automatic approval") }
+    pill.show(.done(suggestion.label), now: 1, prompt: suggestion)
+    #expect(!pill.panel.canBecomeKey && !pill.panel.canBecomeMain && !pill.panel.ignoresMouseEvents)
+    #expect(pill.state.prompt?.id == suggestion.id)
+    pill.panel.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+    pill.tick(now: 10)
+    #expect(pill.content == nil && pill.panel.ignoresMouseEvents)
+    pill.show(.done(suggestion.label), now: 12, prompt: suggestion)
+    pill.show(.listening, now: 13)
+    #expect(pill.state.prompt == nil)
+}

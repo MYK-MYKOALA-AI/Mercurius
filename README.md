@@ -72,6 +72,14 @@ Settings contains the talk and clip shortcuts, microphone, language, My words, l
 
 Hold Fn to talk, or press Fn Space to start hands-free and press it again to finish. Escape cancels. At nine minutes the bar shows a one-minute warning. At ten minutes it finishes the recording automatically. If there is no editable field, look for **Copied. Press ⌘V**.
 
+### Teaching Mercurius a spelling on Mac
+
+Correct a name in the same text field within a minute of pasting. In compatible apps, Mercurius checks the field locally for a stable edit. Choose the current app to keep a replacement there, **Everywhere** to apply it across apps, or **Skip** to dismiss the suggestion. Everywhere can also change an ordinary word. Missed the prompt? Open **Settings → My words** to review suggestions, undo a rule or extend its scope.
+
+Some editors hide their text from macOS. Try **Fix last dictation** in My words to suggest a change manually. This teaches future dictations and leaves the original message alone. If the app cannot identify the editor, only the global option is available. For a recurring error you can also enter an explicit replacement such as `tea three code → T3 Code`. A saved word alone does not guarantee recognition. Replacements apply to matching text after recognition.
+
+Clear restarts such as “Call Alex, no wait, call Sam” can resolve within one dictation. They do not create a permanent rule. The app preserves many ambiguous phrases, so check the result before sending.
+
 ## Local dictation and optional online clips
 
 Apple speech runs on this Mac. A language download needs a connection. **Polish with AI** starts off. It uses the Mac’s on-device model when available and keeps the rules result if the model is late or its rewrite fails validation. Terminals and code editors skip polish. Spoken line breaks stay literal in terminals.

@@ -87,7 +87,8 @@ import ServiceManagement
         defaults.set(dictionary.terms, forKey: "dictionaryTerms")
         defaults.set(dictionary.replacements, forKey: "dictionaryReplacements")
     }
-    var vocabulary: Vocabulary {
+    var vocabulary: Vocabulary { vocabulary(for: nil) }
+    func vocabulary(for appID: String?) -> Vocabulary {
         let terms = Vocabulary.seed + (defaults.stringArray(forKey: "dictionaryTerms") ?? [])
         let hints = defaults.stringArray(forKey: "recognitionOnlyTerms") ?? []
         var merged = Vocabulary.seedReplacements
@@ -95,7 +96,7 @@ import ServiceManagement
             for (k, v) in user { merged[k] = v }
         }
         return Vocabulary.effective(terms: terms,
-                          replacements: merged,
+                          replacements: vocabularyInbox.value.replacements(for: appID, manual: merged),
                           takeBacks: takeBackPhrases, recognitionOnly: hints)
     }
     var takeBackPhrases: [String] { defaults.stringArray(forKey: "takeBackPhrases") ?? TakeBack.defaults }
@@ -350,6 +351,8 @@ import ServiceManagement
             historyIDs = historyIDs.filter { dictations.pinned($0.value) }
             if !policy.isActive { policy.clear() }
             namesSeen.removeAll()
+            correctionWatch.stop()
+            lastDelivery = nil
             refreshHome()
         }
         home.quit = { NSApp.terminate(nil) }
@@ -360,7 +363,22 @@ import ServiceManagement
         home.saveDictionary = { [weak self] value in self?.saveDictionary(value) }
         home.retry = { [weak self] item in self?.retryRecording(item) }
         home.clipboardAction = { [weak self] action, item in self?.clipboardAction(action, item) }
-        correctionWatch.learned = { [weak self] fix, language in self?.learn(fix, language: language) }
+        correctionWatch.learned = { [weak self] fix, app in
+            guard let self, mayKeepDictation, !policy.isActive else { return }
+            offer(fix, app: app, popup: !clipOwnsPill && !home.isShown)
+        }
+        home.chooseRule = { [weak self] id, choice in self?.chooseRule(id, choice, popup: false) }
+        pill.choose = { [weak self] id, choice in
+            guard let self, !policy.isActive, !clipOwnsPill, mayKeepDictation else { return }
+            chooseRule(id, choice, popup: true)
+        }
+        home.suggestEdit = { [weak self] original, edited in
+            guard let self, mayKeepDictation, let latest = dictations.items.last, latest.text == original,
+                  case let .learned(fix) = CorrectionLearner.compare(before: original, pastedAt: 0,
+                    pasted: original, now: edited) else { return false }
+            let app = lastDelivery?.row == latest.id ? lastDelivery?.app : nil
+            return offer(fix, app: app, popup: false)
+        }
         clipboard.changed = { [weak self] in self?.clipboardChanged() }
         Task { [clipboard] in await clipboard.importFromVault() }
     }
@@ -410,6 +428,8 @@ import ServiceManagement
         updateHomeHistory()
         clipboardChanged()
         home.dictionary = savedDictionary
+        syncLearning()
+        home.latestText = mayKeepDictation ? dictations.items.last?.text : nil
         var seen = Set<String>()
         home.recent = Array(vocabularyInbox.value.accepted.sorted { $0.revision > $1.revision }
             .map(\.term).filter { seen.insert($0).inserted }.prefix(12))
@@ -607,6 +627,7 @@ import ServiceManagement
         }
         if home.isShown { home.level = Double(meter?.level ?? speech.level) }
         updateLight()
+        if (pill.state.prompt != nil || pill.state.undoID != nil) && !mayKeepDictation { pill.hide() }
         if pill.content != .listening { pill.tick(now: now) }
         if defaults.bool(forKey: "learnCorrections") { correctionWatch.tick(now: now) }
         pump()
@@ -645,7 +666,16 @@ import ServiceManagement
                             continue
                         }
                         ledger.register(id)
-                        context.vocabulary = vocabulary
+                        correctionWatch.stop()
+                        if let front = NSWorkspace.shared.frontmostApplication, let bundle = front.bundleIdentifier,
+                           bundle == context.bundleID, CorrectionWatch.allowsLearning(bundleID: bundle, name: front.localizedName),
+                           vocabularyInbox.value.rules.contains(where: { !$0.everywhere && $0.suggestion.app?.id == bundle }) {
+                            let process = "\(front.processIdentifier):\(front.launchDate?.timeIntervalSince1970 ?? -1)"
+                            policy.bindVocabulary(to: process, generation: id)
+                            context.vocabulary = vocabulary(for: bundle)
+                        } else {
+                            context.vocabulary = vocabulary
+                        }
                         speech.startup(id, context: context)
                     }
                 case let .sampleStartClipboard(id):
@@ -893,6 +923,9 @@ import ServiceManagement
             if mayKeepDictation, let app = nonCredentialApp(NSWorkspace.shared.frontmostApplication),
                target.process == "\(app.processIdentifier):\(app.launchDate?.timeIntervalSince1970 ?? -1)",
                let name = app.localizedName, let id = historyIDs[generation] {
+                if let bundle = app.bundleIdentifier, CorrectionWatch.allowsLearning(bundleID: bundle, name: name) {
+                    lastDelivery = (id, LearningApp(id: bundle, name: name))
+                }
                 dictations.recordDestination(id, appName: name, permitted: true)
                 clipboardChanged()
             }
@@ -1055,34 +1088,62 @@ import ServiceManagement
             }
         }
     }
-    func learn(_ fix: CorrectionLearner.Correction, language: String) {
-        vocabularyInbox.value.suggest(term: fix.correct, from: fix.addsReplacement ? fix.heard : nil, source: .correction)
-        // Your own fix applies now; a slip of the keyboard waits in the inbox.
-        let slip = CorrectionLearner.isKeyboardSlip(heard: fix.heard, correct: fix.correct, isCommonWord: { CorrectionWatch.isCommonWord($0, language: language) })
-        let adopted = !slip && CorrectionLearner.isSafeToAdopt(fix.correct)
-            && adopt(term: fix.correct, from: fix.addsReplacement ? fix.heard : nil, approval: .hintAndReplacement)
-        _ = vocabularyInbox.save()
-        if !policy.isActive {
-            pill.show(.done(adopted ? "Added \(fix.correct) to your dictionary" : "Correction suggested in My words"), now: ProcessInfo.processInfo.systemUptime)
-        }
+    private var lastDelivery: (row: UUID, app: LearningApp)?
+    func syncLearning() {
+        var inbox = vocabularyInbox.value
+        inbox.purge()
+        home.suggestions = inbox.pending
+        home.learnedRules = Array(inbox.rules.reversed())
     }
-    // Moves a waiting suggestion into the dictionary. Undo stays in the Vocabulary inbox.
-    // `from` picks the exact suggestion, so an older one for the same word never goes live in its place.
-    func adopt(term: String, from: String?, approval: VocabularyInbox.Approval) -> Bool {
-        guard let suggestion = vocabularyInbox.value.pending.first(where: { $0.term == term && $0.from == from }) else { return false }
-        let saved = savedDictionary
-        let wasHintOnly = (defaults.stringArray(forKey: "recognitionOnlyTerms") ?? []).contains(term.lowercased())
-        guard let next = vocabularyInbox.value.accept(suggestion.id, terms: saved.terms, replacements: saved.replacements,
-                                                      revision: defaults.integer(forKey: "dictionaryRevision") + 1,
-                                                      approval: approval, wasRecognitionOnly: wasHintOnly) else { return false }
-        if approval == .hintAndReplacement {
-            var hints = Set(defaults.stringArray(forKey: "recognitionOnlyTerms") ?? [])
-            hints.remove(term.lowercased())
-            defaults.set(Array(hints).sorted(), forKey: "recognitionOnlyTerms")
+
+    @discardableResult func offer(_ fix: CorrectionLearner.Correction, app: LearningApp?, popup: Bool) -> Bool {
+        guard fix.heard != fix.correct else { return false }
+        var inbox = vocabularyInbox.value
+        inbox.suggest(term: fix.correct, from: fix.heard, source: .correction, app: app)
+        guard let item = inbox.pending.first(where: {
+            $0.app?.id == app?.id && $0.term == fix.correct && $0.from == fix.heard
+        }), vocabularyInbox.commit(inbox) else { return false }
+        syncLearning()
+        if popup {
+            pill.show(.done(item.label), now: ProcessInfo.processInfo.systemUptime, prompt: item)
         }
-        saveDictionary(next)
         return true
     }
+
+    func chooseRule(_ id: UUID, _ choice: VocabularyInbox.Choice, popup: Bool) {
+        var inbox = vocabularyInbox.value
+        let oldID = inbox.rules.last?.id
+        var undo: UUID?
+        let message: String
+        do {
+            try inbox.choose(choice, id: id, manual: savedDictionary.replacements)
+            guard vocabularyInbox.commit(inbox) else { throw VocabularyInbox.Failure.unavailable }
+            switch choice {
+            case .here, .everywhere:
+                if let saved = inbox.rules.last, saved.id != oldID {
+                    undo = saved.id
+                    message = "Learned " + saved.suggestion.term + " · " + saved.scope
+                } else { message = "Already saved" }
+            case .skip: message = "Skipped"
+            case .undo: message = "Undone"
+            case .remove: message = "Removed"
+            }
+        } catch VocabularyInbox.Failure.conflict {
+            message = "Rule already exists. Review it in My words."
+        } catch VocabularyInbox.Failure.full {
+            message = "Remove a rule in My words first."
+        } catch {
+            message = "Couldn’t save. Check My words."
+        }
+        syncLearning()
+        home.learningMessage = message
+        if popup {
+            pill.show(.done(message), now: ProcessInfo.processInfo.systemUptime, undo: undo)
+        } else if pill.state.prompt?.id == id || pill.state.undoID == id {
+            pill.hide()
+        }
+    }
+
     // A dictation app that is gone after a restart looks broken: an installed copy quit on logout
     // on 2026-11-12 and nothing brought it back. On by default; the Settings switch turns it off.
     // `userAsked`: the Settings switch was just flipped. At launch, a login item someone turned off
@@ -1112,24 +1173,16 @@ import ServiceManagement
             return languages.contains { CorrectionWatch.isCommonWord(word, language: $0) }
         }
     }
-    // Names said 3 times today join the dictionary as terms (no replacement). One added this
-    // way, or any word the user removed (saveDictionary), is never added again.
+    // Repeated names need review too. Nothing becomes a global rule silently.
     func addNamesSaidOften() {
         guard defaults.bool(forKey: "autoAddNames") else { return }
         let skip = Set(defaults.stringArray(forKey: "removedNames") ?? [])
-        let suggestions = repeatedSuggestions()
-        for suggestion in suggestions where suggestion.count >= 3 && !skip.contains(suggestion.term.lowercased()) {
-            vocabularyInbox.value.suggest(term: suggestion.term,from: nil,source: .repeated,count: suggestion.count)
-            // A new word said often joins by itself; one close to a saved word is probably a mishearing, so it waits.
-            // Keep automatic adoption limited to English dictations.
-            let english = namesSeen.allSatisfy { entry in
-                entry.language == "en" || !entry.words.contains { $0.lowercased() == suggestion.term.lowercased() }
-            }
-            if english, CorrectionLearner.isNewWord(suggestion.term, existing: savedDictionary.terms + vocabulary.terms) {
-                _ = adopt(term: suggestion.term, from: nil, approval: .hintAndReplacement)
-            }
+        var inbox = vocabularyInbox.value
+        let known = Set(inbox.rules.map { $0.suggestion.term.lowercased() })
+        for item in repeatedSuggestions() where !skip.contains(item.term.lowercased()) && !known.contains(item.term.lowercased()) {
+            inbox.suggest(term: item.term, from: nil, source: .repeated, count: item.count)
         }
-        _ = vocabularyInbox.save()
+        if inbox != vocabularyInbox.value { _ = vocabularyInbox.commit(inbox) }
     }
     func rememberFrontApp() {
         let front = NSWorkspace.shared.frontmostApplication

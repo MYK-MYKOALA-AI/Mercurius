@@ -13,7 +13,7 @@ import CursusCore
 @MainActor final class CorrectionWatch {
     static let window: TimeInterval = 60
     static let interval: TimeInterval = 2
-    var learned: ((CorrectionLearner.Correction, String) -> Void)?
+    var learned: ((CorrectionLearner.Correction, LearningApp) -> Void)?
     private var language = "en"
     private nonisolated(unsafe) var element: AXUIElement?
     private var pid: pid_t = 0
@@ -76,7 +76,9 @@ import CursusCore
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.reading = false
-                    guard current == self.session, let snapshot else { return }
+                    guard current == self.session, let snapshot,
+                          !IsSecureEventInputEnabled(), let front = NSWorkspace.shared.frontmostApplication,
+                          front.processIdentifier == self.pid, front.bundleIdentifier == self.app else { return }
                     self.handle(snapshot)
                 }
             }
@@ -101,14 +103,16 @@ import CursusCore
         switch CorrectionLearner.compare(before: before.text, pastedAt: before.at, pasted: pasted, now: snapshot.text,
                                          isCommonWord: { Self.isCommonWord($0, language: language) }) {
         case let .learned(fix):
-            log("learned", fix.addsReplacement ? "name and replacement" : "name only")
+            guard let app, let front = NSWorkspace.shared.frontmostApplication,
+                  front.bundleIdentifier == app, front.processIdentifier == pid else { return }
+            log("suggested", "review required")
             // Keep watching: a second name in the same dictation gets fixed a moment later.
             let length = pasted.count + snapshot.text.count - before.text.count
             let text = Array(snapshot.text)
             if length > 0, before.at + length <= text.count {
                 pasted = String(text[before.at..<(before.at + length)]); baseline = (snapshot.text, before.at)
             } else { stop() }
-            learned?(fix, language)
+            learned?(fix, LearningApp(id: app, name: front.localizedName ?? app))
         case let .outside(at): baseline = (snapshot.text, at)
         case .unchanged: break
         case .rewritten: stop("stopped", "edit isn't a name fix")

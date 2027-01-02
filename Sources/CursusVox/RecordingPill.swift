@@ -36,6 +36,7 @@ import SwiftUI
     var orderPanel: (NSPanel) -> Void = { $0.orderInOnActiveSpace(behavior: RecordingPill.spaces) }
     var reduceMotion = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
     var retry: (UUID) -> Void = { _ in }
+    var choose: (UUID, VocabularyInbox.Choice) -> Void = { _, _ in }
     var hideKoa: () -> Void = {}
     var showKoa = true
     var handsFree = false
@@ -69,7 +70,8 @@ import SwiftUI
         render()
     }
 
-    func show(_ value: PillContent, now: TimeInterval, saved: UUID? = nil) {
+    func show(_ value: PillContent, now: TimeInterval, saved: UUID? = nil,
+              prompt: VocabularySuggestion? = nil, undo: UUID? = nil) {
         if content == value && !value.isTerminal {
             position()
             if panel.isVisible && !panel.isOnActiveSpace { reattach() }
@@ -114,6 +116,11 @@ import SwiftUI
                 state = .init(sign: .warning, label: saved != nil ? "Couldn’t write that" : message, retryID: saved)
                 remaining = 6
             }
+        }
+        if prompt != nil || undo != nil {
+            state.prompt = prompt
+            state.undoID = undo
+            remaining = 8
         }
         if value == .listening, !transcript.isEmpty { state.words = transcript }
         if value != .listening { transcript = "" }
@@ -192,7 +199,7 @@ import SwiftUI
         guard content != nil else { return }
         defer { lastTick = now }
         if let left = remaining {
-            let hover = state.retryID != nil && panel.frame.contains(NSEvent.mouseLocation)
+            let hover = state.interactive && panel.frame.contains(NSEvent.mouseLocation)
             if !hover { remaining = left - max(0, now-lastTick) }
             if (remaining ?? 0) <= 0 { hide(); return }
         }
@@ -216,7 +223,11 @@ import SwiftUI
         let measure = previous.map { state.needsLayout(after: $0) } ?? true
         previous = state
         let id = state.retryID
-        let view = PopupView(state: state, retry: { [weak self] in
+        let choiceID = state.prompt?.id ?? state.undoID
+        let view = PopupView(state: state, choose: { [weak self] action in
+            guard let self, let choiceID, (state.prompt?.id ?? state.undoID) == choiceID else { return }
+            choose(choiceID, action)
+        }, retry: { [weak self] in
             guard let self, let id, state.retryID == id else { return }
             retry(id)
         }, hideKoa: { [weak self] in self?.hideKoa() })
@@ -232,7 +243,7 @@ import SwiftUI
             let size = host.intrinsicContentSize
             if size != panel.frame.size { panel.setContentSize(size) }
         }
-        panel.ignoresMouseEvents = state.retryID == nil && !state.koa
+        panel.ignoresMouseEvents = !state.interactive && !state.koa
         position()
     }
     private func position() {

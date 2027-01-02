@@ -138,6 +138,18 @@ import CursusCore
         model.login = true
         model.page = .dictionary
         try await home("words")
+        var inbox = VocabularyInbox()
+        let editor = LearningApp(id: "example.editor", name: "T3 Code")
+        inbox.suggest(term: "T3 Code", from: "tea three code", source: .correction, app: editor)
+        try inbox.choose(.here, id: try #require(inbox.pending.first?.id), manual: [:])
+        inbox.suggest(term: "Koda", from: "Coda", source: .correction, app: editor)
+        model.suggestions = inbox.pending
+        model.learnedRules = inbox.rules
+        model.latestText = "Send it to Coda."
+        try await home("learning")
+        let suggestion = try #require(inbox.pending.first)
+        let notice = PopupState(sign: .copied, label: suggestion.label, prompt: suggestion)
+        try await save(PopupView(state: notice), "learning-prompt", 394, 150)
         let card = ClipCard()
         let token = card.begin("Reading the page…", site: "Safari")
         func clip(_ name: String) async throws {

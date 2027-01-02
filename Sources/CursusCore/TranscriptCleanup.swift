@@ -692,6 +692,12 @@ extension TranscriptCleanup {
         var bare: String { String(text.dropLast(pause ? 1 : 0)) }
     }
 
+    private static func isClockHour(_ word: String) -> Bool {
+        if let n = Int(word) { return String(n) == word && (1...12).contains(n) }
+        return ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+                "ten", "eleven", "twelve"].contains(word)
+    }
+
     private static func spokenEdits(_ text: String, phrases: [String], spokenBreaks: Bool,
                                     changes: inout [LiveTranscript.Correction]) -> String {
         let cues = phrases.map(TakeBack.words).filter { !$0.isEmpty }.sorted { $0.count > $1.count }
@@ -703,12 +709,28 @@ extension TranscriptCleanup {
                               key: word.trimmingCharacters(in: .punctuationCharacters).lowercased())
         }
         let keys = words.map(\.key)
-        let restricted = restrictedCues(words, keys: keys, cues: cues)
+        // Only the unambiguous time pattern "at 2 actually 3" admits this extra cue.
+        // Keep ordinary "actually" and custom cue lists untouched.
+        let timeRestart = phrases == TakeBack.defaults && keys.contains("actually")
+        let restricted = restrictedCues(words, keys: keys, cues: timeRestart ? cues + [["actually"]] : cues)
         // Match against the corrected prefix, so another correction can take
         // back the value just supplied without reinterpreting earlier cues.
         var kept: [SpokenWord] = []
         var i = 0
         while i < words.count {
+            if timeRestart, keys[i] == "actually", i + 1 < words.count, kept.count >= 2,
+               kept[kept.count - 2].key == "at", !kept[kept.count - 2].pause,
+               !kept[kept.count - 1].stop, !words[i].stop, !restricted.contains(i),
+               isClockHour(kept[kept.count - 1].key), isClockHour(keys[i + 1]),
+               i + 2 == words.count || words[i + 1].stop || ["am", "pm"].contains(keys[i + 2]) {
+                let original = kept.removeLast()
+                var revised = words[i + 1]
+                revised.gap = original.gap
+                kept.append(revised)
+                changes.append(.init(original: original.bare, replacement: revised.bare))
+                i += 2
+                continue
+            }
             guard let last = kept.last, let cue = cues.first(where: { keys[i...].starts(with: $0) }),
                   !words[i..<(i + cue.count - 1)].contains(where: \.stop) else {
                 kept.append(words[i]); i += 1; continue
@@ -757,9 +779,15 @@ extension TranscriptCleanup {
             if remove == 0 && last.pause {
                 for size in 1...TakeBack.maxDropped where size < kept.count && next + size < words.count {
                     let lead = kept.dropLast().suffix(size)
+                    let repeatedVerb = size == 1 && ["call", "email", "message", "text"].contains(new.key)
+                        && !last.stop && (!words[next - 1].stop || words[next - 1].text.last == ".")
+                        && last.bare.first?.isUppercase == true && last.bare.allSatisfy(\.isLetter)
+                        && words[next + size].bare.first?.isUppercase == true
+                        && words[next + size].bare.allSatisfy(\.isLetter)
+                        && !functionWords.contains(old) && !functionWords.contains(keys[next + size])
                     if lead.map(\.key).elementsEqual(keys[next..<(next + size)]),
                        !lead.contains(where: \.pause), !words[next..<(next + size)].contains(where: \.pause),
-                       size >= 2 || ["at", "to", "for", "on"].contains(new.key) {
+                       size >= 2 || repeatedVerb || ["at", "to", "for", "on"].contains(new.key) {
                         remove = 1
                         skip = size
                     }

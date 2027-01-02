@@ -1,4 +1,5 @@
 import SwiftUI
+import CursusCore
 
 struct StepEdge: Shape {
     func path(in r: CGRect) -> Path {
@@ -45,6 +46,9 @@ struct PopupState: Equatable {
     let peek: CGFloat = Self.peekHeight
     var dim: Double = 1
     var retryID: UUID?
+    var prompt: VocabularySuggestion?
+    var undoID: UUID?
+    var interactive: Bool { retryID != nil || prompt != nil || undoID != nil }
     var correction: Correction?
     struct Correction: Equatable {
         let prefix, removed, replacement, suffix: String
@@ -70,6 +74,7 @@ struct PopupState: Equatable {
 
 struct PopupView: View {
     let state: PopupState
+    var choose: (VocabularyInbox.Choice) -> Void = { _ in }
     var retry: () -> Void = {}
     var hideKoa: () -> Void = {}
     @Environment(\.colorSchemeContrast) private var contrast
@@ -77,7 +82,7 @@ struct PopupView: View {
     private var hasWords: Bool { !state.words.isEmpty || !state.pending.isEmpty || state.correction != nil }
     private var isLive: Bool { state.sign == .live }
     private var working: Bool { state.sign == .working }
-    private var width: CGFloat? { isLive || working && hasWords ? 360 : nil }
+    private var width: CGFloat? { isLive || working && hasWords || state.prompt != nil ? 360 : nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -106,12 +111,26 @@ struct PopupView: View {
                         Text(state.label).fixedSize(horizontal: false, vertical: true)
                         if width != nil { Spacer(minLength: 0) }
                     }
+                    if state.undoID != nil {
+                        Button("Undo") { choose(.undo) }.controlSize(.small)
+                    }
                     if state.retryID != nil {
                         Button("Try again", action: retry).buttonStyle(.bordered).controlSize(.small)
                     }
                 }.padding(.horizontal, 13).padding(.vertical, state.retryID == nil ? 8 : 4).frame(minHeight: 34)
-                    .accessibilityElement(children: state.retryID == nil ? .combine : .contain)
+                    .accessibilityElement(children: state.interactive ? .contain : .combine)
                     .accessibilityLabel(state.voiceLabel)
+                if let item = state.prompt {
+                    Text("Everywhere also changes ordinary uses of this word.")
+                        .font(.caption).foregroundStyle(Color.peach).padding(.horizontal, 10)
+                    HStack {
+                        if let app = item.app {
+                            Button(app.name + " only") { choose(.here) }.lineLimit(1)
+                        }
+                        Button("Everywhere") { choose(.everywhere) }
+                        Button("Skip") { choose(.skip) }
+                    }.buttonStyle(.bordered).controlSize(.small).padding(8)
+                }
                 if state.lastMinute {
                     Text("1 minute left").font(.callout).foregroundStyle(Color.peach).padding(.bottom, 6)
                 }

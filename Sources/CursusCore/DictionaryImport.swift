@@ -161,6 +161,48 @@ public enum CorrectionLearner {
         let was = words(String(old[prefix..<changedEnd])), now = words(String(new[prefix..<(new.count - suffix)]))
         guard (1...3).contains(was.count), (1...3).contains(now.count) else { return .rewritten }
         let heard = was.joined(separator: " "), correct = now.joined(separator: " ")
+        // An unchanged identifier belongs to the corrected name. Never teach
+        // the last word on its own ("code" → "Code") across ordinary prose.
+        let leading = String(old[pastedStart..<prefix]).split(whereSeparator: \.isWhitespace)
+        if was.count == 1, now.count == 1, heard.lowercased() == correct.lowercased(),
+           heard != correct, correct.first?.isUppercase == true, correct.allSatisfy(\.isLetter),
+           let tag = leading.last, (2...6).contains(tag.count),
+           tag.first?.isUppercase == true, tag.dropFirst().allSatisfy(\.isNumber),
+           tag.count + correct.count + 1 <= Vocabulary.maxTermLength {
+            let stem = String(tag) + " "
+            return .learned(Correction(heard: stem + heard, correct: stem + correct, addsReplacement: false))
+        }
+        // A recogniser may fuse "to" and a name. Retain the instruction
+        // and object so accepting the suggestion cannot rename a place.
+        if was.count == 1, heard.first?.isUppercase == true, heard.allSatisfy(\.isLetter),
+           now.count == 2, now[0].lowercased() == "to", now[1].first?.isUppercase == true,
+           now[1].allSatisfy(\.isLetter), leading.count >= 2,
+           ["send", "forward", "give"].contains(leading[leading.count - 2].lowercased()),
+           ["this", "it", "that"].contains(leading.last?.lowercased() ?? ""),
+           heard.count == now[1].count + 2, ["da", "ta", "to"].contains(heard.prefix(2).lowercased()),
+           close(String(heard.dropFirst(2)), now[1]) {
+            let stem = leading.suffix(2).joined(separator: " ") + " "
+            if stem.count + correct.count <= Vocabulary.maxTermLength {
+                return .learned(Correction(heard: stem + heard, correct: stem + correct, addsReplacement: false))
+            }
+        }
+        // Product identifiers can be valid spellings according to macOS. Admit only
+        // an exact spoken letter/digit expansion for review, never an arbitrary number edit.
+        if heard.count <= Vocabulary.maxTermLength, correct.count <= Vocabulary.maxTermLength,
+           let first = now.first, first.count >= 2, first.count <= 6,
+           first.first?.isUppercase == true, first.dropFirst().allSatisfy(\.isNumber),
+           now.dropFirst().allSatisfy({ $0.allSatisfy(\.isLetter) }) {
+            let digits = ["zero","one","two","three","four","five","six","seven","eight","nine"]
+            let letters = ["bee":"b","see":"c","dee":"d","gee":"g","jay":"j","kay":"k","pee":"p","tea":"t","tee":"t","vee":"v","why":"y","zee":"z","zed":"z"]
+            let folded = was.map { word -> String in
+                let lower = word.lowercased()
+                if let index = digits.firstIndex(of: lower) { return String(index) }
+                return letters[lower] ?? lower
+            }.joined()
+            if folded == now.joined().lowercased(), heard != correct {
+                return .learned(Correction(heard: heard, correct: correct, addsReplacement: false))
+            }
+        }
         // "Maelah" -> "Maelah's" or "Vassal" -> "Vassals" extends a word; it isn't a fix.
         // ("maela" -> "Maelah" is still a fix: only grammatical endings count as extending.)
         func extended(_ long: String, _ short: String) -> Bool {
