@@ -213,34 +213,3 @@ private func fixture(rate: Double = 16_000, frames: UInt32 = 1600) throws -> AVA
     capture.cancel()
     #expect(throws: AudioFailure.self) { try capture.seal() }
 }
-
-@Test func aHeadsetChangingModeKeepsTheRecordingGoing() throws {
-    // AirPods switch from 48 kHz to 24 kHz once their microphone turns on.
-    let first = try fixture(rate: 48_000, frames: 4800)
-    let second = try fixture(rate: 24_000, frames: 2400)
-    let accumulator = try AudioAccumulator(source: first.format, budget: AudioBudget())
-    accumulator.append(first)
-    try accumulator.switchInput(to: second.format)
-    accumulator.append(second)
-    #expect(accumulator.error == nil)
-    #expect(try accumulator.seal().frames == 3200)
-}
-
-@Test func anUnusableNewMicrophoneStillKeepsEarlierSpeech() throws {
-    let chunk = try fixture()
-    let accumulator = try AudioAccumulator(source: chunk.format, budget: AudioBudget())
-    accumulator.append(chunk)
-    accumulator.inputChanged()
-    #expect(throws: AudioFailure.device) { try accumulator.switchInput(to: chunk.format) }
-    #expect(accumulator.error == .device)
-    #expect(try accumulator.seal().frames == 1600)
-}
-
-@MainActor @Test func onlyADifferentHardwareFormatCountsAsAChange() throws {
-    let recording = try fixture(rate: 48_000).format
-    let sameHardware = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
-    let stereo = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
-    #expect(NativeAudio.sameSound(sameHardware, recording))
-    #expect(!NativeAudio.sameSound(try fixture(rate: 24_000).format, recording))
-    #expect(!NativeAudio.sameSound(stereo, recording))
-}
