@@ -33,6 +33,9 @@ import SwiftUI
 }
 
 extension RecordedSpend {
+    // Only versions from before 0.2.0 could cost anything. Without their records, money is just confusing.
+    var isWorthShowing: Bool { status == .available || status == .unavailable }
+
     func label(today isToday: Bool) -> String {
         switch status {
         case .loading: return "Checking USD…"
@@ -81,14 +84,14 @@ struct TotalsStrip: View {
         .overlay(alignment: .topTrailing) {
             Button(action: details) { Image(systemName: "info.circle").frame(width: 24, height: 24) }
                 .buttonStyle(.plain).foregroundStyle(Color.secondaryText)
-                .accessibilityLabel("Word totals, estimated time saved and cost details")
-                .help("How words, time saved and costs are calculated")
+                .accessibilityLabel("About word totals and estimated time saved")
+                .help("How words and time saved are calculated")
                 .padding(.trailing, 11).padding(.top, 4)
         }
     }
 
     private func column(_ title: String, words: Int, today: Bool) -> some View {
-        let cost = totals.spend.label(today: today)
+        let cost = totals.spend.isWorthShowing ? totals.spend.label(today: today) : nil
         let reading = TotalsColumn(title: title, words: words, cost: cost)
         return VStack(alignment: .leading, spacing: 2) {
             let wide = words.formatted().count > 17
@@ -102,8 +105,10 @@ struct TotalsStrip: View {
             }
             Text("Est. \(reading.estimate.compact) saved")
                 .font(.callout).monospacedDigit().lineLimit(2).minimumScaleFactor(0.88)
-            Text(cost).font(.callout).monospacedDigit().foregroundStyle(Color.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+            if let cost {
+                Text(cost).font(.callout).monospacedDigit().foregroundStyle(Color.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
@@ -120,27 +125,29 @@ struct TotalsDetail: View {
             BackRow(title: "Dictation totals", back: back)
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("On-device dictation costs $0 USD.").font(.headline)
+                    Text("Dictation on this Mac is free.").font(.headline)
                     Text("The first copy or paste counts the words spoken before cleanup. Clearing history keeps your totals.")
                     Text("Estimated time saved").font(.headline).accessibilityAddTraits(.isHeader)
                     Text("We estimate one second per word at 40 wpm typing and 120 wpm dictating. We don’t measure time or include editing and processing.")
-                    Divider()
-                    Text("Recorded costs").font(.headline).accessibilityAddTraits(.isHeader)
-                    Text(totals.spend.coverage)
-                    if totals.spend.status == .available {
-                        if totals.spend.earliest != nil {
-                            period("All saved records", totals.spend.lifetime)
-                            period("Today", totals.spend.today)
+                    if totals.spend.isWorthShowing {
+                        Divider()
+                        Text("Recorded costs").font(.headline).accessibilityAddTraits(.isHeader)
+                        Text(totals.spend.coverage)
+                        if totals.spend.status == .available {
+                            if totals.spend.earliest != nil {
+                                period("All saved records", totals.spend.lifetime)
+                                period("Today", totals.spend.today)
+                            }
+                            if totals.spend.invalid > 0 {
+                                Text("Unreadable records omitted: \(totals.spend.invalid.formatted())")
+                            }
+                            if totals.spend.lifetime.migrated {
+                                Text("An earlier summary is included. Its individual charges can’t be verified.")
+                            }
                         }
-                        if totals.spend.invalid > 0 {
-                            Text("Unreadable records omitted: \(totals.spend.invalid.formatted())")
-                        }
-                        if totals.spend.lifetime.migrated {
-                            Text("An earlier summary is included. Its individual charges can’t be verified.")
-                        }
+                        Text("Earlier versions kept up to 90 days. Older costs may be missing. Credits are separate from USD.")
+                            .foregroundStyle(Color.secondaryText)
                     }
-                    Text("Earlier versions kept up to 90 days. Older costs may be missing. Credits are separate from USD.")
-                        .foregroundStyle(Color.secondaryText)
                 }.fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(16)
             }
